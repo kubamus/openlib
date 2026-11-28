@@ -1776,6 +1776,7 @@ function toggleInspector() {
 function loadDeckTrack(id) {
   const track = tracksById.get(id);
   if (!track || playing === id) return;
+  cancelDeckSeekPreview();
   playing = id;
   playbackRecorded = false;
   pendingSeek = null;
@@ -1920,26 +1921,29 @@ function saveFilterAsSmartlist() {
 }
 
 /* ── Quantize, Beat Jump & Hot Cue Operations ────────────────────── */
+const orderedBeatGrids = new WeakMap();
+
 function trackBpmAt(track, time) {
-  const grid = (track?.grid || [])
-    .filter(marker => Number(marker.bpm) > 0 && Number.isFinite(Number(marker.time)))
-    .sort((a, b) => a.time - b.time);
-  if (grid.length) {
-    let active = grid[0];
-    let segmentStart = 0;
-    let nextAnchor = Infinity;
-    for (const marker of grid) {
-      if (marker.time > time) {
-        if (marker !== active) {
-          nextAnchor = Number(marker.time);
-          break;
-        }
-      } else {
-        active = marker;
-        if (marker !== grid[0]) segmentStart = Number(marker.time);
-      }
+  let grid = orderedBeatGrids.get(track?.grid);
+  if (!grid && track?.grid?.length) {
+    grid = track.grid.filter(marker => Number(marker.bpm) > 0 && Number.isFinite(Number(marker.time)))
+      .sort((a, b) => a.time - b.time);
+    orderedBeatGrids.set(track.grid, grid);
+  }
+  if (grid?.length) {
+    let first = 1;
+    let last = grid.length;
+    while (first < last) {
+      const middle = Math.floor((first + last) / 2);
+      if (grid[middle].time > time) last = middle;
+      else first = middle + 1;
     }
-    return { anchor: Number(active.time), bpm: Number(active.bpm), segmentStart, nextAnchor };
+    const active = grid[first - 1];
+    const anchor = Number(active.time);
+    return {
+      anchor, bpm: Number(active.bpm), segmentStart: first === 1 ? 0 : anchor,
+      nextAnchor: first < grid.length ? Number(grid[first].time) : Infinity,
+    };
   }
   if (Number(track?.bpm) > 0) return { anchor: 0, bpm: Number(track.bpm), segmentStart: 0, nextAnchor: Infinity };
   return null;
@@ -1969,7 +1973,42 @@ function currentDeckTime(track = tracksById.get(playing)) {
   return Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
 }
 
+const deckSeekInterval = 80;
+let deckSeekPreview = null;
+let deckSeekTimer;
+let lastDeckPreviewSeek = -Infinity;
+
+function cancelDeckSeekPreview() {
+  clearTimeout(deckSeekTimer);
+  deckSeekTimer = undefined;
+  deckSeekPreview = null;
+}
+
+function scheduleDeckPreviewSeek() {
+  if (!deckSeekPreview || deckSeekTimer !== undefined || audio.seeking) return;
+  const delay = Math.max(0, deckSeekInterval - (performance.now() - lastDeckPreviewSeek));
+  deckSeekTimer = setTimeout(() => {
+    deckSeekTimer = undefined;
+    if (audio.seeking || !deckSeekPreview) return;
+    const { time } = deckSeekPreview;
+    deckSeekPreview = null;
+    lastDeckPreviewSeek = performance.now();
+    applyDeckSeek(time);
+  }, delay);
+}
+
+function previewDeckSeek(time, compact = false) {
+  deckSeekPreview = { time, compact };
+  scheduleDeckPreviewSeek();
+  if (compact) scheduleCompactTimeline();
+}
+
 function seekDeckTo(targetTime) {
+  cancelDeckSeekPreview();
+  applyDeckSeek(targetTime);
+}
+
+function applyDeckSeek(targetTime) {
   const track = tracksById.get(playing);
   if (!track) return;
   const dur = trackDuration(track);
@@ -1977,7 +2016,7 @@ function seekDeckTo(targetTime) {
   activeLoop = null;
   if (Number.isFinite(audio.duration) && audio.duration > 0) {
     pendingSeek = null;
-    audio.currentTime = clamped;
+    if (audio.currentTime !== clamped) audio.currentTime = clamped;
   } else {
     pendingSeek = clamped;
   }
@@ -2273,6 +2312,7 @@ function enqueue(ids) {
 }
 
 function unloadAudio() {
+  cancelDeckSeekPreview();
   playing = null;
   pendingSeek = null;
   pendingAutoPlay = false;
@@ -2289,6 +2329,7 @@ async function playTrack(id, start, loopEnd, { audition = false } = {}) {
     else audio.pause();
     return;
   }
+  cancelDeckSeekPreview();
   activeLoop = Number.isFinite(loopEnd) ? { start, end: loopEnd } : null;
   if (id !== playing) {
     playing = id;
@@ -2461,6 +2502,10 @@ function renderPlayer() {
   renderHotCuePads();
 }
 
+let compactTimelineFrame;
+let compactWaveformSize;
+let compactWaveformCache;
+
 function renderTimeline() {
   const track = tracksById.get(playing);
   loadDeckOverview(track);
@@ -2468,33 +2513,100 @@ function renderTimeline() {
   const current = track ? currentDeckTime(track) : 0;
   const waveform = deckWaveform(track);
   precisionDeck?.render({ track, duration, current, waveform, quantize: quantizeEnabled, isPlaying: !audio.paused });
-  const progress = duration > 0 ? Math.min(1, current / duration) : 0;
-  $('elapsed').textContent = clock(current, 3);
-  $('duration').textContent = clock(duration);
-  $('seek').max = String(duration);
-  $('seek').step = '.001';
-  $('seek').value = String(Math.min(duration, current));
-  $('seek').setAttribute('aria-valuetext', clock(current, 3));
-  $('seek').disabled = !track || !duration;
+  scheduleCompactTimeline();
+}
+
+function scheduleCompactTimeline() {
+  if ($('precision-editor').hidden && compactTimelineFrame === undefined) {
+    compactTimelineFrame = requestAnimationFrame(drawCompactTimeline);
+  }
+}
+
+function drawCompactTimeline() {
+  compactTimelineFrame = undefined;
+  if (!$('precision-editor').hidden) return;
+  const track = tracksById.get(playing);
+  const duration = trackDuration(track);
+  const seek = $('seek');
+  const dragging = seek.matches(':active');
+  const preview = deckSeekPreview?.compact ? deckSeekPreview.time : null;
+  const current = Math.min(duration, preview ?? (dragging ? Number(seek.value) : currentDeckTime(track)));
+  const label = clock(current, 3);
+  const elapsed = $('elapsed');
+  const length = $('duration');
+  if (elapsed.textContent !== label) {
+    elapsed.textContent = label;
+    seek.setAttribute('aria-valuetext', label);
+  }
+  const durationLabel = clock(duration);
+  if (length.textContent !== durationLabel) length.textContent = durationLabel;
+  if (seek.max !== String(duration)) seek.max = String(duration);
+  // The native range already has the right thumb position during input.
+  if (!dragging && Math.abs(Number(seek.value) - current) >= .0005) seek.value = String(current);
+  const disabled = !track || !duration;
+  if (seek.disabled !== disabled) seek.disabled = disabled;
 
   const readout = $('cue-status-readout');
   const nearCue = track?.cues?.find(cue => Math.abs(Number(cue.time) - current) < 0.4);
   const cueType = nearCue?.type === 'loop' ? 'Loop' : 'Cue';
   const cueLabel = Number.isInteger(nearCue?.slot) ? `${cueType} ${nearCue.slot + 1}` : cueType;
-  readout.textContent = nearCue ? (nearCue.name || cueLabel) : '';
+  const cueText = nearCue ? (nearCue.name || cueLabel) : '';
+  if (readout.textContent !== cueText) readout.textContent = cueText;
 
-  const canvas = $('waveform');
-  const { width, height } = canvas.getBoundingClientRect();
+  const { width, height } = compactWaveformSize || {};
   if (!width || !height) return;
+  const canvas = $('waveform');
   const scale = window.devicePixelRatio || 1;
-  if (canvas.width !== Math.round(width * scale)) canvas.width = Math.round(width * scale);
-  if (canvas.height !== Math.round(height * scale)) canvas.height = Math.round(height * scale);
+  const pixelWidth = Math.round(width * scale);
+  const pixelHeight = Math.round(height * scale);
+  const scaleX = pixelWidth / width;
+  const scaleY = pixelHeight / height;
+  const waveform = deckWaveform(track);
+  const palette = precisionDeck?.palette();
+  let cache = compactWaveformCache;
+  if (!cache || cache.width !== width || cache.height !== height || cache.scale !== scale ||
+      cache.duration !== duration || cache.peaks !== track?.peaks || cache.waveform !== waveform ||
+      cache.grid !== track?.grid || cache.cues !== track?.cues || cache.palette !== palette ||
+      cache.trackDuration !== track?.duration) {
+    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#67e8f9';
+    const image = cache?.image || document.createElement('canvas');
+    image.width = pixelWidth;
+    image.height = pixelHeight * 2;
+    const layer = image.getContext('2d');
+    layer.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+    paintCompactWaveform(layer, width, height, track, duration, waveform, accent, false);
+    layer.setTransform(scaleX, 0, 0, scaleY, 0, pixelHeight);
+    paintCompactWaveform(layer, width, height, track, duration, waveform, accent, true);
+    cache = compactWaveformCache = {
+      image, width, height, scale, duration, waveform, palette,
+      peaks: track?.peaks, grid: track?.grid, cues: track?.cues, trackDuration: track?.duration,
+    };
+  }
+
+  if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+  if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
   const ctx = canvas.getContext('2d');
-  ctx.setTransform(scale, 0, 0, scale, 0, 0);
-  ctx.clearRect(0, 0, width, height);
+  const progress = duration > 0 ? current / duration : 0;
+  const bars = Math.max(1, Math.floor(width / 3));
+  const playedWidth = track?.peaks?.length ? (Math.floor(progress * bars) + 1) * 3 : width * progress;
+  const played = Math.min(pixelWidth, Math.round(playedWidth * scaleX));
+  ctx.resetTransform();
+  ctx.clearRect(0, 0, pixelWidth, pixelHeight);
+  if (played) ctx.drawImage(cache.image, 0, pixelHeight, played, pixelHeight, 0, 0, played, pixelHeight);
+  if (played < pixelWidth) {
+    const remaining = pixelWidth - played;
+    ctx.drawImage(cache.image, played, 0, remaining, pixelHeight, played, 0, remaining, pixelHeight);
+  }
 
-  const accentColor = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#67e8f9';
+  if (!duration || !track) return;
+  const playX = Math.round(width * progress);
+  ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+  ctx.fillStyle = '#e0f2fe';
+  ctx.fillRect(Math.max(0, playX - 1), 0, 2, height);
+  ctx.fillRect(Math.max(0, playX - 3), 0, 6, 3);
+}
 
+function paintCompactWaveform(ctx, width, height, track, duration, waveform, accent, played) {
   // Centerline & studio oscilloscope graticule
   ctx.fillStyle = 'rgba(148, 163, 184, 0.1)';
   ctx.fillRect(0, Math.floor(height / 2), width, 1);
@@ -2517,16 +2629,13 @@ function renderTimeline() {
     for (let i = 0; i < bars; i++) {
       const peak = Math.max(0, Math.min(1, Number(peaks[Math.floor(i * peaks.length / bars)]) || 0));
       const size = Math.max(2, peak * (height - 10));
-      const played = i / bars <= progress;
       ctx.fillStyle = precisionDeck?.colorAt(track, i / bars, peak, played, waveform)
-        || (played ? accentColor : 'rgba(176, 196, 226, 0.25)');
+        || (played ? accent : 'rgba(176, 196, 226, 0.25)');
       ctx.fillRect(i * 3, (height - size) / 2, 2, size);
     }
   } else {
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.18)';
+    ctx.fillStyle = played ? accent : 'rgba(148, 163, 184, 0.18)';
     ctx.fillRect(0, (height - 4) / 2, width, 4);
-    ctx.fillStyle = accentColor;
-    ctx.fillRect(0, (height - 4) / 2, width * progress, 4);
   }
 
   if (!duration || !track) return;
@@ -2556,27 +2665,31 @@ function renderTimeline() {
     const tagText = Number.isInteger(marker.slot) && marker.slot >= 0 ? String(marker.slot + 1) : 'M';
     ctx.fillText(tagText, tagX + tagW / 2, tagH / 2 + 0.5);
   }
-
-  // Playhead needle with studio cap
-  const playX = Math.round(width * progress);
-  ctx.fillStyle = '#e0f2fe';
-  ctx.fillRect(Math.max(0, playX - 1), 0, 2, height);
-  ctx.fillRect(Math.max(0, playX - 3), 0, 6, 3);
 }
 
 /* Hover Time Preview on Waveform Groove */
+let waveformHoverX;
+let waveformHoverFrame;
 $('waveform-wrap')?.addEventListener('pointermove', event => {
-  const preview = $('waveform-hover-time');
-  const track = tracksById.get(playing);
-  const dur = trackDuration(track);
-  if (!preview || !track || !dur || event.pointerType === 'touch') return;
-  const rect = event.currentTarget.getBoundingClientRect();
-  const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-  preview.textContent = clock(ratio * dur, 3);
-  preview.style.left = `${Math.max(24, Math.min(rect.width - 24, ratio * rect.width))}px`;
-  preview.hidden = false;
+  if (event.pointerType === 'touch') return;
+  waveformHoverX = event.clientX;
+  if (waveformHoverFrame !== undefined) return;
+  waveformHoverFrame = requestAnimationFrame(() => {
+    waveformHoverFrame = undefined;
+    const preview = $('waveform-hover-time');
+    const duration = trackDuration(tracksById.get(playing));
+    const { left, width } = $('waveform-wrap').getBoundingClientRect();
+    if (!preview || !duration || !width) return;
+    const x = Math.max(0, Math.min(width, waveformHoverX - left));
+    const label = clock(x / width * duration, 3);
+    if (preview.textContent !== label) preview.textContent = label;
+    preview.style.left = `${Math.max(24, Math.min(width - 24, x))}px`;
+    preview.hidden = false;
+  });
 });
 $('waveform-wrap')?.addEventListener('pointerleave', () => {
+  cancelAnimationFrame(waveformHoverFrame);
+  waveformHoverFrame = undefined;
   const preview = $('waveform-hover-time');
   if (preview) preview.hidden = true;
 });
@@ -3561,9 +3674,10 @@ $('volume').oninput = event => {
 };
 $('queue').onclick = showQueue;
 $('seek').oninput = event => {
-  const track = tracksById.get(playing);
-  const dur = trackDuration(track);
-  if (dur > 0) seekDeckTo(Number(event.target.value));
+  if (trackDuration(tracksById.get(playing)) > 0) previewDeckSeek(Number(event.target.value), true);
+};
+$('seek').onchange = event => {
+  if (trackDuration(tracksById.get(playing)) > 0) seekDeckTo(Number(event.target.value));
 };
 
 audio.onloadedmetadata = () => {
@@ -3596,6 +3710,7 @@ audio.ontimeupdate = () => {
   if (activeLoop && !audio.paused && audio.currentTime >= activeLoop.end) audio.currentTime = activeLoop.start;
   renderTimeline();
 };
+audio.onseeked = scheduleDeckPreviewSeek;
 audio.onended = () => {
   playbackRecorded = false;
   guarded(() => stepPlayback(1));
@@ -3603,6 +3718,7 @@ audio.onended = () => {
 audio.onerror = () => { if (playing) { notify('OpenLib could not play this audio file.', true); renderPlayer(); } };
 const precisionDeck = window.createPrecisionDeck?.({
   seek: seekDeckTo,
+  previewSeek: previewDeckSeek,
   readTime: currentDeckTime,
   cuePlacementTime,
   cueColor,
@@ -3623,7 +3739,10 @@ const precisionDeck = window.createPrecisionDeck?.({
   togglePlayback: () => playTrack(playing),
   onColorChange: renderTimeline,
 });
-new ResizeObserver(renderTimeline).observe($('waveform'));
+new ResizeObserver(([{ contentRect }]) => {
+  compactWaveformSize = contentRect;
+  renderTimeline();
+}).observe($('waveform'));
 
 /* ── Keyboard Shortcuts ──────────────────────────────────────────── */
 function selectAllInContext(target) {

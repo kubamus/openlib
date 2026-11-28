@@ -269,6 +269,21 @@
       assert(panel.hidden && openEditor.getAttribute('aria-expanded') === 'false', 'The waveform editor did not collapse.');
       assert(openEditor.textContent === 'Edit cues & grid', 'The deck should expose a cue and grid editing action.');
 
+      const compactSeek = document.querySelector('#seek');
+      const scrubCompact = time => {
+        compactSeek.value = String(time);
+        compactSeek.dispatchEvent(new Event('input'));
+      };
+      scrubCompact(6.25);
+      await until(() => at(6.25), 'The compact waveform did not seek during the drag');
+      scrubCompact(4.5);
+      scrubCompact(5.5);
+      compactSeek.value = '6.125';
+      compactSeek.dispatchEvent(new Event('change'));
+      await until(() => at(6.125), 'The compact waveform did not seek to the release position');
+      await delay(200);
+      assert(at(6.125), 'A pending scrub should not override the release position.');
+
       const history = await openlib.run('playHistory');
       assert(history.length === 1, 'Playback should update the catalog history.');
 

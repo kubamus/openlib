@@ -175,7 +175,7 @@
   }
 
   window.createPrecisionDeck = function ({
-    seek, cueColor, cuePlacementTime, setDownbeat, editGrid, pausePlayback, resumePlayback, togglePlayback, onColorChange, readTime,
+    seek, previewSeek, cueColor, cuePlacementTime, setDownbeat, editGrid, pausePlayback, resumePlayback, togglePlayback, onColorChange, readTime,
   }) {
     const panel = byId('editor');
     const open = document.getElementById('open-precision');
@@ -207,6 +207,7 @@
     let frame;
     let lastPositionUpdate = -Infinity;
     let lastGrid;
+    let lastPeaks;
     const waveCache = new WeakMap();
     const canvasSizes = new WeakMap();
 
@@ -229,72 +230,118 @@
         : null;
     }
 
+    function waveTile(cache, index, track, detailed) {
+      const { tiles, tileWidth, height, pixels, palette, duration, waveform, middle, amplitude, step } = cache;
+      let image = tiles.get(index);
+      if (image) {
+        tiles.delete(index);
+        tiles.set(index, image);
+        return image;
+      }
+      // Keep room for adjacent views and reuse the oldest canvas when panning farther.
+      if (tiles.size === 4) {
+        const oldest = tiles.keys().next().value;
+        image = tiles.get(oldest);
+        tiles.delete(oldest);
+      } else {
+        image = document.createElement('canvas');
+      }
+      image.width = tileWidth;
+      if (image.height !== height * 2) image.height = height * 2;
+      const tile = image.getContext('2d');
+      const config = palettes[palette];
+      const shape = config.solid ? new Path2D() : null;
+      const bandColors = config.stacked ? config.bands.map(rgb => `rgb(${rgb.join(',')})`) : null;
+
+      const start = index * tileWidth;
+      // On a close zoom, neighboring columns often resolve to the same recorded samples.
+      // Paint each run together to avoid repeating color and Canvas operations.
+      let run = null;
+      let runStart = 0;
+      const paintRun = end => {
+        if (!run) return;
+        const width = end - runStart;
+        const half = Math.max(.5, run[0] * amplitude);
+        if (shape) {
+          shape.rect(runStart, middle - half, width, 2 * half);
+        } else if (bandColors && (run[1] || run[2] || run[3])) {
+          tile.globalAlpha = .72;
+          paintBands(tile, run, bandColors, runStart, width, middle, half, detailed);
+          tile.globalAlpha = 1;
+          paintBands(tile, run, bandColors, runStart, width, height + middle, half, detailed);
+        } else {
+          tile.fillStyle = waveColor(palette, false, run);
+          tile.fillRect(runStart, middle - half, width, 2 * half);
+          tile.fillStyle = waveColor(palette, true, run);
+          tile.fillRect(runStart, height + middle - half, width, 2 * half);
+        }
+      };
+      for (let x = 0; x < tileWidth; x += step) {
+        const time = (start + x) / pixels;
+        const end = (start + x + step) / pixels;
+        if (end <= 0) continue;
+        if (time >= duration) {
+          paintRun(x);
+          run = null;
+          break;
+        }
+        const bands = waveformSample(track, waveform, time, end, duration);
+        if (run && run[0] === bands[0] && (shape ||
+            (run[1] === bands[1] && run[2] === bands[2] && run[3] === bands[3]))) continue;
+        paintRun(x);
+        run = bands;
+        runStart = x;
+      }
+      paintRun(tileWidth);
+      if (shape) {
+        tile.fillStyle = config.solid[1];
+        tile.fill(shape);
+        tile.translate(0, height);
+        tile.fillStyle = config.solid[0];
+        tile.fill(shape);
+      }
+      tiles.set(index, image);
+      return image;
+    }
+
     function paintWave(canvas, ctx, from, size, current, middle, amplitude, detailed, scale) {
       const { track, duration, waveform } = state;
       if (!binCount(waveform) && !track.peaks?.length) return;
-      const width = canvas.width;
-      const height = canvas.height;
+      const { width, height } = canvas;
       const pixels = width / size;
       const palette = color.value;
       const step = Math.max(1, Math.round((detailed ? 1 : 2) * scale));
-      let cached = waveCache.get(canvas);
-      if (!cached || cached.width !== width || cached.height !== height || cached.size !== size ||
-          cached.middle !== middle || cached.amplitude !== amplitude || cached.step !== step ||
-          cached.palette !== palette || cached.duration !== duration || cached.peaks !== track.peaks ||
-          cached.waveform !== waveform || from < cached.from || from > cached.lastStart) {
-        // Cache extra detail on either side so following the playhead only blits a new crop.
-        const scrolling = detailed && size < duration;
-        const start = scrolling ? from - size / 2 : from;
-        const tileWidth = scrolling ? width * 2 : width;
-        const image = cached?.image || document.createElement('canvas');
-        image.width = tileWidth;
-        image.height = height * 2;
-        const tile = image.getContext('2d');
-        const config = palettes[palette];
-        const shape = config.solid ? new Path2D() : null;
-        const bandColors = config.stacked ? config.bands.map(rgb => `rgb(${rgb.join(',')})`) : null;
-        for (let x = 0; x < tileWidth; x += step) {
-          const time = start + x / pixels;
-          const end = start + (x + step) / pixels;
-          if (end <= 0 || time >= duration) continue;
-          const bands = waveformSample(track, waveform, time, end, duration);
-          const half = Math.max(.5, bands[0] * amplitude);
-          if (shape) {
-            shape.rect(x, middle - half, step, 2 * half);
-          } else if (bandColors && (bands[1] || bands[2] || bands[3])) {
-            tile.globalAlpha = .72;
-            paintBands(tile, bands, bandColors, x, step, middle, half, detailed);
-            tile.globalAlpha = 1;
-            paintBands(tile, bands, bandColors, x, step, height + middle, half, detailed);
-          } else {
-            tile.fillStyle = waveColor(palette, false, bands);
-            tile.fillRect(x, middle - half, step, 2 * half);
-            tile.fillStyle = waveColor(palette, true, bands);
-            tile.fillRect(x, height + middle - half, step, 2 * half);
-          }
-        }
-        if (shape) {
-          tile.fillStyle = config.solid[1];
-          tile.fill(shape);
-          tile.translate(0, height);
-          tile.fillStyle = config.solid[0];
-          tile.fill(shape);
-        }
-        cached = {
-          image, from: start, lastStart: scrolling ? start + size : start, width, height,
+      let cache = waveCache.get(canvas);
+      if (!cache || cache.width !== width || cache.height !== height || cache.size !== size ||
+          cache.middle !== middle || cache.amplitude !== amplitude || cache.step !== step ||
+          cache.palette !== palette || cache.duration !== duration || cache.peaks !== track.peaks ||
+          cache.waveform !== waveform) {
+        const tileWidth = detailed && size < duration ? Math.ceil(width / step) * step : width;
+        cache = {
+          tiles: new Map(), tileWidth, pixels, width, height,
           middle, amplitude, step, size, palette, duration, peaks: track.peaks, waveform,
         };
-        waveCache.set(canvas, cached);
+        waveCache.set(canvas, cache);
       }
 
-      const source = clamp(Math.round((from - cached.from) * pixels), 0, cached.image.width - width);
+      const firstPixel = Math.round(from * pixels);
       const played = clamp(Math.round((current - from) * pixels), 0, width);
       ctx.save();
       ctx.resetTransform();
-      if (played) ctx.drawImage(cached.image, source, height, played, height, 0, 0, played, height);
-      if (played < width) {
-        const remaining = width - played;
-        ctx.drawImage(cached.image, source + played, 0, remaining, height, played, 0, remaining, height);
+      for (let dest = 0; dest < width;) {
+        const index = Math.floor((firstPixel + dest) / cache.tileWidth);
+        const source = firstPixel + dest - index * cache.tileWidth;
+        const count = Math.min(cache.tileWidth - source, width - dest);
+        const playedCount = clamp(played - dest, 0, count);
+        const image = waveTile(cache, index, track, detailed);
+        if (playedCount) {
+          ctx.drawImage(image, source, height, playedCount, height, dest, 0, playedCount, height);
+        }
+        if (playedCount < count) {
+          const remaining = count - playedCount;
+          ctx.drawImage(image, source + playedCount, 0, remaining, height, dest + playedCount, 0, remaining, height);
+        }
+        dest += count;
       }
       ctx.restore();
     }
@@ -415,27 +462,20 @@
       if (panel.hidden || frame !== undefined) return;
       frame = requestAnimationFrame(now => {
         frame = undefined;
-        if (drag && !drag.overview && drag.preview !== undefined && drag.preview !== drag.applied) {
-          drag.applied = drag.preview;
-          seek(drag.preview);
-        }
         draw(now);
         if (state.isPlaying && readTime && state.duration) scheduleDraw();
       });
     }
 
-    function seekTo(time, recenter = false) {
+    function seekTo(time, recenter = false, commitScrub = false) {
       if (!state.track || !state.duration || !Number.isFinite(time)) return;
       const value = time >= state.duration ? state.duration : clamp(roundTime(time), 0, state.duration);
       dirtyTime = false;
       seconds.value = Math.min(roundTime(value), Number(seconds.max)).toFixed(3);
       lastPositionUpdate = -Infinity;
       if (recenter || value < left || value > left + span()) center(value);
-      if (value === deckTime()) {
-        scheduleDraw();
-        return;
-      }
-      seek(value);
+      if (commitScrub || value !== deckTime()) seek(value);
+      scheduleDraw();
     }
 
     function updatePosition(current) {
@@ -461,10 +501,16 @@
       const durationChanged = state.duration !== next.duration;
       const gridChanged = changed || next.track?.grid !== lastGrid;
       const controlsChanged = refresh || state.track !== next.track || durationChanged || gridChanged ||
-        state.waveform !== next.waveform || state.isPlaying !== next.isPlaying;
+        state.waveform !== next.waveform || state.isPlaying !== next.isPlaying ||
+        state.quantize !== next.quantize || lastPeaks !== next.track?.peaks;
+      const positionChanged = drag?.preview === undefined && state.current !== next.current;
       state = next;
-      if (changed) drag = null;
-      open.disabled = !next.track;
+      lastPeaks = next.track?.peaks;
+      if (changed) {
+        drag = null;
+        dirtyTime = false;
+      }
+      if (open.disabled !== !next.track) open.disabled = !next.track;
       if (gridChanged) {
         lastGrid = next.track?.grid;
         segments = gridSegments(next.track);
@@ -476,7 +522,6 @@
       }
 
       if (changed || durationChanged) center(next.current);
-      if (changed) dirtyTime = false;
       if (controlsChanged) {
         byId('duration').textContent = timestamp(next.duration, 0);
         seconds.max = String(Math.floor(next.duration * 1000) / 1000);
@@ -490,9 +535,9 @@
         if (!binCount(next.waveform)) analysis = next.track.peaks?.length ? 'Overview data only' : 'Waveform not analyzed';
         byId('analysis').textContent = analysis;
         gridLegend.hidden = !grid.checked || !segments.length;
-        updatePosition(next.current);
+        updatePosition(drag?.preview ?? next.current);
       }
-      scheduleDraw();
+      if (controlsChanged || positionChanged) scheduleDraw();
     }
 
     open.onclick = () => {
@@ -623,15 +668,18 @@
     function previewScrub(event) {
       const time = scrubTime(event);
       if (time === undefined) return;
+      const preview = clamp(roundTime(time), 0, state.duration);
+      if (drag.preview === preview) return;
       dirtyTime = false;
-      drag.preview = clamp(roundTime(time), 0, state.duration);
+      drag.preview = preview;
+      if (!drag.overview) previewSeek(preview);
       scheduleDraw();
     }
 
     function finishScrub(time, recenter = false) {
       const { resume, trackId } = drag;
       drag = null;
-      seekTo(time, recenter);
+      seekTo(time, recenter, true);
       if (resume) resumePlayback(trackId).catch(error => setStatus(error.message, true));
     }
 
@@ -710,6 +758,7 @@
 
     return {
       render,
+      palette: () => color.value,
       colorAt(track, fraction, peak, played, waveform) {
         const duration = Number(track?.duration) || Number(waveform?.duration) || 0;
         const at = fraction * duration;
