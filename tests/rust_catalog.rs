@@ -1,0 +1,206 @@
+use openlib::{Backend, library::Library};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use std::{fs, path::Path, thread};
+
+fn call(library: &Library, action: &str, payload: Value) -> Value {
+    library
+        .dispatch(action, &payload)
+        .unwrap_or_else(|error| panic!("{action}: {error:#}"))
+}
+
+fn wave(directory: &Path, name: &str) -> String {
+    let path = directory.join(name);
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend_from_slice(&8036u32.to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&[16, 0, 0, 0, 1, 0, 1, 0]);
+    bytes.extend_from_slice(&8000u32.to_le_bytes());
+    bytes.extend_from_slice(&16000u32.to_le_bytes());
+    bytes.extend_from_slice(&[2, 0, 16, 0]);
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&8000u32.to_le_bytes());
+    bytes.resize(8044, 0);
+    fs::write(&path, bytes).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+#[test]
+fn concurrent_native_import_is_idempotent() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = Library::open(&temp.path().join("catalog.sqlite")).unwrap();
+    let path = wave(temp.path(), "Artist - Lantern.wav");
+    let count: u64 = thread::scope(|scope| {
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    call(&library, "importFiles", json!({"paths": [path]}))["imported"]
+                        .as_u64()
+                        .unwrap()
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .sum()
+    });
+    assert_eq!(count, 1);
+    let result = call(&library, "state", json!({}));
+    assert_eq!(result["tracks"][0]["duration"].as_f64(), Some(0.5));
+    assert_eq!(result["tracks"][0]["title"], "Lantern");
+    assert_eq!(result["tracks"][0]["artist"], "Artist");
+    assert_eq!(result["tracks"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn legacy_history_schema_and_backup_round_trip() {
+    let temp = tempfile::tempdir().unwrap();
+    let catalog = temp.path().join("catalog.sqlite");
+    let path = wave(temp.path(), "Lantern.wav");
+    let legacy =
+        json!({"id":"legacy", "title":"Original", "path":path, "archived":false, "tags":["House"]});
+    let mut edited = legacy.clone();
+    edited["title"] = json!("Edited");
+    {
+        let db = Connection::open(&catalog).unwrap();
+        db.execute_batch(
+            "CREATE TABLE tracks (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, data TEXT NOT NULL);
+             CREATE TABLE playlists (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+             CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, changes TEXT NOT NULL);
+             PRAGMA user_version = 1;",
+        ).unwrap();
+        db.execute(
+            "INSERT INTO tracks VALUES ('legacy', ?, ?)",
+            params![path, edited.to_string()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO history (changes) VALUES (?)",
+            [json!([["tracks", "legacy", legacy]]).to_string()],
+        )
+        .unwrap();
+    }
+
+    let backend = Backend::open(&catalog).unwrap();
+    assert_eq!(
+        backend.run("getTrack", json!({"id":"legacy"})).unwrap()["title"],
+        "Edited"
+    );
+    assert_eq!(backend.run("undo", json!({})).unwrap()["undone"], true);
+    assert_eq!(
+        backend.run("listTags", json!({})).unwrap(),
+        json!(["House"])
+    );
+    backend
+        .run("recordPlayback", json!({"id":"legacy"}))
+        .unwrap();
+    let snapshot = temp.path().join("backup.sqlite");
+    backend.run("backup", json!({"path": snapshot})).unwrap();
+    backend
+        .run(
+            "updateTrack",
+            json!({"id":"legacy", "changes":{"title":"New"}}),
+        )
+        .unwrap();
+    backend
+        .run("recordPlayback", json!({"id":"legacy"}))
+        .unwrap();
+    backend.run("restore", json!({"path": snapshot})).unwrap();
+    assert_eq!(
+        backend.run("getTrack", json!({"id":"legacy"})).unwrap()["title"],
+        "Original"
+    );
+    assert_eq!(
+        backend.run("playHistory", json!({})).unwrap()[0]["plays"],
+        1
+    );
+    assert_eq!(backend.run("state", json!({})).unwrap()["canUndo"], false);
+}
+
+#[test]
+fn stale_previews_roll_back_the_whole_edit_and_membership_undo_is_atomic() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = Library::open(&temp.path().join("catalog.sqlite")).unwrap();
+    let path = wave(temp.path(), "Testing.wav");
+    let imported = call(&library, "importFiles", json!({"paths": [path]}));
+    let id = &imported["tracks"][0]["id"];
+    let edit = library.dispatch(
+        "updateTrackChanges",
+        &json!({"updates": [
+            {"id": id, "before": {"title":"Testing"}, "changes":{"title":"Another"}},
+            {"id": id, "before": {"title":"Stale"}, "changes":{"artist":"New"}}
+        ]}),
+    );
+    assert!(edit.is_err());
+    assert_eq!(
+        call(&library, "getTrack", json!({"id":id}))["title"],
+        "Testing"
+    );
+    call(
+        &library,
+        "createPlaylist",
+        json!({"name":"Set", "trackIds":[id]}),
+    );
+    call(&library, "deleteTracks", json!({"ids":[id]}));
+    assert_eq!(
+        call(&library, "state", json!({}))["playlists"][0]["trackIds"],
+        json!([])
+    );
+    call(&library, "undo", json!({}));
+    assert_eq!(
+        call(&library, "state", json!({}))["playlists"][0]["trackIds"],
+        json!([id])
+    );
+    assert!(Path::new(&path).is_file());
+}
+
+#[test]
+fn analysis_for_an_old_file_cannot_overwrite_metadata_after_restore() {
+    use openlib::library::file_signature;
+
+    let temp = tempfile::tempdir().unwrap();
+    let library = Library::open(&temp.path().join("catalog.sqlite")).unwrap();
+    let path = wave(temp.path(), "Waveform.wav");
+    let imported = call(&library, "importFiles", json!({"paths": [path]}));
+    let id = imported["tracks"][0]["id"].as_str().unwrap();
+    let source = imported["tracks"][0]["path"].as_str().unwrap();
+    let signature = file_signature(source);
+    let generation = library.analysis_generation();
+    let waveform = json!({"peaks": [1.0], "bpm": 120.0});
+    library
+        .save_analysis(
+            id,
+            source,
+            signature,
+            generation,
+            &waveform,
+            0.5,
+            100,
+            &[255, 0, 0, 0],
+            false,
+        )
+        .unwrap();
+    let stored = call(&library, "getWaveform", json!({"id": id}));
+
+    let snapshot = temp.path().join("backup.sqlite");
+    call(&library, "backup", json!({"path": snapshot}));
+    call(&library, "deleteTracks", json!({"ids": [id]}));
+    assert!(call(&library, "getWaveform", json!({"id": id})).is_null());
+    call(&library, "restore", json!({"path": snapshot}));
+    assert_eq!(call(&library, "getWaveform", json!({"id": id})), stored);
+
+    let stale = library.save_analysis(
+        id,
+        source,
+        signature,
+        generation,
+        &json!({"peaks": [0.0]}),
+        0.5,
+        100,
+        &[0; 4],
+        true,
+    );
+    assert!(stale.is_err());
+    assert_eq!(call(&library, "getWaveform", json!({"id": id})), stored);
+}

@@ -1,0 +1,399 @@
+mod media;
+mod menu;
+mod resources;
+
+use std::{
+    cell::{Cell, RefCell},
+    env,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    rc::Rc,
+    sync::mpsc::{self, SyncSender, TrySendError},
+    thread::{self, JoinHandle},
+};
+
+use anyhow::{Context, Result};
+use openlib::Backend;
+use rfd::{FileDialog, MessageDialog, MessageLevel};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tao::{
+    dpi::LogicalSize,
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    window::{Window, WindowBuilder},
+};
+use wry::{DragDropEvent, NewWindowResponse, WebViewBuilder};
+
+const WORKSPACE_URL: &str = "openlib://app/index.html";
+const REQUEST_LIMIT: usize = 128;
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Request {
+    #[cfg(debug_assertions)]
+    SmokeReport {
+        error: Option<String>,
+    },
+    Run {
+        id: u64,
+        action: String,
+        payload: Value,
+    },
+    Pick {
+        id: u64,
+        options: PickOptions,
+    },
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct PickOptions {
+    mode: String,
+    title: String,
+    extensions: Vec<String>,
+    default_path: String,
+}
+
+enum DesktopEvent {
+    LibraryDrained,
+    #[cfg(debug_assertions)]
+    SmokeFinished(Option<String>),
+    Response {
+        id: u64,
+        result: Result<Value>,
+    },
+    Pick {
+        id: u64,
+        options: PickOptions,
+    },
+    Import(Vec<PathBuf>),
+}
+
+struct Job {
+    id: u64,
+    action: String,
+    payload: Value,
+}
+
+pub fn launch() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let details = format!("{error:#}");
+            eprintln!("OpenLib could not start. {details}");
+            MessageDialog::new()
+                .set_level(MessageLevel::Error)
+                .set_title("OpenLib could not start")
+                .set_description(details)
+                .show();
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<()> {
+    #[cfg(debug_assertions)]
+    let mut smoke_directory = env::args_os()
+        .any(|arg| arg == "--smoke-test")
+        .then(|| {
+            tempfile::Builder::new()
+                .prefix("openlib-desktop-smoke-")
+                .tempdir()
+        })
+        .transpose()?;
+    #[cfg(debug_assertions)]
+    let smoke = smoke_directory.is_some();
+
+    #[cfg(debug_assertions)]
+    let directory = smoke_directory
+        .as_ref()
+        .map_or_else(data_directory, |directory| {
+            Ok(directory.path().to_path_buf())
+        })?;
+    #[cfg(not(debug_assertions))]
+    let directory = data_directory()?;
+    std::fs::create_dir_all(&directory)
+        .with_context(|| format!("Could not create {}", directory.display()))?;
+    let backend = Backend::open(&directory.join("library.sqlite"))?;
+    let media = media::Server::start(backend.clone())?;
+    let event_loop = EventLoopBuilder::<DesktopEvent>::with_user_event().build();
+    menu::install()?;
+    let proxy = event_loop.create_proxy();
+    let (actions, regular_worker) = start_worker(
+        "openlib-library",
+        backend.clone(),
+        proxy.clone(),
+        REQUEST_LIMIT,
+    )?;
+    let (analysis, _) = start_worker("openlib-analysis", backend, proxy.clone(), 8)?;
+    let actions = Rc::new(RefCell::new(Some(actions)));
+    let requests = Rc::clone(&actions);
+    let mut regular_worker = Some(regular_worker);
+    let quit = proxy.clone();
+
+    let window = WindowBuilder::new()
+        .with_title("OpenLib")
+        .with_inner_size(LogicalSize::new(1370, 900))
+        .with_min_inner_size(LogicalSize::new(760, 600))
+        .build(&event_loop)?;
+    let messages = proxy.clone();
+    let external_drag = Cell::new(false);
+    let origin = media.origin();
+    let initialization = format!(
+        "(() => {{ const media = {}; {} }})();",
+        json!(media.base_url()),
+        include_str!("preload.js")
+    );
+
+    #[cfg(debug_assertions)]
+    let initialization = if smoke {
+        // Keep the test path outside normal startup and ensure failures also exit on timeout.
+        let completion = proxy.clone();
+        thread::Builder::new()
+            .name("openlib-smoke-timeout".into())
+            .spawn(move || {
+                thread::sleep(std::time::Duration::from_secs(45));
+                let _ =
+                    completion.send_event(DesktopEvent::SmokeFinished(Some("Timed out".into())));
+            })?;
+        format!(
+            "{initialization}\n{}",
+            include_str!("../../tests/native-desktop-smoke.js")
+        )
+    } else {
+        initialization
+    };
+
+    let webview = WebViewBuilder::new()
+        .with_background_color((11, 15, 23, 255))
+        .with_autoplay(true)
+        .with_url(WORKSPACE_URL)
+        .with_custom_protocol("openlib".into(), move |_, request| {
+            resources::serve(request, &origin)
+        })
+        .with_initialization_script_for_main_only(initialization, true)
+        .with_navigation_handler(|url| url == WORKSPACE_URL)
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_ipc_handler(move |request| {
+            if request.uri() != WORKSPACE_URL {
+                return;
+            }
+            match serde_json::from_str(request.body()) {
+                #[cfg(debug_assertions)]
+                Ok(Request::SmokeReport { error }) => {
+                    if smoke {
+                        let _ = messages.send_event(DesktopEvent::SmokeFinished(error));
+                    }
+                }
+                Ok(Request::Run {
+                    id,
+                    action,
+                    payload,
+                }) if payload.is_object() => {
+                    let requests = requests.borrow();
+                    let Some(regular) = requests.as_ref() else {
+                        respond(&messages, id, Err(anyhow::anyhow!("OpenLib is closing.")));
+                        return;
+                    };
+                    let worker = if action == "analyzeTrack" && payload["background"] == true {
+                        &analysis
+                    } else {
+                        regular
+                    };
+                    enqueue(
+                        worker,
+                        &messages,
+                        Job {
+                            id,
+                            action,
+                            payload,
+                        },
+                    );
+                }
+                Ok(Request::Run { id, .. }) => {
+                    respond(
+                        &messages,
+                        id,
+                        Err(anyhow::anyhow!("Invalid library request.")),
+                    );
+                }
+                Ok(Request::Pick { id, options }) => {
+                    let _ = messages.send_event(DesktopEvent::Pick { id, options });
+                }
+                Err(error) => eprintln!("Invalid OpenLib desktop request: {error}"),
+            }
+        })
+        .with_drag_drop_handler(move |event| match event {
+            DragDropEvent::Enter { paths, .. } => {
+                external_drag.set(!paths.is_empty());
+                external_drag.get()
+            }
+            DragDropEvent::Over { .. } => external_drag.get(),
+            DragDropEvent::Drop { paths, .. } => {
+                external_drag.set(false);
+                if paths.is_empty() {
+                    return false;
+                }
+                let _ = proxy.send_event(DesktopEvent::Import(paths));
+                true
+            }
+            DragDropEvent::Leave => external_drag.replace(false),
+            _ => false,
+        })
+        .build(&window)?;
+
+    event_loop.run(move |event, _, control| {
+        let _keep_media_alive = &media;
+        *control = ControlFlow::Wait;
+        let script = match event {
+            #[cfg(debug_assertions)]
+            Event::UserEvent(DesktopEvent::SmokeFinished(error)) if smoke => {
+                let cleanup = smoke_directory.take().map(|directory| directory.close());
+                if let Some(error) = error {
+                    eprintln!("Native desktop smoke failed. {error}");
+                    *control = ControlFlow::ExitWithCode(1);
+                } else if let Some(Err(error)) = cleanup {
+                    eprintln!("Could not remove the native smoke test library. {error}");
+                    *control = ControlFlow::ExitWithCode(1);
+                } else {
+                    println!("Native desktop smoke passed.");
+                    *control = ControlFlow::Exit;
+                }
+                return;
+            }
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                if let Some(worker) = regular_worker.take() {
+                    // The regular worker finishes every accepted action before quitting.
+                    // Analysis has its own worker and never holds the event loop open.
+                    actions.borrow_mut().take();
+                    window.set_title("OpenLib — Finishing library changes");
+                    let quit = quit.clone();
+                    thread::spawn(move || {
+                        if worker.join().is_err() {
+                            eprintln!("The OpenLib library worker stopped unexpectedly.");
+                        }
+                        let _ = quit.send_event(DesktopEvent::LibraryDrained);
+                    });
+                }
+                return;
+            }
+            Event::UserEvent(DesktopEvent::LibraryDrained) => {
+                *control = ControlFlow::Exit;
+                return;
+            }
+            Event::UserEvent(DesktopEvent::Response { id, result }) => response_script(id, result),
+            Event::UserEvent(DesktopEvent::Pick { id, options }) => {
+                if actions.borrow().is_some() {
+                    response_script(id, Ok(json!(pick(&window, options))))
+                } else {
+                    response_script(id, Err(anyhow::anyhow!("OpenLib is closing.")))
+                }
+            }
+            Event::UserEvent(DesktopEvent::Import(paths)) if actions.borrow().is_some() => format!(
+                "window.dispatchEvent(new CustomEvent('openlib:import',{{detail:{}}}))",
+                json!(
+                    paths
+                        .iter()
+                        .filter_map(|path| path.to_str())
+                        .collect::<Vec<_>>()
+                )
+            ),
+            _ => return,
+        };
+        if let Err(error) = webview.evaluate_script(&script) {
+            eprintln!("Could not deliver an OpenLib desktop event: {error}");
+        }
+    });
+}
+
+fn data_directory() -> Result<PathBuf> {
+    if let Some(path) = env::var_os("OPENLIB_DATA_DIR").filter(|value| !value.is_empty()) {
+        return Ok(std::path::absolute(path)?);
+    }
+    let home = env::var_os("HOME").context("The home directory is unavailable")?;
+    let support = PathBuf::from(home).join("Library/Application Support");
+    let directory = support.join("OpenLib");
+    let legacy = support.join("openlib");
+    if !directory.join("library.sqlite").exists() && legacy.join("library.sqlite").is_file() {
+        return Ok(legacy);
+    }
+    Ok(directory)
+}
+
+fn start_worker(
+    name: &str,
+    backend: Backend,
+    proxy: EventLoopProxy<DesktopEvent>,
+    limit: usize,
+) -> Result<(SyncSender<Job>, JoinHandle<()>)> {
+    let (sender, receiver) = mpsc::sync_channel::<Job>(limit);
+    let worker = thread::Builder::new().name(name.into()).spawn(move || {
+        for job in receiver {
+            respond(&proxy, job.id, backend.run(&job.action, job.payload));
+        }
+    })?;
+    Ok((sender, worker))
+}
+
+fn enqueue(worker: &SyncSender<Job>, proxy: &EventLoopProxy<DesktopEvent>, job: Job) {
+    if let Err(error) = worker.try_send(job) {
+        let (job, message) = match error {
+            TrySendError::Full(job) => (job, "The library is busy. Try this action again."),
+            TrySendError::Disconnected(job) => (job, "The library worker stopped."),
+        };
+        respond(proxy, job.id, Err(anyhow::anyhow!("{message}")));
+    }
+}
+
+fn respond(proxy: &EventLoopProxy<DesktopEvent>, id: u64, result: Result<Value>) {
+    let _ = proxy.send_event(DesktopEvent::Response { id, result });
+}
+
+fn response_script(id: u64, result: Result<Value>) -> String {
+    let response = match result {
+        Ok(value) => json!({ "id": id, "value": value }),
+        Err(error) => json!({ "id": id, "error": format!("{error:#}") }),
+    };
+    format!("window.dispatchEvent(new CustomEvent('openlib:response',{{detail:{response}}}))")
+}
+
+fn pick(window: &Window, options: PickOptions) -> Vec<String> {
+    let mut dialog = FileDialog::new()
+        .set_title(options.title)
+        .set_parent(window);
+    let extensions: Vec<_> = options
+        .extensions
+        .iter()
+        .filter(|ext| !ext.is_empty() && ext.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .collect();
+    if !extensions.is_empty() && options.mode != "folder" {
+        dialog = dialog.add_filter("Supported files", &extensions);
+    }
+    if !options.default_path.is_empty() {
+        let default_path = Path::new(&options.default_path);
+        if default_path.is_dir() {
+            dialog = dialog.set_directory(default_path);
+        } else {
+            if let Some(directory) = default_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                dialog = dialog.set_directory(directory);
+            }
+            if let Some(filename) = default_path.file_name().and_then(|name| name.to_str()) {
+                dialog = dialog.set_file_name(filename);
+            }
+        }
+    }
+    let selections = match options.mode.as_str() {
+        "folder" => dialog.pick_folder().into_iter().collect(),
+        "save" => dialog.save_file().into_iter().collect(),
+        "files" => dialog.pick_files().unwrap_or_default(),
+        _ => dialog.pick_file().into_iter().collect(),
+    };
+    selections
+        .iter()
+        .filter_map(|path| path.to_str().map(str::to_owned))
+        .collect()
+}

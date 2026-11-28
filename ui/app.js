@@ -1,0 +1,3577 @@
+'use strict';
+
+const $ = id => document.getElementById(id);
+const api = window.openlib;
+const audio = $('audio');
+const dialog = $('dialog');
+const contextMenu = $('context-menu');
+
+const formatLabels = {
+  rekordbox: ['Rekordbox XML', 'xml'],
+  traktor: ['Traktor NML', 'nml'],
+  virtualdj: ['VirtualDJ XML', 'xml'],
+  itunes: ['Apple Music / iTunes XML', 'xml'],
+  serato: ['Serato crate', 'crate'],
+  m3u: ['M3U playlist', 'm3u8'],
+  csv: ['CSV track list', 'csv'],
+};
+const audioExtensions = ['mp3', 'wav', 'flac', 'aif', 'aiff', 'm4a', 'aac', 'ogg', 'opus', 'mp4', 'webm'];
+const librarySections = [
+  ['tracks', '◉', 'All tracks'],
+  ['incoming', '↓', 'Incoming'],
+  ['history', '↶', 'History'],
+  ['archive', '□', 'Archive'],
+];
+const healthSections = [
+  ['missing', '◇', 'Missing files'],
+  ['duplicates', '≈', 'Duplicates'],
+];
+const sidebarTools = [
+  ['open-recipes', '✦', 'Batch recipes'],
+  ['open-cue-gen', '⊞', 'Cue generator'],
+  ['open-mixable', '♬', 'Mixable tracks'],
+  ['open-setlist', '☰', 'Set list matcher'],
+  ['file-tools', '⌸', 'File & tag tools'],
+];
+const allSectionLabels = new Map([...librarySections, ...healthSections].map(([k, , label]) => [k, label]));
+const CUE_PALETTE = [
+  '#22d3ee', '#818cf8', '#34d399', '#fbbf24',
+  '#ff6b6b', '#c084fc', '#38bdf8', '#a3e635',
+];
+const CUE_NAME_PRESETS = ['Intro', 'Build', 'Drop', 'Break', 'Vocal', 'Outro'];
+const HOT_CUE_SLOTS = 8;
+const TRACK_LAYOUT_KEY = 'openlib.trackTable.v1';
+const TRACK_COLUMNS = {
+  artist: { label: 'Artist', width: 112 },
+  cueCount: { label: 'Hot Cues', width: 84 },
+  bpm: { label: 'BPM', width: 56, numeric: true },
+  key: { label: 'Key', width: 53 },
+  genre: { label: 'Genre', width: 92 },
+  energy: { label: 'Energy', width: 68, numeric: true },
+  duration: { label: 'Time', width: 54, numeric: true },
+  rating: { label: 'Rating', width: 103, numeric: true },
+  tags: { label: 'Tags', width: 160 },
+  album: { label: 'Album', width: 145 },
+  albumArtist: { label: 'Album Artist', width: 130 },
+  year: { label: 'Year', width: 62, numeric: true },
+  comment: { label: 'Comment', width: 200 },
+  label: { label: 'Label', width: 120 },
+  remixer: { label: 'Remixer', width: 130 },
+  composer: { label: 'Composer', width: 130 },
+  grouping: { label: 'Grouping', width: 120 },
+  mix: { label: 'Mix', width: 120 },
+  trackNumber: { label: 'Track #', width: 68, numeric: true },
+  addedAt: { label: 'Date Added', width: 115 },
+};
+const DEFAULT_TRACK_COLUMNS = ['artist', 'cueCount', 'bpm', 'key', 'genre', 'energy', 'duration'];
+const COVER_CACHE_MAX = 512;
+const NEUTRAL_COVER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" fill="none"><rect width="96" height="96" fill="#0f1726"/><circle cx="48" cy="48" r="28" stroke="#26354f" stroke-width="2"/><circle cx="48" cy="48" r="17" stroke="#1e2b42" stroke-width="1.5"/><circle cx="48" cy="48" r="6.5" fill="#182338" stroke="#364a6e" stroke-width="1.5"/><circle cx="48" cy="48" r="2" fill="#526585"/></svg>`;
+const NEUTRAL_COVER_URL = `data:image/svg+xml;utf8,${encodeURIComponent(NEUTRAL_COVER_SVG)}`;
+
+let library = { tracks: [], playlists: [], canUndo: false };
+let libraryTags = [];
+let tracksById = new Map();
+let view = 'tracks';
+let inspected = null;
+let inspectorTagQuery = '';
+let trackLayout = readTrackLayout();
+let playing = null;
+let queue = [];
+let sort = { field: '', direction: 1 };
+let quickFilter = 'all';
+let checked = new Set();
+let missing = null;
+let duplicateGroups = null;
+let pendingSeek = null;
+let pendingAutoPlay = false;
+let activeLoop = null;
+let playbackRecorded = false;
+let playHistory = [];
+let quantizeEnabled = true;
+let healthDismissed = false;
+let watchState = null;
+let toastTimer;
+let toastRemaining = 3500;
+let toastStartedAt = 0;
+let submitDialog;
+let flashSlotTimer;
+let lastFlashedSlot = -1;
+const COMPACT_BREAKPOINT = 960;
+let desktopInspectorOpen = true;
+let userToggledDesktopInspector = false;
+let compactDrawerOpen = false;
+let lastCompactState = window.innerWidth <= COMPACT_BREAKPOINT;
+let inspectorReturnFocus = null;
+let dialogReturnFocus = null;
+const coverCache = new Map();
+const pendingCoverIds = new Set();
+const inFlightCoverIds = new Set();
+let coverFlushTimer = null;
+let coverObserver = null;
+const WAVEFORM_VERSION = 1;
+const waveformDetails = new Map();
+const analysisInFlight = new Map();
+const analysisFailures = new Map();
+let autoAnalysisTimer;
+let manualAnalysisCount = 0;
+let analysisPaintTimer;
+const analysisRepaintIds = new Set();
+
+function readTrackLayout() {
+  const available = Object.keys(TRACK_COLUMNS);
+  let saved;
+  try {
+    saved = JSON.parse(localStorage.getItem(TRACK_LAYOUT_KEY));
+  } catch {
+    // Use the default layout if the saved value cannot be read.
+  }
+  const knownKeys = keys => Array.isArray(keys) ? keys.filter(key => available.includes(key)) : [];
+  return {
+    order: [...new Set([...knownKeys(saved?.order), ...available])],
+    visible: Array.isArray(saved?.visible) ? knownKeys(saved.visible) : [...DEFAULT_TRACK_COLUMNS],
+    density: saved?.density === 'compact' ? 'compact' : 'default',
+  };
+}
+
+function isCompactLayout() {
+  return window.innerWidth <= COMPACT_BREAKPOINT;
+}
+
+function captureFocusDescriptor(el = document.activeElement) {
+  if (!el || el === document.body || el === document.documentElement) return null;
+  if (el.id) return { selector: `#${CSS.escape(el.id)}` };
+  const deckSlot = el.closest('#cue-pads [data-cue-slot]');
+  if (deckSlot) {
+    const slot = deckSlot.dataset.cueSlot;
+    const action = el.dataset.cueEdit !== undefined ? '[data-cue-edit]' : el.dataset.cueDelete !== undefined ? '[data-cue-delete]' : '[data-cue-pad]';
+    return {
+      selector: `#cue-pads [data-cue-slot="${slot}"] ${action}`,
+      fallback: `#cue-pads [data-cue-slot="${slot}"] [data-cue-pad]`,
+    };
+  }
+  const inspSlot = el.closest('#inspector [data-inspector-slot]');
+  if (inspSlot) {
+    const slot = inspSlot.dataset.inspectorSlot;
+    const action = el.dataset.cueEdit !== undefined ? '[data-cue-edit]' : el.dataset.cueDelete !== undefined ? '[data-cue-delete]' : '[data-cue-pad]';
+    return {
+      selector: `#inspector [data-inspector-slot="${slot}"] ${action}`,
+      fallback: `#inspector [data-inspector-slot="${slot}"] [data-cue-pad]`,
+    };
+  }
+  const row = el.closest('#tracks tr[data-id]');
+  if (row) {
+    const id = CSS.escape(row.dataset.id);
+    const sub = el.dataset.inspect !== undefined ? '[data-inspect]' : el.dataset.play !== undefined ? '[data-play]' : el.dataset.check !== undefined ? '[data-check]' : '[data-inspect]';
+    return {
+      selector: `#tracks tr[data-id="${id}"] ${sub}`,
+      fallback: '#tracks [data-inspect]',
+    };
+  }
+  if (el.closest('#inspector') && el.dataset.ratingSet) {
+    return { selector: `#inspector [data-rating-set="${CSS.escape(el.dataset.ratingSet)}"]`, fallback: '#inspector .star-btn' };
+  }
+  if (el.closest('#inspector') && el.dataset.energySet) {
+    return { selector: `#inspector [data-energy-set="${CSS.escape(el.dataset.energySet)}"]`, fallback: '#inspector .energy-seg' };
+  }
+  if (el.closest('#inspector') && el.dataset.tagToggle) {
+    return { selector: `#inspector [data-tag-toggle="${CSS.escape(el.dataset.tagToggle)}"]`, fallback: '#tag-picker-input' };
+  }
+  if (el.closest('#inspector #track-form') && el.name) {
+    return { selector: `#inspector #track-form [name="${CSS.escape(el.name)}"]` };
+  }
+  if (el.closest('#inspector') && el.dataset.ui) {
+    return { selector: `#inspector [data-ui="${CSS.escape(el.dataset.ui)}"]`, fallback: '#toggle-inspector' };
+  }
+  if (el.closest('#sidebar') && el.dataset.view) {
+    return { selector: `#sidebar [data-view="${CSS.escape(el.dataset.view)}"]` };
+  }
+  if (el.closest('#sidebar') && el.dataset.ui) {
+    return { selector: `#sidebar [data-ui="${CSS.escape(el.dataset.ui)}"]` };
+  }
+  return null;
+}
+
+function restoreFocusDescriptor(desc) {
+  if (!desc) return false;
+  for (const sel of [desc.selector, desc.fallback]) {
+    if (!sel) continue;
+    const target = document.querySelector(sel);
+    if (target && !target.disabled && !target.closest('[hidden]') && !target.closest('[inert]')) {
+      target.focus({ preventScroll: true });
+      return true;
+    }
+  }
+  return false;
+}
+
+function escape(value) {
+  return String(value ?? '').replace(/[&<>"']/g, symbol =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[symbol]);
+}
+
+/* ── Embedded Cover Art & Bounded Lazy Cache ─────────────────────── */
+function trackCoverCacheKey(track) {
+  if (!track || !track.id) return '';
+  return `${track.id}\u0001${track.path || ''}\u0001${track.missing ? 1 : 0}`;
+}
+
+function getCachedCoverEntry(track) {
+  if (!track || track.missing || !track.path) {
+    return { status: 'placeholder', url: NEUTRAL_COVER_URL, stamp: '' };
+  }
+  const key = trackCoverCacheKey(track);
+  if (!coverCache.has(key)) return null;
+  const entry = coverCache.get(key);
+  coverCache.delete(key);
+  coverCache.set(key, entry);
+  return entry;
+}
+
+function setCachedCoverEntry(track, info) {
+  if (!track || !track.id) return null;
+  const key = trackCoverCacheKey(track);
+  const hasCover = Boolean(info?.hasCover);
+  const stamp = info?.stamp || '';
+  const url = hasCover && api?.coverURL ? api.coverURL(track.id, stamp) : NEUTRAL_COVER_URL;
+  const entry = { status: hasCover ? 'embedded' : 'placeholder', url, stamp };
+  coverCache.delete(key);
+  coverCache.set(key, entry);
+  while (coverCache.size > COVER_CACHE_MAX) {
+    const oldestKey = coverCache.keys().next().value;
+    coverCache.delete(oldestKey);
+  }
+  return entry;
+}
+
+function queueCoverLookup(trackId) {
+  if (!api || !trackId) return;
+  const track = tracksById.get(trackId);
+  if (!track || track.missing || !track.path) return;
+  if (getCachedCoverEntry(track)) return;
+  if (inFlightCoverIds.has(trackId)) return;
+  pendingCoverIds.add(trackId);
+  if (!coverFlushTimer) {
+    coverFlushTimer = setTimeout(flushCoverLookups, 12);
+  }
+}
+
+async function flushCoverLookups() {
+  coverFlushTimer = null;
+  if (!api || !pendingCoverIds.size) return;
+  const batch = [];
+  for (const id of pendingCoverIds) {
+    pendingCoverIds.delete(id);
+    const track = tracksById.get(id);
+    if (!track || track.missing || getCachedCoverEntry(track) || inFlightCoverIds.has(id)) continue;
+    inFlightCoverIds.add(id);
+    batch.push(id);
+    if (batch.length >= 48) break;
+  }
+  if (pendingCoverIds.size && !coverFlushTimer) {
+    coverFlushTimer = setTimeout(flushCoverLookups, 16);
+  }
+  if (!batch.length) return;
+  try {
+    const results = await api.run('trackCovers', { ids: batch });
+    let anyEmbeddedResolved = false;
+    for (const id of batch) {
+      inFlightCoverIds.delete(id);
+      const track = tracksById.get(id);
+      if (!track) continue;
+      const entry = setCachedCoverEntry(track, results?.[id]);
+      if (!entry) continue;
+      if (entry.status === 'embedded') anyEmbeddedResolved = true;
+      for (const node of document.querySelectorAll(`[data-cover-track="${CSS.escape(id)}"]`)) {
+        node.dataset.coverState = entry.status;
+        const img = node.querySelector('img');
+        if (img && img.getAttribute('src') !== entry.url) img.src = entry.url;
+      }
+    }
+    if (anyEmbeddedResolved) {
+      refreshCollectionVisual();
+    }
+  } catch {
+    for (const id of batch) inFlightCoverIds.delete(id);
+  }
+}
+
+function getTrackCoverInfo(track, { eager = true } = {}) {
+  const cached = getCachedCoverEntry(track);
+  if (cached) return cached;
+  if (eager && track?.id) queueCoverLookup(track.id);
+  return { status: 'placeholder', url: NEUTRAL_COVER_URL, stamp: '', pending: true };
+}
+
+function renderArtHtml(track, extraClass = '', { eager = true } = {}) {
+  const cls = `art${extraClass ? ` ${extraClass}` : ''}`;
+  if (!track || !track.id) {
+    return `<span class="${cls}" data-cover-state="placeholder"><img src="${escape(NEUTRAL_COVER_URL)}" alt="" decoding="async"></span>`;
+  }
+  const info = getTrackCoverInfo(track, { eager });
+  return `<span class="${cls}" data-cover-track="${escape(track.id)}" data-cover-state="${info.status}"><img src="${escape(info.url)}" alt="" decoding="async" loading="lazy"></span>`;
+}
+
+function renderSleeveHtml(track = null) {
+  const resolvedTrack = typeof track === 'object' && track?.id ? track : null;
+  return `<span class="sleeve">${renderArtHtml(resolvedTrack, '', { eager: true })}</span>`;
+}
+
+function renderMosaicHtml(tracks) {
+  for (const track of tracks.slice(0, 12)) {
+    queueCoverLookup(track.id);
+  }
+  const embeddedTracks = [];
+  const seenUrls = new Set();
+  for (const track of tracks) {
+    const cached = getCachedCoverEntry(track);
+    if (cached?.status === 'embedded' && !seenUrls.has(cached.url)) {
+      seenUrls.add(cached.url);
+      embeddedTracks.push(track);
+      if (embeddedTracks.length === 4) break;
+    }
+  }
+  if (embeddedTracks.length === 0) {
+    return renderSleeveHtml(tracks[0] || null);
+  }
+  if (embeddedTracks.length === 1) {
+    return renderSleeveHtml(embeddedTracks[0]);
+  }
+  const quad = [...embeddedTracks];
+  while (quad.length < 4) quad.push(embeddedTracks[quad.length % embeddedTracks.length]);
+  return `<span class="mosaic">${quad.slice(0, 4).map(t => renderArtHtml(t, '', { eager: true })).join('')}</span>`;
+}
+
+function refreshCollectionVisual() {
+  const visual = $('collection-visual');
+  if (!visual || visual.hidden) return;
+  const playlist = currentPlaylist();
+  const tracks = collection();
+  if (playlist && !playlist.isFolder) {
+    visual.innerHTML = renderMosaicHtml(tracks);
+  } else {
+    const leadTrack = tracksById.get(playing) || tracksById.get(inspected) || tracks[0] || null;
+    visual.innerHTML = renderSleeveHtml(leadTrack);
+  }
+}
+
+function observeRowCovers() {
+  const container = $('track-list');
+  const tbody = $('tracks');
+  if (!tbody) return;
+  if (!coverObserver && typeof IntersectionObserver === 'function') {
+    coverObserver = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const id = entry.target.dataset.coverTrack;
+        coverObserver.unobserve(entry.target);
+        if (id) queueCoverLookup(id);
+      }
+    }, { root: container || null, rootMargin: '320px 0px' });
+  }
+  const nodes = tbody.querySelectorAll('[data-cover-track]');
+  nodes.forEach((node, index) => {
+    const id = node.dataset.coverTrack;
+    const track = tracksById.get(id);
+    if (!track || getCachedCoverEntry(track)) return;
+    if (index < 36 || !coverObserver) queueCoverLookup(id);
+    else coverObserver.observe(node);
+  });
+}
+
+function applyCoverPrints() {
+  // No-op retained for compatibility; embedded art updates via data-cover-track
+}
+
+function updateRoomLight() {
+  const root = document.documentElement;
+  root.className = 'tone-house';
+}
+
+function initFieldGrain() {
+  // Flat matte studio surface (gradients and grain disabled)
+}
+
+function clock(seconds, precision = 0) {
+  const digits = Number(precision);
+  const scale = 10 ** digits;
+  const round = digits === 3 ? Math.round : Math.floor;
+  const units = Number.isFinite(seconds) && seconds > 0 ? round(seconds * scale) : 0;
+  const whole = Math.floor(units / scale);
+  const time = `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
+  return digits ? `${time}.${String(units % scale).padStart(digits, '0')}` : time;
+}
+
+function formatTotalDuration(tracks) {
+  const total = tracks.reduce((sum, track) => sum + (Number(track.duration) > 0 ? Number(track.duration) : 0), 0);
+  if (total <= 0) return '';
+  const hours = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = Math.floor(total % 60);
+  return hours > 0 ? `${hours}h ${mins}m` : `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function cueColor(cue, fallbackSlot = 0) {
+  if (typeof cue?.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(cue.color)) return cue.color;
+  const idx = Number.isInteger(cue?.slot) && cue.slot >= 0 ? cue.slot : fallbackSlot;
+  return CUE_PALETTE[idx % CUE_PALETTE.length];
+}
+
+function cueColorClass(color) {
+  const index = CUE_PALETTE.findIndex(c => c.toLowerCase() === String(color || '').toLowerCase());
+  return index >= 0 ? `cue-c${index}` : '';
+}
+
+function applyCustomCueColors(root) {
+  for (const node of root.querySelectorAll('[data-cue-hex]')) {
+    node.style.setProperty('--cue-color', node.dataset.cueHex);
+  }
+}
+
+function slottedCues(track) {
+  const cues = Array.isArray(track?.cues) ? track.cues : [];
+  const slots = Array(HOT_CUE_SLOTS).fill(null);
+  const extra = [];
+  cues.forEach((cue, index) => {
+    const slot = cue?.slot;
+    if (Number.isInteger(slot) && slot >= 0 && slot < HOT_CUE_SLOTS && !slots[slot]) {
+      slots[slot] = { cue, index };
+    } else {
+      extra.push({ cue, index });
+    }
+  });
+  return { slots, extra };
+}
+
+function nextFreeSlot(track) {
+  const { slots } = slottedCues(track);
+  const idx = slots.findIndex(entry => !entry);
+  return idx >= 0 ? idx : null;
+}
+
+/* Sonner Principle: pause toast timer on hover or when tab is hidden */
+function scheduleToastDismiss() {
+  clearTimeout(toastTimer);
+  toastStartedAt = Date.now();
+  toastTimer = setTimeout(() => {
+    $('toast').hidden = true;
+  }, toastRemaining);
+}
+
+function pauseToastDismiss() {
+  clearTimeout(toastTimer);
+  toastRemaining = Math.max(600, toastRemaining - (Date.now() - toastStartedAt));
+}
+
+function notify(message, error = false) {
+  const toast = $('toast');
+  toast.textContent = message;
+  toast.classList.toggle('error', error);
+  toast.hidden = false;
+  toastRemaining = error ? 8000 : 3500;
+  scheduleToastDismiss();
+}
+
+$('toast')?.addEventListener('pointerenter', pauseToastDismiss);
+$('toast')?.addEventListener('pointerleave', () => {
+  if (!$('toast').hidden) scheduleToastDismiss();
+});
+document.addEventListener('visibilitychange', () => {
+  if ($('toast')?.hidden) return;
+  if (document.hidden) pauseToastDismiss();
+  else scheduleToastDismiss();
+});
+
+async function guarded(task, button) {
+  const hadFocus = button && (document.activeElement === button || button.contains(document.activeElement));
+  const focusDesc = hadFocus ? captureFocusDescriptor(document.activeElement) : null;
+  if (button) button.disabled = true;
+  try {
+    return await task();
+  } catch (error) {
+    notify(error.message?.replace(/^Error invoking remote method '[^']+': Error: /, '') || String(error), true);
+  } finally {
+    if (button?.isConnected && button.id !== 'undo') button.disabled = false;
+    if (focusDesc && !dialog.open && !document.querySelector('dialog[open]') && (document.activeElement === document.body || !document.activeElement)) {
+      restoreFocusDescriptor(focusDesc);
+    }
+  }
+}
+
+function syncVolumeFill() {
+  const vol = $('volume');
+  if (vol) vol.style.setProperty('--filled', `${Math.round(Number(vol.value) * 100)}%`);
+}
+
+function init() {
+  initFieldGrain();
+  syncVolumeFill();
+  renderTrackHeader();
+  if (!api) {
+    $('empty').hidden = false;
+    $('empty').textContent = 'Open the OpenLib desktop app to manage your music.';
+    return;
+  }
+  audio.volume = Number($('volume').value);
+  guarded(async () => {
+    await refresh();
+    await refreshWatchStatus();
+    window.monitorWatchFolder?.({
+      call: (action, payload = {}) => api.run(action, payload),
+      onChanged: async () => {
+        await refresh();
+        await refreshWatchStatus();
+      },
+    });
+  });
+}
+
+async function refreshWatchStatus() {
+  try {
+    watchState = await api.run('watchStatus');
+    const dot = $('watch-dot');
+    const label = $('watch-pill-label');
+    if (watchState?.enabled && watchState?.path) {
+      dot.classList.add('on');
+      label.textContent = 'Watch active';
+    } else {
+      dot.classList.remove('on');
+      label.textContent = watchState?.path ? 'Watch paused' : 'Watch folder';
+    }
+  } catch {
+    // Watch status is optional.
+  }
+}
+
+async function refresh() {
+  const [nextLibrary, nextTags] = await Promise.all([
+    api.run('state'),
+    api.run('listTags').catch(() => []),
+  ]);
+  library = nextLibrary;
+  libraryTags = Array.isArray(nextTags) ? nextTags : [];
+  tracksById = new Map(library.tracks.map(track => [track.id, track]));
+  if (view.startsWith('playlist:') && !currentPlaylist()) view = 'tracks';
+  if (inspected && !tracksById.has(inspected)) inspected = null;
+  if (playing && !tracksById.has(playing)) unloadAudio();
+  checked = new Set([...checked].filter(id => tracksById.has(id)));
+  queue = queue.filter(id => tracksById.has(id));
+  if (view === 'missing') missing = await api.run('missingTracks');
+  else missing = null;
+  if (view === 'duplicates') duplicateGroups = await api.run('duplicateGroups');
+  else duplicateGroups = null;
+  if (view === 'history') playHistory = await api.run('playHistory');
+  else playHistory = [];
+  render();
+  scheduleAutoAnalysis();
+}
+
+function needsWaveform(track) {
+  return Boolean(track && !track.missing && (track.waveformVersion !== WAVEFORM_VERSION || !track.peaks?.length));
+}
+
+function scheduleAutoAnalysis() {
+  if (autoAnalysisTimer || analysisInFlight.size || manualAnalysisCount) return;
+  autoAnalysisTimer = setTimeout(async () => {
+    autoAnalysisTimer = null;
+    if (analysisInFlight.size || manualAnalysisCount) return;
+    const eligible = track => track && needsWaveform(track) && analysisFailures.get(track.id)?.path !== track.path;
+    const loaded = tracksById.get(playing);
+    const next = eligible(loaded) ? loaded : library.tracks.find(eligible);
+    if (!next) return;
+    try {
+      await analyzeOne(next.id);
+    } catch {
+      // The deck offers a retry and the queue continues with the next track.
+    } finally {
+      scheduleAutoAnalysis();
+    }
+  }, 200);
+}
+
+function renderAnalysisHint(track) {
+  const hint = $('deck-analyze-hint');
+  const failure = track && analysisFailures.get(track.id);
+  const error = failure?.path === track?.path ? failure : null;
+  const running = track && analysisInFlight.has(track.id);
+  hint.hidden = !track || track.missing || (!error && !needsWaveform(track));
+  hint.disabled = Boolean(running);
+  hint.textContent = running ? 'Analyzing waveform…' : error ? 'Retry waveform analysis' : 'Analyze waveform now';
+  hint.title = error?.message || 'Analyze waveform, BPM and key';
+}
+
+function queueAnalysisRepaint(id) {
+  if (id) analysisRepaintIds.add(id);
+  if (analysisPaintTimer) return;
+  analysisPaintTimer = setTimeout(() => {
+    analysisPaintTimer = null;
+    const focus = captureFocusDescriptor();
+    renderTopBarBadges();
+    if (analysisRepaintIds.size) renderCollection();
+    else renderHealthStrip();
+    if (analysisRepaintIds.has(inspected)) {
+      const draft = captureInspectorDraft(true);
+      const input = document.activeElement;
+      const selection = input?.closest('#track-form') && input.selectionStart != null
+        ? [input.selectionStart, input.selectionEnd] : null;
+      renderInspector();
+      restoreInspectorDraft(draft);
+      if (selection) {
+        restoreFocusDescriptor(focus);
+        document.activeElement?.setSelectionRange?.(...selection);
+      }
+    }
+    analysisRepaintIds.clear();
+    if (focus && document.activeElement === document.body && !document.querySelector('dialog[open]')) {
+      restoreFocusDescriptor(focus);
+    }
+  }, 800);
+}
+
+function analyzeOne(id, manual = false) {
+  if (analysisInFlight.has(id)) return analysisInFlight.get(id);
+  const track = tracksById.get(id);
+  if (!track) return Promise.reject(new Error('Track is unavailable.'));
+  const request = api.run('analyzeTrack', { id, background: true, ...(manual ? { recordUndo: true } : {}) }).then(result => {
+    analysisFailures.delete(id);
+    const current = tracksById.get(id);
+    if (current?.path === track.path && Object.keys(result.changes || {}).length) {
+      Object.assign(current, result.changes);
+      if (Object.hasOwn(result.changes || {}, 'waveformVersion')) waveformDetails.delete(id);
+      queueAnalysisRepaint(id);
+    }
+    return result;
+  }).catch(error => {
+    analysisFailures.set(id, { path: track.path, message: error.message });
+    queueAnalysisRepaint();
+    throw error;
+  }).finally(() => {
+    analysisInFlight.delete(id);
+    if (id === playing) renderPlayer();
+  });
+  analysisInFlight.set(id, request);
+  if (id === playing) renderAnalysisHint(track);
+  return request;
+}
+
+function deckWaveform(track) {
+  if (!track || track.waveformVersion !== WAVEFORM_VERSION) return null;
+  const saved = waveformDetails.get(track.id);
+  if (saved?.path === track.path) return saved.data;
+  const entry = { path: track.path, data: null };
+  waveformDetails.delete(track.id);
+  waveformDetails.set(track.id, entry);
+  if (waveformDetails.size > 6) waveformDetails.delete(waveformDetails.keys().next().value);
+  api.run('getWaveform', { id: track.id }).then(result => {
+    if (!result || waveformDetails.get(track.id) !== entry) return;
+    const samples = Uint8Array.fromBase64
+      ? Uint8Array.fromBase64(result.samples)
+      : Uint8Array.from(atob(result.samples), byte => byte.charCodeAt(0));
+    entry.data = { ...result, samples };
+    if (playing === track.id) renderTimeline();
+  }).catch(() => {
+    // The overview remains usable with the saved peak summary.
+  });
+  return null;
+}
+
+function getKnownTags() {
+  const map = new Map();
+  for (const raw of libraryTags) {
+    const tag = normalizeTagText(raw);
+    if (tag && !map.has(tag.toLocaleLowerCase())) map.set(tag.toLocaleLowerCase(), tag);
+  }
+  for (const track of library.tracks) {
+    for (const raw of track.tags || []) {
+      const tag = normalizeTagText(raw);
+      if (tag && !map.has(tag.toLocaleLowerCase())) map.set(tag.toLocaleLowerCase(), tag);
+    }
+  }
+  return [...map.values()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+}
+
+function normalizeTagText(value) {
+  return String(value ?? '').trim().replace(/\s+/g, ' ');
+}
+
+function canonicalTagName(value) {
+  const cleaned = normalizeTagText(value);
+  if (!cleaned) return '';
+  const folded = cleaned.toLocaleLowerCase();
+  const known = getKnownTags().find(t => t.toLocaleLowerCase() === folded);
+  return known || cleaned;
+}
+
+function parseTags(tagsInput) {
+  const rawList = Array.isArray(tagsInput)
+    ? tagsInput
+    : String(tagsInput ?? '').split(',');
+  const result = [];
+  const seen = new Set();
+  for (const raw of rawList) {
+    const tag = canonicalTagName(raw);
+    if (!tag) continue;
+    const folded = tag.toLocaleLowerCase();
+    if (seen.has(folded)) continue;
+    seen.add(folded);
+    result.push(tag);
+  }
+  return result;
+}
+
+function currentPlaylist() {
+  return library.playlists.find(playlist => view === `playlist:${playlist.id}`);
+}
+
+function activeTracks() {
+  return library.tracks.filter(track => !track.archived);
+}
+
+function collection() {
+  const playlist = currentPlaylist();
+  if (playlist) return (playlist.trackIds || []).map(id => tracksById.get(id)).filter(Boolean);
+  if (view === 'archive') return library.tracks.filter(track => track.archived);
+  if (view === 'incoming') return library.tracks.filter(track => track.incoming && !track.archived);
+  if (view === 'history') return playHistory.map(entry => tracksById.get(entry.id)).filter(Boolean);
+  if (view === 'missing') return (missing || []).map(track => tracksById.get(track.id)).filter(Boolean);
+  if (view === 'duplicates') {
+    const ids = [...new Set((duplicateGroups || []).flatMap(group => group.tracks.map(track => track.id)))];
+    return ids.map(id => tracksById.get(id)).filter(Boolean);
+  }
+  return activeTracks();
+}
+
+function matchesQuickFilter(track) {
+  if (quickFilter === 'unanalyzed') return !(track.peaks && track.peaks.length);
+  if (quickFilter === 'cues') return Array.isArray(track.cues) && track.cues.length > 0;
+  if (quickFilter === 'nocues') return !Array.isArray(track.cues) || track.cues.length === 0;
+  return true;
+}
+
+function visibleTracks() {
+  const search = $('search').value.trim().toLocaleLowerCase();
+  const genre = $('genre').value;
+  const activeTag = ($('tag-filter')?.value || '').trim().toLocaleLowerCase();
+  const tracks = collection().filter(track => {
+    if (!matchesQuickFilter(track)) return false;
+    if (genre && track.genre !== genre) return false;
+    if (activeTag && !(track.tags || []).some(tag => normalizeTagText(tag).toLocaleLowerCase() === activeTag)) {
+      return false;
+    }
+    if (!search) return true;
+    const haystack = [track.title, track.artist, track.album, track.genre, track.key, track.comment, ...(track.tags || [])]
+      .join(' ').toLocaleLowerCase();
+    return search.split(/\s+/).every(word => haystack.includes(word));
+  });
+  return sortTracks(tracks, sort);
+}
+
+function sortTracks(tracks, { field, direction }) {
+  if (!field) return tracks;
+  const value = track => {
+    if (field === 'cueCount') return track.cues?.length || 0;
+    if (field === 'tags') return (track.tags || []).join(', ');
+    return track[field];
+  };
+  return tracks.sort((a, b) => {
+    const left = value(a);
+    const right = value(b);
+    if (left === null || left === undefined || left === '') return right == null || right === '' ? 0 : 1;
+    if (right === null || right === undefined || right === '') return -1;
+    const comparison = typeof left === 'number' && typeof right === 'number'
+      ? left - right
+      : String(left).localeCompare(String(right), undefined, { numeric: true, sensitivity: 'base' });
+    return comparison * direction;
+  });
+}
+
+function renderTopBarBadges() {
+  const unanalyzed = activeTracks().filter(needsWaveform).length;
+  const badge = $('unanalyzed-badge');
+  badge.textContent = String(unanalyzed);
+  badge.hidden = unanalyzed === 0;
+  $('quick-analyze').disabled = activeTracks().length === 0;
+  $('quick-export').disabled = activeTracks().length === 0;
+}
+
+function renderNavigation() {
+  const active = activeTracks();
+  const incomingCount = active.filter(track => track.incoming).length;
+  const missingCount = active.filter(track => track.missing).length;
+  const counts = {
+    tracks: active.length,
+    incoming: incomingCount > 0 ? incomingCount : undefined,
+    archive: library.tracks.length - active.length,
+    missing: missingCount,
+    duplicates: duplicateGroups?.length,
+  };
+
+  function navButton(key, icon, name, count, alert = false) {
+    const selected = view === key;
+    return `<button data-view="${escape(key)}" class="${selected ? 'active' : ''}"${selected ? ' aria-current="page"' : ''}><span class="nav-icon" aria-hidden="true">${icon}</span><span class="nav-label">${escape(name)}</span>${Number.isInteger(count) ? `<span class="nav-count${alert && count > 0 ? ' alert' : ''}">${count}</span>` : ''}</button>`;
+  }
+
+  $('sections').innerHTML = librarySections.map(([key, icon, label]) =>
+    navButton(key, icon, label, counts[key], key === 'incoming')).join('');
+
+  $('maintenance').innerHTML =
+    healthSections.map(([key, icon, label]) => navButton(key, icon, label, counts[key], key === 'missing')).join('') +
+    '<div class="sidebar-divider" aria-hidden="true"></div>' +
+    sidebarTools.map(([action, icon, label]) =>
+      `<button type="button" class="nav-tool" data-ui="${action}"><span class="nav-icon" aria-hidden="true">${icon}</span><span class="nav-label">${escape(label)}</span></button>`).join('');
+
+  const favorites = library.playlists.filter(playlist => playlist.favorite && !playlist.isFolder);
+  $('favorites-section').hidden = favorites.length === 0;
+  $('favorites').innerHTML = favorites.map(playlist =>
+    `<button data-view="playlist:${escape(playlist.id)}" class="${view === `playlist:${playlist.id}` ? 'active' : ''}"><span class="nav-icon" aria-hidden="true">★</span><span class="nav-label">${escape(playlist.name)}</span><span class="nav-count">${playlist.trackIds?.length || 0}</span></button>`).join('');
+
+  const children = new Map();
+  for (const playlist of library.playlists) {
+    const parentId = playlist.parentId ?? null;
+    if (!children.has(parentId)) children.set(parentId, []);
+    children.get(parentId).push(playlist);
+  }
+  function tree(parentId) {
+    return (children.get(parentId) || []).map(playlist => {
+      const entry = navButton(`playlist:${playlist.id}`,
+        playlist.isFolder ? '▰' : playlist.favorite ? '★' : playlist.smartRules ? 'ϟ' : '≡',
+        playlist.name, playlist.isFolder ? undefined : playlist.trackIds?.length || 0);
+      return playlist.isFolder ? entry + `<div class="nav-children">${tree(playlist.id)}</div>` : entry;
+    }).join('');
+  }
+  $('playlists').innerHTML = library.playlists.length
+    ? tree(null)
+    : '<small>Create playlists, folders, or smartlists.</small>';
+}
+
+function renderHealthStrip() {
+  const strip = $('health-strip');
+  if (view !== 'tracks' || healthDismissed) {
+    strip.hidden = true;
+    return;
+  }
+  const active = activeTracks();
+  if (!active.length) {
+    strip.hidden = true;
+    return;
+  }
+  const unanalyzed = active.filter(needsWaveform);
+  const missingCount = active.filter(track => track.missing).length;
+  const incomingCount = active.filter(track => track.incoming).length;
+  const chips = [];
+  if (incomingCount > 0) {
+    chips.push(`<button type="button" class="health-chip accent" data-view="incoming">${incomingCount} incoming to review</button>`);
+  }
+  if (missingCount > 0) {
+    chips.push(`<button type="button" class="health-chip warn" data-view="missing">${missingCount} missing ${missingCount === 1 ? 'file' : 'files'}</button>`);
+  }
+  if (unanalyzed.length > 0) {
+    const failures = unanalyzed.filter(track => analysisFailures.get(track.id)?.path === track.path).length;
+    const status = failures
+      ? `Retry analysis · ${failures} failed`
+      : `Waveforms pending · ${unanalyzed.length}`;
+    chips.push(`<button type="button" class="health-chip" data-ui="analyze-unanalyzed">${status}</button>`);
+  }
+  if (!chips.length) {
+    strip.hidden = true;
+    return;
+  }
+  strip.hidden = false;
+  strip.innerHTML = `<span class="eyebrow">Library health</span>${chips.join('')}<button type="button" class="plain icon health-dismiss" data-ui="dismiss-health" title="Dismiss banner" aria-label="Dismiss health strip">×</button>`;
+}
+
+function renderCollection() {
+  const playlist = currentPlaylist();
+  const tracks = collection();
+  const currentGenre = $('genre').value;
+  const genres = [...new Set(tracks.map(track => track.genre).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  $('genre').innerHTML = '<option value="">All genres</option>' +
+    genres.map(genre => `<option value="${escape(genre)}">${escape(genre)}</option>`).join('');
+  if (genres.includes(currentGenre)) $('genre').value = currentGenre;
+
+  const tagFilterEl = $('tag-filter');
+  if (tagFilterEl) {
+    const currentTag = tagFilterEl.value;
+    const knownTags = getKnownTags();
+    tagFilterEl.innerHTML = '<option value="">All tags</option>' +
+      knownTags.map(tag => `<option value="${escape(tag)}">${escape(tag)}</option>`).join('');
+    const matchedTag = knownTags.find(tag => tag.toLocaleLowerCase() === currentTag.toLocaleLowerCase());
+    tagFilterEl.value = matchedTag || '';
+  }
+
+  const visual = $('collection-visual');
+  if (visual) {
+    const isEmptyWelcome = view === 'tracks' && library.tracks.length === 0;
+    visual.hidden = isEmptyWelcome;
+    if (!isEmptyWelcome) {
+      refreshCollectionVisual();
+    }
+  }
+
+  $('collection-title').textContent = playlist?.name || allSectionLabels.get(view) || 'All tracks';
+  const trackCount = `${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}`;
+  const totalDur = formatTotalDuration(tracks);
+  const summaries = {
+    missing: `${trackCount} with audio files OpenLib could not find`,
+    duplicates: `${duplicateGroups?.length || 0} groups of possible duplicates`,
+    archive: `${trackCount} set aside from the main collection`,
+    incoming: `${trackCount} imported via watch folder waiting for review`,
+  };
+  $('collection-summary').textContent = summaries[view] ||
+    `${trackCount}${totalDur ? ` · ${totalDur}` : ''}${playlist?.smartRules?.length ? ' · Smartlist' : ''}`;
+
+  const showHistory = view === 'history' && tracks.length;
+  $('playlist-settings').hidden = !playlist && !showHistory;
+  $('playlist-settings').textContent = showHistory ? 'Save history to playlist' : 'Playlist tools ▾';
+
+  const ctx = [];
+  if (view === 'duplicates') {
+    ctx.push('<button type="button" class="primary compact-btn" data-ui="duplicate-check">Resolve duplicates</button>');
+  } else if (view === 'incoming') {
+    if (tracks.length) ctx.push('<button type="button" class="primary compact-btn" data-ui="review-all-incoming">Mark all reviewed</button>');
+    ctx.push('<button type="button" class="compact-btn" data-ui="watch-folder">Watch folder settings</button>');
+  } else if (playlist && !playlist.isFolder) {
+    ctx.push('<button type="button" class="compact-btn" data-ui="export-library">Export playlist</button>');
+  }
+  $('context-actions').innerHTML = ctx.join('');
+
+  for (const pill of $('quick-filters').querySelectorAll('[data-quick-filter]')) {
+    const active = pill.dataset.quickFilter === quickFilter;
+    pill.classList.toggle('active', active);
+    pill.setAttribute('aria-pressed', String(active));
+  }
+  const hasConvertibleFilter = Boolean($('search').value.trim() || $('genre').value || $('tag-filter')?.value);
+  $('save-smartlist').hidden = !hasConvertibleFilter;
+
+  renderHealthStrip();
+  renderTable();
+}
+
+function renderCuePips(track) {
+  const cues = Array.isArray(track.cues) ? track.cues : [];
+  if (!cues.length) return '<span class="cue-none">—</span>';
+  const sorted = [...cues].sort((a, b) => (a.slot ?? 99) - (b.slot ?? 99) || a.time - b.time);
+  const visible = sorted.slice(0, 6);
+  const pips = visible.map((cue, i) => {
+    const hex = cueColor(cue, i);
+    const cls = cueColorClass(hex);
+    const title = `${Number.isInteger(cue.slot) ? `#${cue.slot + 1} ` : ''}${cue.name || (cue.type === 'loop' ? 'Loop' : 'Cue')} · ${clock(cue.time, true)}`;
+    return `<span class="cue-pip ${cls}${cue.type === 'loop' ? ' loop' : ''}" data-cue-hex="${escape(hex)}" title="${escape(title)}"></span>`;
+  }).join('');
+  const extra = sorted.length > 6 ? `<span class="cue-pip-more">+${sorted.length - 6}</span>` : '';
+  return `<span class="cue-pips">${pips}${extra}</span>`;
+}
+
+function formatEnergyValue(value) {
+  if (value === null || value === undefined || value === '') return '';
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '';
+  return Number.isInteger(num) ? String(num) : num.toFixed(1).replace(/\.0$/, '');
+}
+
+function renderRowEnergyCell(energy) {
+  if (energy === null || energy === undefined || energy === '') return '—';
+  const num = Number(energy);
+  if (!Number.isFinite(num)) return '—';
+  const text = formatEnergyValue(num);
+  const activeSteps = Math.max(1, Math.min(5, Math.ceil(num / 2)));
+  const isPeak = num >= 8;
+  const bars = [1, 2, 3, 4, 5].map(step =>
+    `<span class="energy-mini-bar b${step}${step <= activeSteps ? ` lit${isPeak ? ' peak' : ''}` : ''}" aria-hidden="true"></span>`).join('');
+  return `<span class="energy-meter" title="Energy ${text} / 10"><span class="energy-mini-bars" aria-hidden="true">${bars}</span><span>${text}</span></span>`;
+}
+
+function shownTrackColumns() {
+  const visible = new Set(trackLayout.visible);
+  return trackLayout.order.filter(key => visible.has(key));
+}
+
+function renderTrackHeader() {
+  const header = $('track-head-row');
+  while (header.children.length > 3) header.lastElementChild.remove();
+  let minWidth = 236; // Selection, playback, and a readable track title.
+  for (const key of shownTrackColumns()) {
+    const { label, width } = TRACK_COLUMNS[key];
+    const cell = document.createElement('th');
+    cell.dataset.key = key;
+    cell.style.width = `${width}px`;
+    const button = document.createElement('button');
+    button.dataset.sort = key;
+    button.type = 'button';
+    button.textContent = label;
+    cell.append(button);
+    header.append(cell);
+    minWidth += width;
+  }
+  $('track-table').style.minWidth = `${minWidth}px`;
+  $('track-list').dataset.density = trackLayout.density;
+}
+
+function renderTrackCell(track, key) {
+  const value = track[key];
+  let display;
+  let text = value;
+  switch (key) {
+  case 'cueCount': display = renderCuePips(track); break;
+  case 'energy': display = renderRowEnergyCell(value); break;
+  case 'bpm': text = Number(value) > 0 ? Number(value).toFixed(1).replace(/\.0$/, '') : ''; break;
+  case 'duration': text = value > 0 ? clock(value) : ''; break;
+  case 'key': if (value) display = `<span class="key-badge">${escape(value)}</span>`; break;
+  case 'tags': text = (value || []).join(', '); break;
+  case 'addedAt': text = /^\d{4}-\d{2}-\d{2}T/.test(value) ? value.slice(0, 10) : value; break;
+  case 'rating':
+    if (value != null && value !== '') {
+      const stars = Math.max(0, Math.min(5, Math.round(value)));
+      text = `${value} out of 5 stars`;
+      display = `<span class="table-stars" aria-hidden="true">${'★'.repeat(stars)}${'☆'.repeat(5 - stars)}</span><span class="sr-only">${escape(text)}</span>`;
+    }
+    break;
+  }
+  return `<td class="${TRACK_COLUMNS[key].numeric ? 'num-cell' : ''}" data-column="${key}" title="${escape(text)}">${display ?? (escape(text) || '—')}</td>`;
+}
+
+function openTrackLayout() {
+  const visible = new Set(trackLayout.visible);
+  const options = (order, shown) => order.map(key => {
+    const { label } = TRACK_COLUMNS[key];
+    return `<li class="column-option" data-column-option="${key}">
+      <label><input type="checkbox" name="column" value="${key}"${shown.has(key) ? ' checked' : ''}> ${label}</label>
+      <button type="button" class="column-handle" draggable="true" aria-label="Reorder ${label}"
+        aria-describedby="column-order-help" title="Drag to reorder, or use ↑ and ↓">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor">
+          <circle cx="6" cy="4" r="1.25"/><circle cx="10" cy="4" r="1.25"/>
+          <circle cx="6" cy="8" r="1.25"/><circle cx="10" cy="8" r="1.25"/>
+          <circle cx="6" cy="12" r="1.25"/><circle cx="10" cy="12" r="1.25"/>
+        </svg>
+      </button>
+    </li>`;
+  }).join('');
+  openDialog('Track columns', `<div class="dialog-fields" id="track-layout-options">
+    <p class="dialog-note" id="column-order-help">Drag the handles to reorder columns, or focus a handle and use the arrow keys.</p>
+    <label class="form-field"><span class="form-label">Row density</span><select name="density">
+      <option value="default">Default</option>
+      <option value="compact"${trackLayout.density === 'compact' ? ' selected' : ''}>Compact</option>
+    </select></label>
+    <ol class="column-list" aria-label="Column order">${options(trackLayout.order, visible)}</ol>
+    <span class="sr-only" role="status" id="column-order-status"></span>
+    <button type="button" data-columns-reset>Reset defaults</button>
+  </div>`, data => {
+    const order = [...dialog.querySelectorAll('[data-column-option]')].map(row => row.dataset.columnOption);
+    const next = { order, visible: data.getAll('column'), density: data.get('density') };
+    localStorage.setItem(TRACK_LAYOUT_KEY, JSON.stringify(next));
+    trackLayout = next;
+    if (sort.field !== 'title' && !next.visible.includes(sort.field)) sort = { field: '', direction: 1 };
+    renderTrackHeader();
+    renderTable();
+  }, 'Apply');
+  const controls = $('track-layout-options');
+  const list = controls.querySelector('.column-list');
+  let dragged = null;
+  let target = null;
+  let before = false;
+  const clearTarget = () => {
+    target?.removeAttribute('data-drop-position');
+    target = null;
+  };
+  const finishDrag = () => {
+    dragged?.classList.remove('is-dragging');
+    dragged = null;
+    clearTarget();
+  };
+  const move = (row, destination, above) => {
+    if (above) destination.before(row);
+    else destination.after(row);
+    row.querySelector('.column-handle').focus();
+    const position = Array.from(list.children).indexOf(row) + 1;
+    $('column-order-status').textContent = `${TRACK_COLUMNS[row.dataset.columnOption].label} moved to position ${position}.`;
+  };
+  controls.querySelector('[data-columns-reset]').onclick = () => {
+    finishDrag();
+    list.innerHTML = options(Object.keys(TRACK_COLUMNS), new Set(DEFAULT_TRACK_COLUMNS));
+    controls.querySelector('[name="density"]').value = 'default';
+  };
+  list.addEventListener('keydown', event => {
+    const handle = event.target.closest('.column-handle');
+    if (!handle || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    event.preventDefault();
+    const row = handle.closest('[data-column-option]');
+    const above = event.key === 'ArrowUp';
+    const adjacent = above ? row.previousElementSibling : row.nextElementSibling;
+    if (!adjacent) return;
+    move(row, adjacent, above);
+  });
+  list.addEventListener('dragstart', event => {
+    const handle = event.target.closest('.column-handle');
+    if (!handle) return;
+    dragged = handle.closest('[data-column-option]');
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('application/x-openlib-column', dragged.dataset.columnOption);
+    dragged.classList.add('is-dragging');
+  });
+  list.addEventListener('dragover', event => {
+    if (!dragged) return;
+    event.preventDefault();
+    clearTarget();
+    const row = event.target.closest('[data-column-option]');
+    if (!row || row === dragged) return;
+    const bounds = row.getBoundingClientRect();
+    before = event.clientY < bounds.top + bounds.height / 2;
+    target = row;
+    target.dataset.dropPosition = before ? 'before' : 'after';
+    event.dataTransfer.dropEffect = 'move';
+  });
+  list.addEventListener('dragleave', event => {
+    if (!list.contains(event.relatedTarget)) clearTarget();
+  });
+  list.addEventListener('drop', event => {
+    if (!dragged) return;
+    event.preventDefault();
+    if (target) move(dragged, target, before);
+    finishDrag();
+  });
+  list.addEventListener('dragend', finishDrag);
+}
+
+function renderTable() {
+  const tracks = visibleTracks();
+  const columns = shownTrackColumns();
+
+  for (const header of document.querySelectorAll('th[data-key]')) {
+    if (sort.field === header.dataset.key) header.setAttribute('aria-sort', sort.direction === 1 ? 'ascending' : 'descending');
+    else header.removeAttribute('aria-sort');
+  }
+
+  $('tracks').innerHTML = tracks.map((track, rowIndex) => {
+    const selected = track.id === inspected;
+    const isPlaying = track.id === playing;
+    const id = escape(track.id);
+    const rowLabel = escape(track.title || 'Untitled track');
+    const hasWave = Array.isArray(track.peaks) && track.peaks.length > 0;
+    const artHtml = renderArtHtml(track, 'row-art', { eager: rowIndex < 36 || selected || isPlaying });
+    const flags = (track.missing ? '<span class="track-flag missing" title="Audio file missing">Missing</span>' : '') +
+      (track.incoming ? '<span class="track-flag incoming" title="Incoming track">New</span>' : '');
+    return `<tr data-id="${id}" class="${selected ? 'selected' : ''} ${isPlaying ? 'playing' : ''}">
+      <td><input type="checkbox" data-check="${id}" aria-label="Select ${rowLabel}" ${checked.has(track.id) ? 'checked' : ''}></td>
+      <td><button class="icon plain row-play" data-play="${id}" aria-label="Play ${rowLabel}">${isPlaying && !audio.paused ? 'Ⅱ' : '▶'}</button></td>
+      <td title="${rowLabel}"><div class="title-cell-wrap">${artHtml}${hasWave ? '<span class="wave-dot" title="Analyzed"></span>' : ''}<button class="plain title-button" data-inspect="${id}">${rowLabel}</button>${flags}</div></td>
+      ${columns.map(key => renderTrackCell(track, key)).join('')}
+    </tr>`;
+  }).join('');
+  applyCustomCueColors($('tracks'));
+  observeRowCovers();
+  updateSelection(tracks.length);
+  renderEmpty(tracks);
+}
+
+function renderEmpty(tracks) {
+  const empty = $('empty');
+  empty.hidden = !!tracks.length;
+  if (tracks.length) return;
+  const playlist = currentPlaylist();
+  const hasFilter = $('search').value || $('genre').value || $('tag-filter')?.value || quickFilter !== 'all';
+  let title = 'This playlist is empty';
+  let description = 'Check tracks in All tracks and click ＋ Playlist, or right-click any track to add it here.';
+  let buttons = '<button data-ui="all-tracks">Browse all tracks</button>';
+  let steps = '';
+  if (playlist?.isFolder) {
+    title = 'Playlist folder';
+    description = 'Create a playlist inside this folder or move an existing playlist here in its settings.';
+    buttons = '<button class="primary" data-ui="new-playlist">New playlist</button>';
+  } else if (hasFilter) {
+    title = 'No matching tracks';
+    description = 'Try clearing your search, genre, tag, or quick prep filter.';
+    buttons = '<button data-ui="clear">Clear filters</button>';
+  } else if (view === 'tracks') {
+    title = 'Add tracks to start prepping';
+    description = 'Import local audio files, load the demo crate, or migrate an existing DJ library.';
+    buttons = '<button class="primary" data-ui="import">＋ Import music</button>' +
+      (library.tracks.length ? '' : '<button data-ui="demo">Load demo tracks</button>') +
+      '<button data-ui="import-library">Import DJ library</button>';
+  } else if (view === 'incoming') {
+    title = 'No incoming tracks';
+    description = 'Configure a watch folder to automatically ingest new downloads here for tagging and cue prep.';
+    buttons = '<button class="primary" data-ui="watch-folder">Configure watch folder</button>';
+  } else if (['archive', 'missing', 'duplicates', 'history'].includes(view)) {
+    title = { archive: 'No archived tracks', missing: 'No missing files', duplicates: 'No duplicates found', history: 'No playback history' }[view];
+    description = {
+      archive: 'Archived tracks stay out of your active library and can be restored at any time.',
+      missing: 'All catalog tracks point to readable audio files on disk.',
+      duplicates: 'No identical audio files or duplicate artist/title entries detected.',
+      history: 'Tracks appear here automatically after you preview them in the deck.',
+    }[view] || '';
+  }
+  empty.innerHTML = `<div class="empty-hero-sleeve" aria-hidden="true">${renderSleeveHtml(null)}</div><h2>${title}</h2>${description ? `<p>${description}</p>` : ''}<div class="empty-buttons">${buttons}</div>${steps}`;
+}
+
+function renderRatingControlHtml(track) {
+  const raw = track.rating;
+  const hasRating = raw !== null && raw !== undefined && raw !== '' && Number(raw) > 0;
+  const ratingNum = hasRating ? Math.max(1, Math.min(5, Math.round(Number(raw)))) : 0;
+  const readoutText = hasRating ? `${ratingNum} / 5 ★` : 'Unrated';
+  const starsHtml = [1, 2, 3, 4, 5].map(star => {
+    const lit = hasRating && star <= ratingNum;
+    const checkedStar = hasRating && star === ratingNum;
+    return `<button type="button" class="star-btn${lit ? ' lit' : ''}" data-rating-set="${star}" role="radio" aria-checked="${checkedStar}" aria-label="${star} ${star === 1 ? 'star' : 'stars'}" title="${star} ${star === 1 ? 'star' : 'stars'} (click active star or Clear to reset)">★</button>`;
+  }).join('');
+  return `<div class="control-block" id="rating-control">
+    <input type="hidden" name="rating" id="track-rating-input" value="${hasRating ? escape(ratingNum) : ''}">
+    <div class="control-head">
+      <span class="form-label" id="rating-group-label">Rating</span>
+      <span class="control-head-right">
+        <span class="control-readout${hasRating ? '' : ' is-empty'}" id="rating-readout">${escape(readoutText)}</span>
+        <button type="button" class="field-clear-btn plain" data-rating-clear aria-label="Clear rating"${hasRating ? '' : ' hidden'}>Clear</button>
+      </span>
+    </div>
+    <div class="star-picker" role="radiogroup" aria-labelledby="rating-group-label">${starsHtml}</div>
+  </div>`;
+}
+
+function renderEnergyControlHtml(track) {
+  const raw = track.energy;
+  const hasEnergy = raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw)) && Number(raw) > 0;
+  const exactVal = hasEnergy ? Number(raw) : null;
+  const activeStep = hasEnergy ? Math.max(1, Math.min(10, Math.round(exactVal))) : 0;
+  const readoutText = hasEnergy ? `${formatEnergyValue(exactVal)} / 10` : 'Unanalyzed';
+  const segsHtml = Array.from({ length: 10 }, (_, idx) => {
+    const level = idx + 1;
+    const lit = hasEnergy && level <= activeStep;
+    const isCurrent = hasEnergy && level === activeStep;
+    const tier = level <= 4 ? 'tier-low' : level <= 7 ? 'tier-mid' : 'tier-peak';
+    return `<button type="button" class="energy-seg ${tier}${lit ? ' lit' : ''}" data-energy-set="${level}" role="radio" aria-checked="${isCurrent}" aria-label="Energy ${level} of 10" title="Set energy to ${level} / 10">
+      <span class="energy-seg-track" aria-hidden="true"><span class="energy-seg-bar"></span></span>
+      <span class="energy-seg-num">${level}</span>
+    </button>`;
+  }).join('');
+  return `<div class="control-block" id="energy-control">
+    <input type="hidden" name="energy" id="track-energy-input" value="${hasEnergy ? escape(exactVal) : ''}">
+    <div class="control-head">
+      <span class="form-label" id="energy-group-label">Energy</span>
+      <span class="control-head-right">
+        <span class="control-readout${hasEnergy ? '' : ' is-empty'}" id="energy-readout">${escape(readoutText)}</span>
+        <button type="button" class="field-clear-btn plain" data-energy-clear aria-label="Clear energy"${hasEnergy ? '' : ' hidden'}>Clear</button>
+      </span>
+    </div>
+    <div class="energy-picker" role="radiogroup" aria-labelledby="energy-group-label">${segsHtml}</div>
+  </div>`;
+}
+
+function renderTagChipCloudHtml(track, query = '') {
+  const assignedList = parseTags(track?.tags || []);
+  const assignedMap = new Map(assignedList.map(t => [t.toLocaleLowerCase(), t]));
+  const known = getKnownTags();
+  const cleanQuery = normalizeTagText(query);
+  const foldedQuery = cleanQuery.toLocaleLowerCase();
+
+  // Order: assigned tags first, then unassigned vocabulary tags
+  const allChoices = [
+    ...assignedList,
+    ...known.filter(t => !assignedMap.has(t.toLocaleLowerCase())),
+  ];
+  const matching = foldedQuery
+    ? allChoices.filter(t => t.toLocaleLowerCase().includes(foldedQuery))
+    : allChoices;
+  const exactExists = cleanQuery && allChoices.some(t => t.toLocaleLowerCase() === foldedQuery);
+
+  const createBtnHtml = cleanQuery && !exactExists
+    ? `<button type="button" class="tag-chip tag-chip-create" data-tag-create="${escape(cleanQuery)}" aria-label="Create and assign tag ${escape(cleanQuery)}">＋ Create “${escape(cleanQuery)}”</button>`
+    : '';
+
+  const chipsHtml = matching.map(tag => {
+    const isAssigned = assignedMap.has(tag.toLocaleLowerCase());
+    return `<button type="button" class="tag-chip${isAssigned ? ' assigned' : ''}" data-tag-toggle="${escape(tag)}" aria-pressed="${isAssigned}" aria-label="${isAssigned ? `Remove tag ${escape(tag)}` : `Assign tag ${escape(tag)}`}" title="${isAssigned ? `Click to remove "${escape(tag)}"` : `Click to assign "${escape(tag)}"`}">
+      <span class="tag-chip-mark" aria-hidden="true">${isAssigned ? '✓' : '＋'}</span>
+      <span>${escape(tag)}</span>
+    </button>`;
+  }).join('');
+
+  if (!createBtnHtml && !chipsHtml) {
+    return '<span class="tag-empty-hint">Type a tag above (e.g. peak, edm, white girl) and click ＋ Add tag.</span>';
+  }
+  return createBtnHtml + chipsHtml;
+}
+
+function renderTagPickerHtml(track) {
+  const assigned = parseTags(track.tags || []);
+  const joined = assigned.join(', ');
+  return `<div class="control-block tag-picker" id="tag-picker">
+    <input type="hidden" name="tags" id="track-tags-input" value="${escape(joined)}" data-tags-json="${escape(JSON.stringify(assigned))}" data-joined="${escape(joined)}">
+    <div class="control-head">
+      <span class="form-label" id="tags-group-label">Tags</span>
+      <span class="control-readout${assigned.length ? '' : ' is-empty'}" id="tags-readout">${assigned.length ? `${assigned.length} assigned` : 'None assigned'}</span>
+    </div>
+    <div class="tag-picker-bar">
+      <input type="text" id="tag-picker-input" value="${escape(inspectorTagQuery)}" placeholder="Search or add tag (peak, edm, white girl)…" aria-label="Search or add custom tag" autocomplete="off">
+      <button type="button" id="tag-picker-add" class="compact-btn primary" data-ui="add-custom-tag">＋ Add tag</button>
+    </div>
+    <div class="tag-picker-cloud" id="tag-picker-cloud" role="group" aria-labelledby="tags-group-label">
+      ${renderTagChipCloudHtml(track, inspectorTagQuery)}
+    </div>
+  </div>`;
+}
+
+function field(name, label, value = '', attributes = '') {
+  return `<label class="form-field"><span class="form-label">${label}</span><input name="${name}" value="${escape(value)}" ${attributes}></label>`;
+}
+
+function renderInspector() {
+  const panel = $('inspector');
+  const closeLabel = isCompactLayout() ? '× Close' : '×';
+  const heading = `<div class="inspector-heading"><h2>Track prep</h2><button type="button" data-ui="hide-inspector" class="inspector-close-btn plain" title="Close track details (Esc)" aria-label="Close track details">${closeLabel}</button></div>`;
+  const track = tracksById.get(inspected);
+  if (!track) {
+    panel.innerHTML = heading + `
+      <p class="muted">Select any track in the table to prepare hot cues, edit metadata, and inspect its beatgrid.</p>
+      <section><h3>Quick shortcuts</h3>
+        <ul class="muted">
+          <li><strong>1 – 8</strong> Set or jump to hot cues</li>
+          <li><strong>⇧ + 1 – 8</strong> Move cue to playhead</li>
+          <li><strong>Space</strong> Play / Pause deck</li>
+          <li><strong>Q</strong> Toggle beatgrid quantize</li>
+          <li><strong>⌘ K</strong> Quick action launcher</li>
+          <li><strong>⌘ Z</strong> Undo last library edit</li>
+        </ul>
+      </section>`;
+    return;
+  }
+
+  const { slots, extra } = slottedCues(track);
+  const grid = Array.isArray(track.grid) ? track.grid : [];
+  const history = playHistory.find(entry => entry.id === track.id);
+  const isLoaded = playing === track.id;
+  const nowTime = isLoaded ? currentDeckTime(track) : -1;
+
+  const stats = [
+    track.bpm ? `${Number(track.bpm).toFixed(1).replace(/\.0$/, '')} BPM` : 'No BPM',
+    track.key || 'No key',
+    track.duration ? clock(track.duration) : '—',
+    track.peaks?.length ? 'Analyzed' : 'Unanalyzed',
+  ].map((text, idx) => `<span class="stat-pill${idx === 3 && !track.peaks?.length ? ' muted-pill' : ''}">${escape(text)}</span>`).join('');
+
+  const slotHtml = slots.map((entry, slotIndex) => {
+    if (!entry) {
+      return `<div class="inspector-cue-slot" data-inspector-slot="${slotIndex}">
+        <button type="button" class="inspector-cue-main" data-cue-pad="${slotIndex}" data-track-id="${escape(track.id)}" title="Set Hot Cue ${slotIndex + 1} at ${isLoaded ? clock(currentDeckTime(track), true) : '0:00.0'}">
+          <span class="slot-num">${slotIndex + 1}</span>
+          <span class="slot-text"><span class="slot-empty-label">＋ Set cue</span></span>
+        </button>
+      </div>`;
+    }
+    const { cue, index } = entry;
+    const hex = cueColor(cue, slotIndex);
+    const cls = cueColorClass(hex);
+    const isNear = isLoaded && Math.abs(nowTime - Number(cue.time)) < 0.35;
+    const label = cue.name || (cue.type === 'loop' ? `Loop ${slotIndex + 1}` : `Cue ${slotIndex + 1}`);
+    return `<div class="inspector-cue-slot filled ${cls}${isNear ? ' active-cue' : ''}" data-cue-hex="${escape(hex)}" data-inspector-slot="${slotIndex}">
+      <button type="button" class="inspector-cue-main" data-cue-pad="${slotIndex}" data-track-id="${escape(track.id)}" data-cue-index="${index}" title="Jump to ${escape(label)} (${clock(cue.time, true)}) · Shift+click to move">
+        <span class="slot-num">${slotIndex + 1}</span>
+        <span class="slot-text">
+          <span class="slot-name">${cue.type === 'loop' ? '↻ ' : ''}${escape(label)}</span>
+          <span class="slot-time">${clock(cue.time, true)}</span>
+        </span>
+      </button>
+      <div class="inspector-cue-ops">
+        <button type="button" data-cue-edit="${index}" data-track-id="${escape(track.id)}" title="Edit Hot Cue ${slotIndex + 1}" aria-label="Edit ${escape(label)}">✎</button>
+        <button type="button" data-cue-delete="${index}" data-track-id="${escape(track.id)}" title="Delete Hot Cue ${slotIndex + 1}" aria-label="Delete ${escape(label)}">×</button>
+      </div>
+    </div>`;
+  }).join('');
+
+  panel.innerHTML = heading + `
+    <div class="inspector-hero">
+      <div class="inspector-hero-art" aria-hidden="true">${renderSleeveHtml(track)}</div>
+      <div class="inspector-hero-copy">
+        <div class="inspector-title">${escape(track.title || 'Untitled')}</div>
+        <div class="inspector-caption">${escape(track.artist || 'Unknown artist')}${history ? ` · Played ${history.plays}×` : ''}</div>
+      </div>
+    </div>
+    <div class="inspector-stats">${stats}</div>
+    <div class="action-row">
+      ${!isLoaded ? `<button type="button" data-ui="load-deck">Load deck</button>` : ''}
+      <button type="button" data-ui="analyze">Analyze</button>
+      <button type="button" data-ui="mix-from-track">Mixable</button>
+      <button type="button" data-ui="enqueue">Queue</button>
+      <button type="button" data-ui="relink">Relink</button>
+    </div>
+
+    <section>
+      <div class="inspector-section-head">
+        <h3>Hot cues &amp; loops</h3>
+        <button type="button" class="compact-btn" data-ui="add-cue">＋ Cue / Loop</button>
+      </div>
+      <div class="inspector-cue-grid">${slotHtml}</div>
+      ${extra.length ? `<ul>${extra.map(({ cue, index }) => {
+        const label = cue.name || (cue.type === 'loop' ? 'Loop' : 'Memory cue');
+        const hex = cueColor(cue, index);
+        const cls = cueColorClass(hex);
+        return `<li class="marker"><button type="button" data-jump="cue:${index}" title="Jump to marker"><span class="marker-dot ${cls}" data-cue-hex="${escape(hex)}"></span>${cue.type === 'loop' ? '↻ ' : ''}${escape(label)} · ${clock(Number(cue.time), true)}</button>
+          <button type="button" class="plain icon" data-marker="cue:${index}" aria-label="Edit ${escape(label)}">✎</button>
+          <button type="button" class="plain icon" data-cue-delete="${index}" data-track-id="${escape(track.id)}" aria-label="Delete ${escape(label)}">×</button></li>`;
+      }).join('')}</ul>` : ''}
+    </section>
+
+    <section>
+      <div class="inspector-section-head">
+        <h3>Metadata</h3>
+        <span class="inspector-persist-note">Stars, energy &amp; tags auto-save</span>
+      </div>
+      <form id="track-form">
+        ${field('title', 'Title', track.title, 'required')}
+        <div class="form-row">${field('artist', 'Artist', track.artist)}${field('genre', 'Genre', track.genre)}</div>
+        <div class="form-row">${field('bpm', 'BPM', track.bpm, 'type="number" min="1" max="999" step=".01"')}${field('key', 'Key', track.key)}</div>
+        ${renderRatingControlHtml(track)}
+        ${renderEnergyControlHtml(track)}
+        ${renderTagPickerHtml(track)}
+        ${field('album', 'Album', track.album)}
+        <label class="form-field"><span class="form-label">Comment</span><textarea name="comment" rows="2">
+${escape(track.comment)}</textarea></label>
+        <button type="submit" class="primary">Save metadata</button>
+      </form>
+    </section>
+
+    <section>
+      <div class="inspector-section-head">
+        <h3>Beatgrid</h3>
+        <div class="action-row">
+          ${isLoaded ? '<button type="button" class="compact-btn" data-ui="set-downbeat" title="Set Beat 1 anchor at current playhead">Set downbeat</button>' : ''}
+          <button type="button" class="compact-btn" data-ui="add-grid">＋ Marker</button>
+        </div>
+      </div>
+      ${markerList(grid, 'grid')}
+    </section>
+
+    <section>
+      <div class="inspector-section-head"><h3>Audio file</h3></div>
+      <small class="muted">${escape(track.path)}</small>
+    </section>`;
+
+  applyCustomCueColors(panel);
+  bindInspectorControls(panel, track);
+}
+
+function captureInspectorDraft(onlyChanged = false) {
+  const form = $('track-form');
+  if (!form || !inspected) return null;
+  const draft = {};
+  for (const name of ['title', 'artist', 'genre', 'bpm', 'key', 'album', 'comment']) {
+    const input = form.elements.namedItem(name);
+    if (input && (!onlyChanged || input.value !== input.defaultValue)) draft[name] = input.value;
+  }
+  return { trackId: inspected, values: draft };
+}
+
+function restoreInspectorDraft(draft) {
+  if (!draft || draft.trackId !== inspected) return;
+  const form = $('track-form');
+  if (!form) return;
+  for (const [name, value] of Object.entries(draft.values)) {
+    const input = form.elements.namedItem(name);
+    if (input) input.value = value;
+  }
+}
+
+async function persistInspectorChanges(trackId, changes, toastMessage) {
+  const draft = captureInspectorDraft();
+  await mutate('updateTrack', { id: trackId, changes }, toastMessage);
+  restoreInspectorDraft(draft);
+}
+
+async function addCustomTagToTrack(rawText, trackId = inspected) {
+  const cleaned = normalizeTagText(rawText);
+  if (!cleaned) {
+    $('tag-picker-input')?.focus();
+    return;
+  }
+  const draft = captureInspectorDraft();
+  inspectorTagQuery = '';
+  const tagInput = $('tag-picker-input');
+  if (tagInput) tagInput.value = '';
+  const result = await api.run('createTag', {
+    name: cleaned,
+    ...(trackId ? { trackId } : {}),
+  });
+  await refresh();
+  restoreInspectorDraft(draft);
+  const addedNames = Array.isArray(result?.added) && result.added.length ? result.added : [result?.tag || cleaned];
+  notify(trackId ? `Tag “${addedNames.join(', ')}” assigned` : `Tag “${addedNames.join(', ')}” added`);
+}
+
+async function toggleTrackTag(tagName, trackId = inspected) {
+  const track = tracksById.get(trackId);
+  if (!track) return;
+  const canonical = canonicalTagName(tagName);
+  if (!canonical) return;
+  const current = parseTags(track.tags || []);
+  const folded = canonical.toLocaleLowerCase();
+  const hasTag = current.some(t => t.toLocaleLowerCase() === folded);
+  const nextTags = hasTag
+    ? current.filter(t => t.toLocaleLowerCase() !== folded)
+    : [...current, canonical];
+  await persistInspectorChanges(
+    track.id,
+    { tags: nextTags },
+    hasTag ? `Tag “${canonical}” removed` : `Tag “${canonical}” assigned`,
+  );
+}
+
+async function setTrackRating(nextRating, trackId = inspected) {
+  const track = tracksById.get(trackId);
+  if (!track) return;
+  const current = track.rating != null && Number(track.rating) > 0 ? Math.round(Number(track.rating)) : null;
+  const value = nextRating === null || nextRating === current ? null : Math.max(1, Math.min(5, Math.round(Number(nextRating))));
+  await persistInspectorChanges(
+    track.id,
+    { rating: value },
+    value === null ? 'Rating cleared' : `Rated ${value} / 5 ★`,
+  );
+}
+
+async function setTrackEnergy(nextEnergy, trackId = inspected) {
+  const track = tracksById.get(trackId);
+  if (!track) return;
+  const value = nextEnergy === null ? null : Math.max(1, Math.min(10, Number(nextEnergy)));
+  await persistInspectorChanges(
+    track.id,
+    { energy: value },
+    value === null ? 'Energy cleared' : `Energy set to ${formatEnergyValue(value)} / 10`,
+  );
+}
+
+function bindInspectorControls(panel, track) {
+  const tagInput = panel.querySelector('#tag-picker-input');
+  const tagCloud = panel.querySelector('#tag-picker-cloud');
+  if (tagInput && tagCloud) {
+    tagInput.addEventListener('input', () => {
+      inspectorTagQuery = tagInput.value;
+      tagCloud.innerHTML = renderTagChipCloudHtml(track, inspectorTagQuery);
+    });
+    tagInput.addEventListener('keydown', event => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        guarded(() => addCustomTagToTrack(tagInput.value, track.id), $('tag-picker-add'));
+      } else if (event.key === 'Escape' && tagInput.value) {
+        event.preventDefault();
+        event.stopPropagation();
+        tagInput.value = '';
+        inspectorTagQuery = '';
+        tagCloud.innerHTML = renderTagChipCloudHtml(track, '');
+      }
+    });
+  }
+
+  const starGroup = panel.querySelector('.star-picker');
+  if (starGroup) {
+    starGroup.addEventListener('keydown', event => {
+      const current = track.rating != null && Number(track.rating) > 0 ? Math.round(Number(track.rating)) : 0;
+      if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const next = Math.min(5, current + 1);
+        guarded(async () => {
+          await setTrackRating(next, track.id);
+          $(`inspector`)?.querySelector(`[data-rating-set="${next}"]`)?.focus();
+        });
+      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        const next = current > 1 ? current - 1 : null;
+        guarded(async () => {
+          await setTrackRating(next, track.id);
+          $(`inspector`)?.querySelector(`[data-rating-set="${next || 1}"]`)?.focus();
+        });
+      } else if (event.key === '0' || event.key === 'Backspace' || event.key === 'Delete') {
+        event.preventDefault();
+        guarded(() => setTrackRating(null, track.id));
+      }
+    });
+  }
+
+  const energyGroup = panel.querySelector('.energy-picker');
+  if (energyGroup) {
+    energyGroup.addEventListener('keydown', event => {
+      const current = track.energy != null && Number(track.energy) > 0 ? Math.round(Number(track.energy)) : 0;
+      if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const next = Math.min(10, current + 1);
+        guarded(async () => {
+          await setTrackEnergy(next, track.id);
+          $(`inspector`)?.querySelector(`[data-energy-set="${next}"]`)?.focus();
+        });
+      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        const next = current > 1 ? current - 1 : null;
+        guarded(async () => {
+          await setTrackEnergy(next, track.id);
+          $(`inspector`)?.querySelector(`[data-energy-set="${next || 1}"]`)?.focus();
+        });
+      } else if (event.key === '0' || event.key === 'Backspace' || event.key === 'Delete') {
+        event.preventDefault();
+        guarded(() => setTrackEnergy(null, track.id));
+      }
+    });
+  }
+}
+
+function markerList(markers, type) {
+  if (!markers.length) return '<p class="dialog-note">No markers yet</p>';
+  return `<ul>${markers.map((marker, index) => {
+    const label = type === 'cue' ? marker.name || (marker.type === 'loop' ? 'Loop' : 'Cue') : `${marker.bpm} BPM`;
+    const time = Number(marker.time) || 0;
+    return `<li class="marker"><button type="button" data-jump="${type}:${index}" title="Jump to marker">${escape(label)} · ${time.toFixed(2)}s</button>
+      <button type="button" class="plain icon" data-marker="${type}:${index}" aria-label="Edit ${escape(label)}">✎</button></li>`;
+  }).join('')}</ul>`;
+}
+
+function syncInspectorVisibility({ focusDrawer = false, restoreFocus = false } = {}) {
+  const compact = isCompactLayout();
+  let visible;
+  if (compact) {
+    visible = compactDrawerOpen;
+  } else {
+    if (!userToggledDesktopInspector) {
+      desktopInspectorOpen = library.tracks.length > 0 || Boolean(inspected);
+    }
+    visible = desktopInspectorOpen;
+  }
+
+  const panel = $('inspector');
+  const backdrop = $('inspector-backdrop');
+  const toggleBtn = $('toggle-inspector');
+  const sidebarEl = $('sidebar');
+  const canvasEl = $('main-canvas');
+
+  panel.hidden = !visible;
+  if (backdrop) backdrop.hidden = !(compact && visible);
+  if (toggleBtn) {
+    toggleBtn.setAttribute('aria-pressed', String(visible));
+    toggleBtn.setAttribute('aria-expanded', String(visible));
+  }
+
+  const drawerModalActive = compact && visible;
+  if (sidebarEl) sidebarEl.inert = drawerModalActive;
+  if (canvasEl) canvasEl.inert = drawerModalActive;
+
+  if (drawerModalActive) {
+    const active = document.activeElement;
+    const obscured = active && (sidebarEl?.contains(active) || canvasEl?.contains(active));
+    if (focusDrawer || obscured) {
+      if (obscured && !inspectorReturnFocus) {
+        inspectorReturnFocus = captureFocusDescriptor(active) || { selector: '#toggle-inspector' };
+      }
+      const closeBtn = panel.querySelector('[data-ui="hide-inspector"]');
+      closeBtn?.focus({ preventScroll: true });
+    }
+  } else if (restoreFocus) {
+    const targetDesc = inspectorReturnFocus || { selector: '#toggle-inspector' };
+    inspectorReturnFocus = null;
+    restoreFocusDescriptor(targetDesc);
+  }
+}
+
+function render() {
+  const active = document.activeElement;
+  const focusInsideDynamic = active && active !== document.body &&
+    (active.closest('#sections, #maintenance, #favorites, #playlists, #tracks, #inspector, #cue-pads'));
+  const savedFocus = focusInsideDynamic ? captureFocusDescriptor(active) : null;
+
+  const isEmptyWelcome = library.tracks.length === 0;
+  if ($('footer-tip')) $('footer-tip').hidden = isEmptyWelcome;
+  if ($('footer-sep')) $('footer-sep').hidden = isEmptyWelcome;
+  if ($('genre')) $('genre').hidden = isEmptyWelcome && view === 'tracks';
+  if ($('tag-filter')) $('tag-filter').hidden = isEmptyWelcome && view === 'tracks';
+  if ($('quick-filters')) $('quick-filters').hidden = isEmptyWelcome && view === 'tracks';
+  if ($('toggle-inspector')) $('toggle-inspector').hidden = isEmptyWelcome && view === 'tracks' && !userToggledDesktopInspector && !compactDrawerOpen;
+  const cueHint = document.querySelector('.cue-shortcut-hint');
+  if (cueHint) cueHint.hidden = isEmptyWelcome;
+
+  updateRoomLight();
+  renderTopBarBadges();
+  renderNavigation();
+  renderCollection();
+  renderInspector();
+  syncInspectorVisibility();
+  renderPlayer();
+  $('undo').disabled = !library.canUndo;
+
+  if (savedFocus && !dialog.open && !document.querySelector('dialog[open]') && (document.activeElement === document.body || !document.activeElement)) {
+    restoreFocusDescriptor(savedFocus);
+  }
+}
+
+function openDialog(title, html, onSubmit, submitLabel = 'Save', { instant = false } = {}) {
+  if (!dialog.open && document.activeElement && document.activeElement !== document.body) {
+    dialogReturnFocus = captureFocusDescriptor(document.activeElement);
+  }
+  dialog.classList.toggle('dialog-instant', instant);
+  $('dialog-title').textContent = title;
+  $('dialog-body').innerHTML = html;
+  $('dialog-actions').innerHTML = '<button type="button" data-close>' + (onSubmit ? 'Cancel' : 'Close') + '</button>' +
+    (onSubmit ? `<button type="submit" class="primary">${escape(submitLabel)}</button>` : '');
+  submitDialog = onSubmit;
+  if (!dialog.open) dialog.showModal();
+}
+
+dialog?.addEventListener('close', () => {
+  const desc = dialogReturnFocus;
+  dialogReturnFocus = null;
+  if (!desc) return;
+  setTimeout(() => {
+    if (!dialog.open && !document.querySelector('dialog[open]')) {
+      restoreFocusDescriptor(desc);
+    }
+  }, 0);
+});
+
+function menu(title, items) {
+  openDialog(title, '<div class="dialog-list">' + items.map(([action, label, sub]) =>
+    `<button type="button" data-ui="${action}"><span>${escape(label)}${sub ? `<span class="dialog-item-sub">${escape(sub)}</span>` : ''}</span></button>`).join('') + '</div>');
+}
+
+function pick(options) { return api.pick(options); }
+
+async function mutate(action, payload, success) {
+  const result = await api.run(action, payload);
+  await refresh();
+  if (success) notify(typeof success === 'function' ? success(result) : success);
+  return result;
+}
+
+async function importFiles(paths) {
+  if (!paths.length) return;
+  view = 'tracks';
+  await mutate('importFiles', { paths }, result => `${result.imported ?? 0} imported${result.skipped ? ` · ${result.skipped} skipped` : ''}`);
+}
+
+async function navigate(next) {
+  view = next;
+  checked.clear();
+  inspected = null;
+  inspectorTagQuery = '';
+  quickFilter = 'all';
+  $('search').value = '';
+  $('genre').value = '';
+  if ($('tag-filter')) $('tag-filter').value = '';
+  sort = { field: '', direction: 1 };
+  await refresh();
+  $('track-list').scrollTop = 0;
+}
+
+function showInspector(visible, { userToggle = false, restoreFocus = false } = {}) {
+  if (isCompactLayout()) {
+    if (visible && !compactDrawerOpen && document.activeElement && document.activeElement !== document.body) {
+      inspectorReturnFocus = captureFocusDescriptor(document.activeElement) || { selector: '#toggle-inspector' };
+    }
+    compactDrawerOpen = visible;
+    syncInspectorVisibility({ focusDrawer: visible, restoreFocus: !visible && restoreFocus });
+  } else {
+    if (userToggle) userToggledDesktopInspector = true;
+    desktopInspectorOpen = visible;
+    syncInspectorVisibility({ restoreFocus: !visible && restoreFocus });
+  }
+}
+
+function loadDeckTrack(id) {
+  const track = tracksById.get(id);
+  if (!track || playing === id) return;
+  playing = id;
+  playbackRecorded = false;
+  pendingSeek = null;
+  pendingAutoPlay = false;
+  activeLoop = null;
+  if (track.missing) {
+    audio.removeAttribute('src');
+    audio.load();
+  } else {
+    audio.src = api.audioURL(id);
+    audio.load();
+  }
+  updateRoomLight();
+  renderPlayer();
+  scheduleAutoAnalysis();
+}
+
+function inspect(id, { openDrawer = false } = {}) {
+  if (inspected !== id) inspectorTagQuery = '';
+  inspected = id;
+  if ((!playing || audio.paused) && tracksById.has(id)) loadDeckTrack(id);
+  if (isCompactLayout()) {
+    if (openDrawer) showInspector(true);
+    else syncInspectorVisibility();
+  } else {
+    desktopInspectorOpen = true;
+    syncInspectorVisibility();
+  }
+  updateRoomLight();
+  renderTable();
+  renderInspector();
+  renderHotCuePads();
+}
+
+function playlistForm(existing, prefill = null) {
+  const fields = ['title', 'artist', 'album', 'genre', 'tags', 'key', 'bpm', 'rating'];
+  const operators = ['contains', 'is', 'isNot', 'startsWith', 'endsWith', 'lt', 'lte', 'gt', 'gte', 'between', 'empty', 'notEmpty'];
+  const labels = {
+    isNot: 'Does not equal', startsWith: 'Starts with', endsWith: 'Ends with',
+    lt: 'Less than', lte: 'At most', gt: 'Greater than', gte: 'At least', notEmpty: 'Has a value', empty: 'Is empty',
+  };
+  function options(values, selected) {
+    return values.map(value => `<option value="${value}" ${value === selected ? 'selected' : ''}>${labels[value] || value}</option>`).join('');
+  }
+  function ruleRow(rule = {}) {
+    return `<div class="rule-row">
+      <select name="ruleField" aria-label="Rule field">${options(fields, rule.field || 'artist')}</select>
+      <select name="ruleOperator" aria-label="Rule operator">${options(operators, rule.operator || 'contains')}</select>
+      <input name="ruleValue" aria-label="Rule value" placeholder="Value" title="For a range, enter two numbers separated by a comma" value="${escape(rule.value)}">
+      <button type="button" class="plain icon" data-remove-rule aria-label="Remove rule">×</button>
+    </div>`;
+  }
+  const rules = existing?.smartRules || prefill?.smartRules || [];
+  const current = currentPlaylist();
+  const requestedParent = existing ? existing.parentId : current?.isFolder ? current.id : null;
+  const parents = library.playlists.filter(item => item.isFolder && item.id !== existing?.id);
+  const parentOptions = parents.map(item => `<option value="${escape(item.id)}" ${requestedParent === item.id ? 'selected' : ''}>${escape(item.name)}</option>`).join('');
+  const ruleFields = `<div id="rules" ${rules.length ? '' : 'hidden'}>
+    <label class="form-field"><span class="form-label">Match</span><select name="match">
+      <option value="all">All rules</option><option value="any" ${existing?.match === 'any' ? 'selected' : ''}>Any rule</option>
+    </select></label>
+    <div id="rule-rows">${(rules.length ? rules : [{}]).map(ruleRow).join('')}</div>
+    <button id="add-rule" type="button">＋ Add rule</button>
+  </div>`;
+  const oldOrder = existing && !rules.length
+    ? existing.trackIds.filter(id => tracksById.has(id))
+    : [];
+  const order = `<div id="playlist-order" ${oldOrder.length > 1 ? '' : 'hidden'}>
+    <span class="form-label">Track order</span>
+    <ul class="order-list">${oldOrder.map(id => `<li data-order-id="${escape(id)}"><span>${escape(tracksById.get(id)?.title)}</span><button type="button" data-move-order="-1" aria-label="Move up">↑</button><button type="button" data-move-order="1" aria-label="Move down">↓</button></li>`).join('')}</ul>
+  </div>`;
+  openDialog(existing ? 'Playlist settings' : (prefill ? 'Save filter as smart playlist' : 'New playlist'), `<div class="dialog-fields">
+    ${field('name', 'Name', existing?.name || prefill?.name || '', 'required')}
+    <label class="form-field"><span class="form-label">Type</span>
+      <select name="kind" id="playlist-kind"><option value="regular">Playlist</option>
+      <option value="smart" ${rules.length ? 'selected' : ''}>Smart playlist</option>
+      <option value="folder" ${existing?.isFolder ? 'selected' : ''}>Playlist folder</option></select>
+    </label>
+    ${parentOptions ? `<label class="form-field"><span class="form-label">Folder</span><select name="parentId">
+      <option value="">Top level</option>${parentOptions}</select></label>` : ''}
+    <label><input type="checkbox" name="favorite" ${existing?.favorite ? 'checked' : ''}> Favorite</label>
+    ${ruleFields}${order}
+    ${existing ? '<button type="button" data-ui="delete-playlist" class="danger">Delete playlist</button>' : ''}
+    </div>`, async data => {
+    const smartRules = [];
+    if (data.get('kind') === 'smart') {
+      for (const row of $('rule-rows').querySelectorAll('.rule-row')) {
+        const operator = row.querySelector('[name=ruleOperator]').value;
+        let value = row.querySelector('[name=ruleValue]').value.trim();
+        if (!value && !['empty', 'notEmpty'].includes(operator)) throw new Error('Enter a value for each rule.');
+        if (operator === 'between') {
+          const limits = value.split(',').map(limit => limit.trim());
+          if (limits.length !== 2 || limits.some(limit => !limit || !Number.isFinite(Number(limit)))) {
+            throw new Error('Enter two numbers separated by a comma for a range.');
+          }
+          value = limits.map(Number);
+          if (value[0] > value[1]) throw new Error('Enter the lower number first.');
+        }
+        smartRules.push({ field: row.querySelector('[name=ruleField]').value, operator, value });
+      }
+      if (!smartRules.length) throw new Error('Add at least one rule.');
+    }
+    const isFolder = data.get('kind') === 'folder';
+    const payload = {
+      name: data.get('name').trim(), smartRules: smartRules.length ? smartRules : null,
+      match: data.get('match'), favorite: data.has('favorite'), isFolder,
+      parentId: data.get('parentId') || null,
+    };
+    if (!payload.name) throw new Error('Enter a playlist name.');
+    if (existing) {
+      payload.id = existing.id;
+      if (isFolder || (payload.smartRules && !rules.length)) payload.trackIds = [];
+      else if (!payload.smartRules) payload.trackIds = rules.length ? existing.trackIds :
+        [...$('playlist-order').querySelectorAll('li')].map(row => row.dataset.orderId);
+      await mutate('updatePlaylist', payload, 'Playlist updated');
+    } else {
+      if (!payload.smartRules && !isFolder) payload.trackIds = [...checked];
+      const result = await api.run('createPlaylist', payload);
+      const id = result?.id || result;
+      await navigate(`playlist:${id}`);
+      notify('Playlist created');
+    }
+  });
+  $('playlist-kind').onchange = event => {
+    $('rules').hidden = event.target.value !== 'smart';
+    $('playlist-order').hidden = event.target.value !== 'regular' || oldOrder.length < 2;
+  };
+  $('add-rule').onclick = () => $('rule-rows').insertAdjacentHTML('beforeend', ruleRow());
+}
+
+function saveFilterAsSmartlist() {
+  const search = $('search').value.trim();
+  const genre = $('genre').value;
+  const activeTag = ($('tag-filter')?.value || '').trim();
+  const rules = [];
+  if (genre) rules.push({ field: 'genre', operator: 'is', value: genre });
+  if (activeTag) rules.push({ field: 'tags', operator: 'is', value: activeTag });
+  if (search) rules.push({ field: 'title', operator: 'contains', value: search });
+  if (!rules.length) return;
+  const suggestedName = [genre, activeTag, search].filter(Boolean).join(' · ');
+  playlistForm(null, { name: suggestedName, smartRules: rules });
+}
+
+/* ── Quantize, Beat Jump & Hot Cue Operations ────────────────────── */
+function trackBpmAt(track, time) {
+  const grid = (track?.grid || [])
+    .filter(marker => Number(marker.bpm) > 0 && Number.isFinite(Number(marker.time)))
+    .sort((a, b) => a.time - b.time);
+  if (grid.length) {
+    let active = grid[0];
+    let segmentStart = 0;
+    let nextAnchor = Infinity;
+    for (const marker of grid) {
+      if (marker.time > time) {
+        if (marker !== active) {
+          nextAnchor = Number(marker.time);
+          break;
+        }
+      } else {
+        active = marker;
+        if (marker !== grid[0]) segmentStart = Number(marker.time);
+      }
+    }
+    return { anchor: Number(active.time), bpm: Number(active.bpm), segmentStart, nextAnchor };
+  }
+  if (Number(track?.bpm) > 0) return { anchor: 0, bpm: Number(track.bpm), segmentStart: 0, nextAnchor: Infinity };
+  return null;
+}
+
+function quantizeTime(track, time) {
+  const info = trackBpmAt(track, time);
+  if (!info || info.bpm <= 0) return time;
+  const beatLen = 60 / info.bpm;
+  const duration = trackDuration(track) || Infinity;
+  const first = Math.ceil((info.segmentStart - info.anchor) / beatLen - 1e-7);
+  const last = Math.floor((Math.min(duration, info.nextAnchor) - info.anchor) / beatLen + 1e-7);
+  const index = Math.min(last, Math.max(first, Math.round((time - info.anchor) / beatLen)));
+  const snapped = first <= last ? info.anchor + index * beatLen : time;
+  if (info.nextAnchor <= duration && Math.abs(time - info.nextAnchor) < Math.abs(time - snapped)) return info.nextAnchor;
+  return snapped;
+}
+
+function trackDuration(track) {
+  if (track && track.id === playing && Number.isFinite(audio.duration) && audio.duration > 0) return audio.duration;
+  return Number(track?.duration) > 0 ? Number(track.duration) : 0;
+}
+
+function currentDeckTime(track = tracksById.get(playing)) {
+  if (!track || track.id !== playing) return 0;
+  if (pendingSeek !== null) return pendingSeek;
+  return Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+}
+
+function seekDeckTo(targetTime) {
+  const track = tracksById.get(playing);
+  if (!track) return;
+  const dur = trackDuration(track);
+  const clamped = Math.max(0, dur > 0 ? Math.min(dur, targetTime) : targetTime);
+  activeLoop = null;
+  if (Number.isFinite(audio.duration) && audio.duration > 0) {
+    pendingSeek = null;
+    audio.currentTime = clamped;
+  } else {
+    pendingSeek = clamped;
+  }
+  renderPlayer();
+}
+
+function beatJump(beats) {
+  const track = tracksById.get(playing);
+  if (!track) return;
+  const now = currentDeckTime(track);
+  const info = trackBpmAt(track, now);
+  const delta = info ? beats * (60 / info.bpm) : beats * 0.5;
+  seekDeckTo(now + delta);
+}
+
+function flashCueSlot(slot) {
+  lastFlashedSlot = slot;
+  clearTimeout(flashSlotTimer);
+  for (const el of document.querySelectorAll(`[data-cue-slot="${slot}"], [data-inspector-slot="${slot}"]`)) {
+    el.classList.add('pad-flash');
+  }
+  flashSlotTimer = setTimeout(() => {
+    lastFlashedSlot = -1;
+    for (const el of document.querySelectorAll('.pad-flash')) el.classList.remove('pad-flash');
+  }, 190);
+}
+
+async function setHotCue(trackId, slot, { moveIndex = null, exact = false, loopBeats = 0, position } = {}) {
+  const track = tracksById.get(trackId);
+  if (!track) return;
+  const rawTime = position ?? (track.id === playing ? currentDeckTime(track) : 0);
+  const dur = trackDuration(track);
+  let time = !exact && (position !== undefined || quantizeEnabled) ? quantizeTime(track, rawTime) : rawTime;
+  time = Math.round(Math.max(0, dur > 0 ? Math.min(dur, time) : time) * 1000) / 1000;
+
+  const cues = [...(track.cues || [])];
+  let toastMessage;
+  if (moveIndex !== null && cues[moveIndex]) {
+    const existing = { ...cues[moveIndex] };
+    const delta = existing.type === 'loop' && Number.isFinite(existing.end) ? existing.end - existing.time : 0;
+    existing.time = time;
+    if (existing.type === 'loop' && delta > 0) {
+      existing.end = Math.round((dur > 0 ? Math.min(dur, time + delta) : time + delta) * 1000) / 1000;
+      if (existing.end <= time) throw new Error('Choose a position before the end of the track to move this loop.');
+    }
+    cues[moveIndex] = existing;
+    toastMessage = `Hot cue ${slot + 1} moved to ${clock(time, 3)}`;
+  } else {
+    const cue = {
+      time,
+      name: loopBeats > 0 ? `Loop ${slot + 1}` : `Cue ${slot + 1}`,
+      type: 'cue',
+      slot,
+      color: CUE_PALETTE[slot % CUE_PALETTE.length],
+    };
+    if (loopBeats > 0) {
+      const info = trackBpmAt(track, time);
+      const len = info ? loopBeats * (60 / info.bpm) : 2;
+      const end = Math.round((dur > 0 ? Math.min(dur, time + len) : time + len) * 1000) / 1000;
+      if (end > time) {
+        cue.type = 'loop';
+        cue.end = end;
+      }
+    }
+    cues.push(cue);
+    toastMessage = `${cue.type === 'loop' ? 'Loop' : 'Hot cue'} ${slot + 1} set at ${clock(time, 3)}`;
+  }
+  cues.sort((a, b) => a.time - b.time);
+  await mutate('updateTrack', { id: track.id, changes: { cues } }, toastMessage);
+  flashCueSlot(slot);
+}
+
+async function setGridDownbeat(track, time) {
+  const tempo = trackBpmAt(track, time);
+  if (!tempo) throw new Error('Set the track BPM before placing its downbeat.');
+  const grid = [...(track.grid || [])];
+  // Moving the active marker preserves later tempo changes.
+  const index = grid.findIndex(marker => Number(marker.time) === tempo.anchor && Number(marker.bpm) === tempo.bpm);
+  const marker = { time: Math.round(time * 1000) / 1000, bpm: tempo.bpm, beat: 1 };
+  if (index < 0) grid.push(marker);
+  else grid[index] = { ...grid[index], ...marker };
+  grid.sort((a, b) => a.time - b.time);
+  await mutate('updateTrack', { id: track.id, changes: { grid } }, 'Downbeat saved');
+}
+
+async function deleteCue(trackId, cueIndex) {
+  const track = tracksById.get(trackId);
+  if (!track || !Array.isArray(track.cues) || !track.cues[cueIndex]) return;
+  const removed = track.cues[cueIndex];
+  const cues = track.cues.filter((_, i) => i !== cueIndex);
+  const label = Number.isInteger(removed.slot) ? `Hot cue ${removed.slot + 1}` : (removed.name || 'Cue');
+  await mutate('updateTrack', { id: track.id, changes: { cues } }, `${label} cleared · Undo available`);
+}
+
+async function handleCuePadClick(trackId, slot, cueIndex, event) {
+  const track = tracksById.get(trackId);
+  if (!track) return;
+  if (cueIndex === null || cueIndex === undefined || Number.isNaN(cueIndex)) {
+    await setHotCue(trackId, slot);
+    return;
+  }
+  const cue = track.cues?.[cueIndex];
+  if (!cue) {
+    await setHotCue(trackId, slot);
+    return;
+  }
+  if (event?.metaKey || event?.ctrlKey) {
+    await deleteCue(trackId, cueIndex);
+    return;
+  }
+  if (event?.shiftKey) {
+    await setHotCue(trackId, slot, { moveIndex: cueIndex });
+    return;
+  }
+  flashCueSlot(slot);
+  await playTrack(track.id, cue.time, cue.type === 'loop' ? cue.end : undefined, { audition: true });
+}
+
+function markerForm(type, index, trackId = inspected, requestedSlot = undefined) {
+  const track = tracksById.get(trackId || playing);
+  if (!track) return;
+  const key = type === 'cue' ? 'cues' : 'grid';
+  const markers = [...(track[key] || [])];
+  const marker = index !== undefined && index !== null ? markers[index] : undefined;
+  const isLoaded = playing === track.id;
+  const time = marker?.time ?? (isLoaded ? currentDeckTime(track) : 0);
+
+  let html;
+  if (type === 'cue') {
+    const selectedSlot = marker
+      ? (Number.isInteger(marker.slot) ? String(marker.slot) : '')
+      : (requestedSlot !== undefined ? String(requestedSlot) : (nextFreeSlot(track) !== null ? String(nextFreeSlot(track)) : ''));
+    const chosenColor = cueColor(marker, selectedSlot !== '' ? Number(selectedSlot) : 0);
+    const slotOptions = '<option value="">Memory cue (unslotted)</option>' +
+      Array.from({ length: HOT_CUE_SLOTS }, (_, i) =>
+        `<option value="${i}" ${selectedSlot === String(i) ? 'selected' : ''}>Hot Cue ${i + 1}</option>`).join('');
+    const hasPaletteColor = CUE_PALETTE.some(hex => hex.toLowerCase() === chosenColor.toLowerCase());
+    const swatches = (hasPaletteColor ? '' : `<button type="button" class="color-swatch selected" data-pick-color="${escape(chosenColor)}" data-cue-hex="${escape(chosenColor)}" title="Current color (${escape(chosenColor)})" aria-label="Current color"></button>`) +
+      CUE_PALETTE.map((hex, i) =>
+        `<button type="button" class="color-swatch cue-c${i}${hex.toLowerCase() === chosenColor.toLowerCase() ? ' selected' : ''}" data-pick-color="${hex}" aria-label="Color ${i + 1}"></button>`).join('');
+    const bpm = trackBpmAt(track, time)?.bpm;
+    const loopPresetBtns = bpm
+      ? `<div class="loop-presets"><span class="form-label">Quick length</span>${[4, 8, 16, 32].map(b =>
+          `<button type="button" data-loop-beats="${b}">${b} beats</button>`).join('')}</div>`
+      : '';
+    const namePresetBtns = `<div class="cue-name-presets"><span class="form-label">Quick label</span>${CUE_NAME_PRESETS.map(preset =>
+      `<button type="button" data-cue-name-preset="${escape(preset)}">${escape(preset)}</button>`).join('')}</div>`;
+    html = `
+      <div>
+        ${field('name', 'Label', marker?.name || (selectedSlot !== '' ? `Cue ${Number(selectedSlot) + 1}` : ''))}
+        ${namePresetBtns}
+      </div>
+      <div class="form-row">
+        <label class="form-field"><span class="form-label">Type</span><select name="type" id="cue-type-select">
+          <option value="cue">Hot Cue / Cue</option>
+          <option value="loop" ${marker?.type === 'loop' ? 'selected' : ''}>Loop</option>
+        </select></label>
+        <label class="form-field"><span class="form-label">Slot</span><select name="slot">${slotOptions}</select></label>
+      </div>
+      <div id="loop-end-wrap" ${marker?.type === 'loop' ? '' : 'hidden'}>
+        ${field('end', 'Loop end (seconds)', marker?.end, 'type="number" min="0" step=".001"')}
+        ${loopPresetBtns}
+      </div>
+      <div class="form-field">
+        <span class="form-label">Color</span>
+        <input type="hidden" name="color" id="cue-color-input" value="${escape(chosenColor)}">
+        <div class="color-swatches" id="cue-color-swatches">${swatches}</div>
+      </div>`;
+  } else {
+    html = `${field('bpm', 'BPM', marker?.bpm || track.bpm, 'type="number" min="1" max="999" step=".01" required')}
+      ${field('beat', 'Beat (optional)', marker?.beat, 'type="number" min="1" step="1"')}`;
+  }
+
+  openDialog(`${marker ? 'Edit' : 'Add'} ${type === 'cue' ? 'cue or loop' : 'beatgrid marker'}`, `<div class="dialog-fields">
+    <label class="form-field">
+      <span class="form-label">Position (seconds)</span>
+      <div class="inline-input-row">
+        <input name="time" id="marker-time-input" value="${Number(time).toFixed(3)}" type="number" min="0" step=".001" required>
+        ${isLoaded ? '<button type="button" id="use-playhead" class="compact-btn" title="Capture current deck playhead time">Use playhead</button>' : ''}
+      </div>
+    </label>
+    ${html}
+    ${marker ? '<button type="button" data-delete-marker class="danger">Remove marker</button>' : ''}
+    </div>`, async data => {
+    const nextTime = Number(data.get('time'));
+    const dur = trackDuration(track);
+    if (dur > 0 && nextTime > dur) throw new Error('Choose a position within the track.');
+    const result = { ...marker, time: nextTime };
+    if (type === 'cue') {
+      result.name = data.get('name').trim();
+      result.type = data.get('type');
+      delete result.end;
+      if (result.type === 'loop') {
+        result.end = Number(data.get('end'));
+        if (!Number.isFinite(result.end) || result.end <= nextTime || (dur > 0 && result.end > dur)) {
+          throw new Error('Choose a loop end after its start and within the track.');
+        }
+      }
+      const rawSlot = data.get('slot');
+      const prevSlot = marker?.slot;
+      delete result.slot;
+      if (rawSlot !== '' && rawSlot !== null) {
+        const chosenSlot = Number(rawSlot);
+        result.slot = chosenSlot;
+        const occupant = markers.findIndex((m, i) => i !== index && m.slot === chosenSlot);
+        if (occupant >= 0) {
+          if (Number.isInteger(prevSlot)) markers[occupant] = { ...markers[occupant], slot: prevSlot };
+          else {
+            const demoted = { ...markers[occupant] };
+            delete demoted.slot;
+            markers[occupant] = demoted;
+          }
+        }
+      }
+      const color = data.get('color');
+      if (typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color)) result.color = color;
+    } else {
+      result.bpm = Number(data.get('bpm'));
+      delete result.beat;
+      if (data.get('beat')) result.beat = Number(data.get('beat'));
+    }
+    if (marker) markers[index] = result;
+    else markers.push(result);
+    markers.sort((a, b) => a.time - b.time);
+    await mutate('updateTrack', { id: track.id, changes: { [key]: markers } }, 'Marker saved');
+  });
+
+  const usePlayhead = $('use-playhead');
+  if (usePlayhead) {
+    usePlayhead.onclick = () => {
+      $('marker-time-input').value = currentDeckTime(track).toFixed(3);
+    };
+  }
+  const typeSelect = $('cue-type-select');
+  if (typeSelect) {
+    typeSelect.onchange = () => {
+      $('loop-end-wrap').hidden = typeSelect.value !== 'loop';
+      const endInput = $('dialog-body').querySelector('input[name="end"]');
+      if (typeSelect.value === 'loop' && endInput && !endInput.value) {
+        const startVal = Number($('marker-time-input').value) || 0;
+        const info = trackBpmAt(track, startVal);
+        const len = info ? 4 * (60 / info.bpm) : 2;
+        endInput.value = (startVal + len).toFixed(3);
+      }
+    };
+  }
+  for (const btn of $('dialog-body').querySelectorAll('[data-cue-name-preset]')) {
+    btn.onclick = () => {
+      const nameInput = $('dialog-body').querySelector('input[name="name"]');
+      if (nameInput) nameInput.value = btn.dataset.cueNamePreset;
+    };
+  }
+  for (const btn of $('dialog-body').querySelectorAll('[data-loop-beats]')) {
+    btn.onclick = () => {
+      const startVal = Number($('marker-time-input').value) || 0;
+      const info = trackBpmAt(track, startVal);
+      if (!info) return;
+      const end = startVal + Number(btn.dataset.loopBeats) * (60 / info.bpm);
+      const dur = trackDuration(track);
+      $('dialog-body').querySelector('input[name="end"]').value = (dur > 0 ? Math.min(dur, end) : end).toFixed(3);
+    };
+  }
+  for (const swatch of $('dialog-body').querySelectorAll('[data-pick-color]')) {
+    swatch.onclick = () => {
+      $('cue-color-input').value = swatch.dataset.pickColor;
+      for (const s of $('cue-color-swatches').querySelectorAll('.color-swatch')) {
+        s.classList.toggle('selected', s === swatch);
+      }
+    };
+  }
+  applyCustomCueColors($('dialog-body'));
+  const deleteButton = $('dialog-body').querySelector('[data-delete-marker]');
+  if (deleteButton) deleteButton.onclick = () => guarded(async () => {
+    markers.splice(index, 1);
+    await mutate('updateTrack', { id: track.id, changes: { [key]: markers } }, 'Marker removed');
+    dialog.close();
+  }, deleteButton);
+}
+
+/* ── Playback & Preparation Deck ─────────────────────────────────── */
+function enqueue(ids) {
+  queue.push(...ids);
+  renderPlayer();
+  notify(`${ids.length === 1 ? 'Track' : ids.length + ' tracks'} added to queue`);
+}
+
+function unloadAudio() {
+  playing = null;
+  pendingSeek = null;
+  pendingAutoPlay = false;
+  activeLoop = null;
+  playbackRecorded = false;
+  audio.removeAttribute('src');
+  audio.load();
+}
+
+async function playTrack(id, start, loopEnd, { audition = false } = {}) {
+  if (!tracksById.has(id)) throw new Error('Track is unavailable.');
+  if (id === playing && start === undefined) {
+    if (audio.paused) await audio.play();
+    else audio.pause();
+    return;
+  }
+  activeLoop = Number.isFinite(loopEnd) ? { start, end: loopEnd } : null;
+  if (id !== playing) {
+    playing = id;
+    playbackRecorded = false;
+    pendingSeek = start ?? null;
+    pendingAutoPlay = start !== undefined ? true : false;
+    audio.src = api.audioURL(id);
+    updateRoomLight();
+    renderTable();
+    renderInspector();
+    renderPlayer();
+    if (pendingSeek !== null) {
+      audio.load();
+      return;
+    }
+  } else if (Number.isFinite(start)) {
+    if (Number.isFinite(audio.duration) && audio.duration > 0) {
+      pendingSeek = null;
+      audio.currentTime = start;
+      if (audition && audio.paused) {
+        try { await audio.play(); } catch { /* stay positioned */ }
+      }
+    } else {
+      pendingSeek = start;
+      pendingAutoPlay = audition;
+    }
+    renderPlayer();
+    return;
+  }
+  await audio.play();
+}
+
+async function stepPlayback(direction) {
+  if (direction > 0 && queue.length) {
+    const id = queue.shift();
+    if (id === playing) unloadAudio();
+    return playTrack(id);
+  }
+  const list = visibleTracks();
+  const index = list.findIndex(track => track.id === playing);
+  if (index === -1 && direction < 0) return;
+  const next = list[index + direction];
+  if (next) return playTrack(next.id);
+  if (direction > 0) audio.pause();
+}
+
+function renderHotCuePads() {
+  const container = $('cue-pads');
+  const track = tracksById.get(playing);
+  const { slots, extra } = slottedCues(track);
+  const nowTime = track ? currentDeckTime(track) : -1;
+
+  $('deck-add-loop').disabled = !track;
+  const extraBtn = $('deck-extra-cues');
+  extraBtn.hidden = !track || extra.length === 0;
+  extraBtn.textContent = `+${extra.length} memory`;
+
+  container.innerHTML = slots.map((entry, slotIndex) => {
+    if (!track) {
+      return `<div class="cue-pad" data-cue-slot="${slotIndex}">
+        <button type="button" class="cue-pad-trigger" disabled>
+          <span class="cue-pad-top"><span class="cue-pad-num">${slotIndex + 1}</span></span>
+          <span class="cue-pad-empty">Empty</span>
+        </button>
+      </div>`;
+    }
+    if (!entry) {
+      return `<div class="cue-pad${lastFlashedSlot === slotIndex ? ' pad-flash' : ''}" data-cue-slot="${slotIndex}">
+        <button type="button" class="cue-pad-trigger" data-cue-pad="${slotIndex}" data-track-id="${escape(track.id)}" title="Click or press ${slotIndex + 1} to insert Hot Cue ${slotIndex + 1} at ${clock(nowTime, true)}">
+          <span class="cue-pad-top"><span class="cue-pad-num">${slotIndex + 1}</span></span>
+          <span class="cue-pad-empty">＋ Set cue</span>
+        </button>
+      </div>`;
+    }
+    const { cue, index } = entry;
+    const hex = cueColor(cue, slotIndex);
+    const cls = cueColorClass(hex);
+    const isNear = Math.abs(nowTime - Number(cue.time)) < 0.35;
+    const label = cue.name || (cue.type === 'loop' ? `Loop ${slotIndex + 1}` : `Cue ${slotIndex + 1}`);
+    return `<div class="cue-pad filled ${cls}${isNear ? ' active-cue' : ''}${lastFlashedSlot === slotIndex ? ' pad-flash' : ''}" data-cue-slot="${slotIndex}" data-cue-hex="${escape(hex)}">
+      <button type="button" class="cue-pad-trigger" data-cue-pad="${slotIndex}" data-track-id="${escape(track.id)}" data-cue-index="${index}" title="Click or press ${slotIndex + 1} to jump · Shift+click to move to playhead · ⌘+click to clear · Right-click to edit">
+        <span class="cue-pad-top">
+          <span class="cue-pad-num">${slotIndex + 1}</span>
+        </span>
+        <span class="cue-pad-bottom">
+          ${cue.type === 'loop' ? '<span class="cue-pad-loop-tag">LOOP</span>' : ''}
+          <span class="cue-pad-label">${escape(label)}</span>
+          <span class="cue-pad-time">${clock(cue.time, true)}</span>
+        </span>
+      </button>
+      <div class="cue-pad-actions">
+        <button type="button" class="cue-pad-action" data-cue-edit="${index}" data-track-id="${escape(track.id)}" title="Edit Hot Cue ${slotIndex + 1}" aria-label="Edit Hot Cue ${slotIndex + 1}">✎</button>
+        <button type="button" class="cue-pad-action" data-cue-delete="${index}" data-track-id="${escape(track.id)}" title="Clear Hot Cue ${slotIndex + 1}" aria-label="Delete Hot Cue ${slotIndex + 1}">×</button>
+      </div>
+    </div>`;
+  }).join('');
+
+  applyCustomCueColors(container);
+}
+
+let lastDeckCoverKey = null;
+function renderPlayer() {
+  const track = tracksById.get(playing);
+  const titleText = track ? (track.title || 'Untitled track') : 'Nothing loaded';
+  const artistText = track ? (track.artist || 'Unknown artist') : 'Select a track to preview and set hot cues';
+  const titleEl = $('playing-title');
+  const artistEl = $('playing-artist');
+  titleEl.textContent = titleText;
+  titleEl.title = track ? titleText : '';
+  artistEl.textContent = artistText;
+  artistEl.title = track ? artistText : '';
+  const deckFocus = $('deck-focus');
+  deckFocus.classList.toggle('is-playing', Boolean(track && !audio.paused));
+  deckFocus.disabled = !track;
+  const inspectLabel = track ? `Inspect ${titleText} — ${artistText}` : 'Inspect loaded track';
+  deckFocus.title = inspectLabel;
+  deckFocus.setAttribute('aria-label', inspectLabel);
+  const coverKey = track ? trackCoverCacheKey(track) : 'empty-deck';
+  if (lastDeckCoverKey !== coverKey || !deckFocus.innerHTML) {
+    lastDeckCoverKey = coverKey;
+    deckFocus.innerHTML = renderSleeveHtml(track || null);
+  }
+
+  const badges = [];
+  if (track?.bpm) badges.push(`<span class="deck-pill">${Number(track.bpm).toFixed(1).replace(/\.0$/, '')} BPM</span>`);
+  if (track?.key) badges.push(`<span class="deck-pill key-pill">${escape(track.key)}</span>`);
+  $('deck-badges').innerHTML = badges.join('');
+
+  const play = $('play');
+  play.disabled = !track && !visibleTracks().length;
+  play.textContent = audio.paused ? '▶' : 'Ⅱ';
+  play.setAttribute('aria-label', audio.paused ? 'Play' : 'Pause');
+  play.title = audio.paused ? 'Play (Space)' : 'Pause (Space)';
+
+  for (const btn of document.querySelectorAll('[data-beat-jump]')) btn.disabled = !track;
+  $('quantize').classList.toggle('active', quantizeEnabled);
+  $('quantize').setAttribute('aria-pressed', String(quantizeEnabled));
+  $('loop-indicator').hidden = !activeLoop;
+  renderAnalysisHint(track);
+  $('queue').innerHTML = `☷ <span>Queue${queue.length ? ` (${queue.length})` : ''}</span>`;
+
+  renderTimeline();
+  renderHotCuePads();
+}
+
+function renderTimeline() {
+  const track = tracksById.get(playing);
+  const duration = trackDuration(track);
+  const current = track ? currentDeckTime(track) : 0;
+  const waveform = deckWaveform(track);
+  precisionDeck?.render({ track, duration, current, waveform, quantize: quantizeEnabled, isPlaying: !audio.paused });
+  const progress = duration > 0 ? Math.min(1, current / duration) : 0;
+  $('elapsed').textContent = clock(current, 3);
+  $('duration').textContent = clock(duration);
+  $('seek').max = String(duration);
+  $('seek').step = '.001';
+  $('seek').value = String(Math.min(duration, current));
+  $('seek').setAttribute('aria-valuetext', clock(current, 3));
+  $('seek').disabled = !track || !duration;
+
+  const readout = $('cue-status-readout');
+  if (!track) {
+    readout.textContent = '';
+  } else {
+    const nearCue = (track.cues || []).find(c => Math.abs(Number(c.time) - current) < 0.4);
+    if (nearCue) {
+      const defaultName = Number.isInteger(nearCue.slot)
+        ? `${nearCue.type === 'loop' ? 'Loop' : 'Cue'} ${nearCue.slot + 1}`
+        : (nearCue.type === 'loop' ? 'Loop' : 'Cue');
+      const customName = nearCue.name && nearCue.name !== defaultName ? nearCue.name : '';
+      readout.textContent = customName ? `${defaultName} · ${customName}` : defaultName;
+    } else if (audio.paused) {
+      readout.textContent = `Paused at ${clock(current, true)} · Click an empty pad (1–8) to drop a cue`;
+    } else {
+      readout.textContent = quantizeEnabled ? 'Quantize ON' : 'Quantize OFF';
+    }
+  }
+
+  const canvas = $('waveform');
+  const { width, height } = canvas.getBoundingClientRect();
+  if (!width || !height) return;
+  const scale = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(width * scale)) canvas.width = Math.round(width * scale);
+  if (canvas.height !== Math.round(height * scale)) canvas.height = Math.round(height * scale);
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  const accentColor = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#67e8f9';
+
+  // Centerline & studio oscilloscope graticule
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.1)';
+  ctx.fillRect(0, Math.floor(height / 2), width, 1);
+
+  // Shaded loop regions behind waveform
+  if (duration && track) {
+    for (const cue of track.cues || []) {
+      if (cue.type === 'loop' && Number(cue.end) > Number(cue.time)) {
+        const x1 = width * Number(cue.time) / duration;
+        const x2 = width * Number(cue.end) / duration;
+        ctx.fillStyle = `${cueColor(cue)}2e`;
+        ctx.fillRect(x1, 0, Math.max(2, x2 - x1), height);
+      }
+    }
+  }
+
+  const peaks = track?.peaks;
+  if (peaks?.length) {
+    const bars = Math.max(1, Math.floor(width / 3));
+    for (let i = 0; i < bars; i++) {
+      const peak = Math.max(0, Math.min(1, Number(peaks[Math.floor(i * peaks.length / bars)]) || 0));
+      const size = Math.max(2, peak * (height - 10));
+      const played = i / bars <= progress;
+      ctx.fillStyle = precisionDeck?.colorAt(track, i / bars, peak, played, waveform)
+        || (played ? accentColor : 'rgba(176, 196, 226, 0.25)');
+      ctx.fillRect(i * 3, (height - size) / 2, 2, size);
+    }
+  } else {
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.18)';
+    ctx.fillRect(0, (height - 4) / 2, width, 4);
+    ctx.fillStyle = accentColor;
+    ctx.fillRect(0, (height - 4) / 2, width * progress, 4);
+  }
+
+  if (!duration || !track) return;
+
+  // Beatgrid ticks along bottom
+  ctx.fillStyle = 'rgba(186, 230, 253, 0.5)';
+  for (const marker of track.grid || []) {
+    const x = width * Number(marker.time) / duration;
+    ctx.fillRect(x, height - 6, 1.5, 6);
+  }
+
+  // Color-coded numbered cue flags
+  for (let i = 0; i < (track.cues || []).length; i++) {
+    const marker = track.cues[i];
+    const x = Math.round(width * Number(marker.time) / duration);
+    const color = cueColor(marker, i);
+    ctx.fillStyle = color;
+    ctx.fillRect(x, 0, 1.5, height);
+    const tagW = 12;
+    const tagH = 12;
+    const tagX = Math.min(width - tagW, Math.max(0, x));
+    ctx.fillRect(tagX, 0, tagW, tagH);
+    ctx.fillStyle = '#070b14';
+    ctx.font = 'bold 8.5px -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const tagText = Number.isInteger(marker.slot) && marker.slot >= 0 ? String(marker.slot + 1) : 'M';
+    ctx.fillText(tagText, tagX + tagW / 2, tagH / 2 + 0.5);
+  }
+
+  // Playhead needle with studio cap
+  const playX = Math.round(width * progress);
+  ctx.fillStyle = '#e0f2fe';
+  ctx.fillRect(Math.max(0, playX - 1), 0, 2, height);
+  ctx.fillRect(Math.max(0, playX - 3), 0, 6, 3);
+}
+
+/* Hover Time Preview on Waveform Groove */
+$('waveform-wrap')?.addEventListener('pointermove', event => {
+  const preview = $('waveform-hover-time');
+  const track = tracksById.get(playing);
+  const dur = trackDuration(track);
+  if (!preview || !track || !dur || event.pointerType === 'touch') return;
+  const rect = event.currentTarget.getBoundingClientRect();
+  const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  preview.textContent = clock(ratio * dur, 3);
+  preview.style.left = `${Math.max(24, Math.min(rect.width - 24, ratio * rect.width))}px`;
+  preview.hidden = false;
+});
+$('waveform-wrap')?.addEventListener('pointerleave', () => {
+  const preview = $('waveform-hover-time');
+  if (preview) preview.hidden = true;
+});
+
+/* ── Command Palette (⌘K — Instant Entrance per Emil Skill) ─────── */
+function openCommandPalette() {
+  const actions = [
+    { group: 'Import', label: 'Import audio files', hint: 'Add local tracks to catalog', run: () => handleAction('import-files') },
+    { group: 'Import', label: 'Import folder of music', hint: 'Scan a folder recursively', run: () => handleAction('import-folder') },
+    { group: 'Import', label: 'Import DJ library (Rekordbox, Traktor, VirtualDJ, Serato, iTunes, M3U)', hint: 'Read portable library file', run: () => chooseFormat(false) },
+    { group: 'Export', label: 'Export DJ library or playlist', hint: 'Save Rekordbox XML, Traktor NML, VirtualDJ, Serato, M3U, CSV', run: () => chooseFormat(true) },
+    { group: 'Prep', label: 'Analyze unanalyzed tracks', hint: 'Detect waveforms, BPM, key & energy', run: () => handleAction('analyze-unanalyzed') },
+    { group: 'Prep', label: 'Batch recipes & tag cleanup', hint: 'Clean casing, strip track numbers, split artist/title', run: () => openPrepTool('recipes') },
+    { group: 'Prep', label: 'Cue point generator', hint: 'Generate beat-aligned cue/loop templates', run: () => openPrepTool('cues') },
+    { group: 'Prep', label: 'Mixable tracks (harmonic & BPM)', hint: 'Find compatible tracks to mix next', run: () => openPrepTool('mix') },
+    { group: 'Prep', label: 'Set list matcher', hint: 'Match pasted track lists against your library', run: () => openPrepTool('setlist') },
+    { group: 'Prep', label: 'File tags & audio organizer', hint: 'Write file tags or move/rename audio files', run: () => handleAction('file-tools') },
+    { group: 'Health', label: 'Review duplicate groups', hint: 'Keep preferred copy & update playlists', run: () => handleAction('duplicate-check') },
+    { group: 'Health', label: 'Find missing audio files', hint: 'Locate and relink broken paths', run: () => navigate('missing') },
+    { group: 'Library', label: 'New playlist, smartlist, or folder', hint: 'Organize tracks or build dynamic rules', run: () => playlistForm() },
+    { group: 'Library', label: 'Watch folder & incoming tracks', hint: 'Auto-import new music from a folder', run: () => handleAction('watch-folder') },
+    { group: 'Library', label: 'Create SQLite database backup', hint: 'Save a local catalog snapshot', run: () => handleAction('backup') },
+    { group: 'Library', label: 'Restore database backup', hint: 'Replace catalog from a saved snapshot', run: () => handleAction('restore') },
+    { group: 'Tools', label: 'Local API settings', hint: 'Enable loopback HTTP API & token', run: () => handleAction('local-api') },
+    ...library.playlists.map(pl => ({
+      group: 'Playlist',
+      label: pl.name,
+      hint: pl.isFolder ? 'Folder' : `${pl.trackIds?.length || 0} tracks`,
+      run: () => navigate(`playlist:${pl.id}`),
+    })),
+  ];
+
+  openDialog('Quick actions', `
+    <input id="cmd-input" class="cmd-search" type="search" placeholder="Type a command, tool, or playlist…" autocomplete="off">
+    <div id="cmd-results" class="cmd-list"></div>`, undefined, 'Save', { instant: true });
+
+  function drawList(query) {
+    const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+    const matches = actions.filter(item => {
+      const text = `${item.group} ${item.label} ${item.hint}`.toLocaleLowerCase();
+      return terms.every(term => text.includes(term));
+    }).slice(0, 14);
+    const list = $('cmd-results');
+    list.innerHTML = matches.length
+      ? matches.map((item, i) => `<button type="button" class="cmd-item" data-cmd-idx="${i}">
+          <span class="cmd-item-main"><strong>${escape(item.label)}</strong><small>${escape(item.hint)}</small></span>
+          <span class="cmd-group-tag">${escape(item.group)}</span>
+        </button>`).join('')
+      : '<p class="muted">No matching actions.</p>';
+    for (const btn of list.querySelectorAll('[data-cmd-idx]')) {
+      btn.onclick = () => {
+        const chosen = matches[Number(btn.dataset.cmdIdx)];
+        dialog.close();
+        if (chosen) guarded(() => chosen.run());
+      };
+    }
+  }
+
+  const input = $('cmd-input');
+  input.oninput = () => drawList(input.value);
+  input.onkeydown = event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      $('cmd-results').querySelector('[data-cmd-idx]')?.click();
+    }
+  };
+  drawList('');
+  setTimeout(() => input.focus(), 10);
+}
+
+/* ── Origin-Aware Track Row Context Menu ─────────────────────────── */
+function closeContextMenu() {
+  contextMenu.hidden = true;
+  contextMenu.innerHTML = '';
+}
+
+function showTrackContextMenu(trackId, clientX, clientY) {
+  const track = tracksById.get(trackId);
+  if (!track) return;
+  inspect(trackId);
+  const isPlaying = playing === trackId && !audio.paused;
+  const items = [
+    { label: isPlaying ? 'Pause' : 'Play track', run: () => playTrack(trackId) },
+    { label: 'Load in deck (paused)', run: () => { loadDeckTrack(trackId); renderTable(); renderInspector(); } },
+    { label: 'Add to playback queue', run: () => enqueue([trackId]) },
+    'sep',
+    { label: 'Analyze track', run: () => analyze([trackId]) },
+    { label: 'Find mixable tracks', run: () => openPrepTool('mix', trackId) },
+    { label: 'Add cue or loop…', run: () => markerForm('cue', undefined, trackId) },
+    'sep',
+    {
+      label: 'Add to playlist…',
+      run: () => {
+        checked.add(trackId);
+        updateSelection();
+        addToPlaylist();
+      },
+    },
+    { label: 'Relink audio file…', run: () => handleAction('relink') },
+    {
+      label: track.archived ? 'Restore to collection' : 'Archive track',
+      run: () => mutate('archiveTracks', { ids: [trackId], archived: !track.archived }, track.archived ? 'Track restored' : 'Track archived'),
+    },
+    {
+      label: 'Remove from library…',
+      danger: true,
+      run: () => confirm('Remove track from library', `Remove “${track.title}” from OpenLib? The audio file stays on disk.`, () =>
+        mutate('deleteTracks', { ids: [trackId] }, 'Track removed'), 'Remove track'),
+    },
+  ];
+
+  contextMenu.innerHTML = items.map((item, i) =>
+    item === 'sep'
+      ? '<div class="context-menu-sep" role="separator"></div>'
+      : `<button type="button" role="menuitem" class="${item.danger ? 'danger-item' : ''}" data-ctx="${i}">${escape(item.label)}</button>`).join('');
+  contextMenu.hidden = false;
+  const rect = contextMenu.getBoundingClientRect();
+  const flipX = clientX + rect.width + 8 > window.innerWidth;
+  const flipY = clientY + rect.height + 8 > window.innerHeight;
+  contextMenu.style.setProperty('--menu-origin', `${flipY ? 'bottom' : 'top'} ${flipX ? 'right' : 'left'}`);
+  const x = Math.min(window.innerWidth - rect.width - 8, Math.max(8, clientX));
+  const y = Math.min(window.innerHeight - rect.height - 8, Math.max(8, clientY));
+  contextMenu.style.left = `${x}px`;
+  contextMenu.style.top = `${y}px`;
+  for (const btn of contextMenu.querySelectorAll('[data-ctx]')) {
+    btn.onclick = () => {
+      const action = items[Number(btn.dataset.ctx)];
+      closeContextMenu();
+      if (action?.run) guarded(() => action.run());
+    };
+  }
+}
+
+/* ── Dialogs & Library Tools ─────────────────────────────────────── */
+function showQueue() {
+  if (!queue.length) return openDialog('Playback queue', '<p class="muted">Queue tracks from the inspector, right-click menu, or selection actions.</p>');
+  openDialog('Playback queue', `<ol class="order-list">${queue.map((id, index) =>
+    `<li><button type="button" data-queue-play="${index}">${escape(tracksById.get(id)?.title || 'Untitled')}</button>
+      <button type="button" class="icon plain" data-queue-move="${index}:-1" aria-label="Move up in queue" ${index === 0 ? 'disabled' : ''}>↑</button>
+      <button type="button" class="icon plain" data-queue-move="${index}:1" aria-label="Move down in queue" ${index + 1 === queue.length ? 'disabled' : ''}>↓</button>
+      <button type="button" class="icon plain" data-queue-remove="${index}" title="Remove from queue" aria-label="Remove from queue">×</button></li>`).join('')}</ol>`);
+}
+
+function chooseFormat(exporting) {
+  const direction = exporting ? 'Export' : 'Import';
+  const formatOptions = Object.entries(formatLabels).map(([value, [label]]) => `<option value="${value}">${label}</option>`).join('');
+  openDialog(`${direction} DJ library`, `<div class="dialog-fields">
+    <label class="form-field"><span class="form-label">File format</span><select name="format">${formatOptions}</select></label>
+    ${exporting && currentPlaylist() && !currentPlaylist().isFolder ? '<label><input type="checkbox" name="playlistOnly" checked> Current playlist only</label>' : ''}
+    <p class="muted">${exporting ? 'Save a portable interchange file with cues, loops, beatgrids, and playlists where supported.' : 'Choose an exported DJ library or playlist file.'}</p>
+    </div>`, async data => {
+    const format = data.get('format');
+    const [, extension] = formatLabels[format];
+    const extensions = format === 'm3u' ? ['m3u8', 'm3u'] : [extension];
+    const [path] = await pick({
+      mode: exporting ? 'save' : 'file', title: `${direction} DJ library`, extensions,
+      defaultPath: exporting ? `OpenLib.${extension}` : undefined,
+    });
+    if (!path) return false;
+    let result;
+    if (exporting) {
+      const playlistId = data.has('playlistOnly') ? currentPlaylist()?.id : undefined;
+      result = await api.run('exportLibrary', { path, format, playlistId });
+    } else {
+      view = 'tracks';
+      result = await mutate('importLibrary', { path, format });
+    }
+    const title = exporting ? 'Library exported' : 'Library imported';
+    if (result?.warnings?.length) {
+      const summary = exporting
+        ? `${result.tracks ?? 0} tracks exported`
+        : `${result.imported ?? 0} tracks imported · ${result.updated ?? 0} updated · ${result.playlists ?? 0} playlists added`;
+      openDialog(title, `<p class="dialog-note">${escape(summary)}</p><h3>Format notes</h3>
+        <ul class="result-warnings">${result.warnings.map(warning => `<li>${escape(warning)}</li>`).join('')}</ul>`);
+      return false;
+    }
+    notify(title);
+  }, direction);
+}
+
+function addToPlaylist() {
+  const playlists = library.playlists.filter(playlist => !playlist.smartRules && !playlist.isFolder);
+  openDialog('Add to playlist', `<div class="dialog-list">
+    ${playlists.map(playlist => `<button type="button" data-add-playlist="${escape(playlist.id)}">${escape(playlist.name)}</button>`).join('')}
+    <button type="button" data-ui="new-playlist">＋ New playlist</button></div>`);
+}
+
+function playlistMenu() {
+  const playlist = currentPlaylist();
+  if (!playlist) return;
+  const items = [
+    ['edit-playlist', 'Edit name, type and rules'],
+    ['favorite-playlist', playlist.favorite ? 'Remove from favorites' : 'Mark as favorite'],
+  ];
+  if (!playlist.isFolder) {
+    items.push(['compare-playlists', 'Compare or merge playlists']);
+    if (!playlist.smartRules && playlist.trackIds.length > 1) {
+      items.push(['sort-playlist', 'Sort tracks'], ['shuffle-playlist', 'Shuffle track order']);
+      if (sort.field) items.push(['save-order', 'Save current column order']);
+    }
+  }
+  menu('Playlist tools', items);
+}
+
+function savePlaybackHistory() {
+  const trackIds = collection().map(track => track.id);
+  if (!trackIds.length) return;
+  const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date());
+  openDialog('Save history to playlist', `<div class="dialog-fields">
+    ${field('name', 'Playlist name', `Played · ${date}`, 'required')}
+    <p class="muted">Save ${trackIds.length} tracks in most-recently-played order.</p>
+  </div>`, async data => {
+    const result = await api.run('createPlaylist', { name: data.get('name').trim(), trackIds });
+    await navigate(`playlist:${result.id}`);
+    notify('Playback history saved');
+  }, 'Create playlist');
+}
+
+function comparePlaylists() {
+  const source = currentPlaylist();
+  const targets = library.playlists.filter(playlist => playlist.id !== source.id && !playlist.isFolder);
+  if (!targets.length) {
+    openDialog('Compare or merge playlists', '<p class="muted">Create a second playlist to compare or merge it here.</p>');
+    return;
+  }
+  const options = targets.map(playlist => `<option value="${escape(playlist.id)}">${escape(playlist.name)}</option>`).join('');
+  openDialog('Compare or merge playlists', `<div class="dialog-fields">
+    <label class="form-field"><span class="form-label">Other playlist</span><select name="other">${options}</select></label>
+    <label class="form-field"><span class="form-label">Include tracks</span><select name="operation">
+      <option value="union">All tracks (merge)</option><option value="intersection">In both playlists</option>
+      <option value="difference">Only in ${escape(source.name)}</option><option value="otherOnly">Only in the other playlist</option>
+    </select></label>
+    ${field('name', 'New playlist name', `${source.name} selection`, 'required')}
+    <p id="comparison-count" class="muted"></p>
+    </div>`, async data => {
+    const trackIds = comparedIds(data);
+    const result = await api.run('createPlaylist', { name: data.get('name').trim(), trackIds, parentId: source.parentId });
+    await navigate(`playlist:${result.id}`);
+    notify('Playlist created');
+  }, 'Create playlist');
+  function comparedIds(data) {
+    const other = tracksFor(data.get('other'));
+    const own = source.trackIds;
+    const otherSet = new Set(other);
+    const ownSet = new Set(own);
+    switch (data.get('operation')) {
+    case 'intersection': return own.filter(id => otherSet.has(id));
+    case 'difference': return own.filter(id => !otherSet.has(id));
+    case 'otherOnly': return other.filter(id => !ownSet.has(id));
+    default: return [...new Set([...own, ...other])];
+    }
+  }
+  function tracksFor(id) { return targets.find(target => target.id === id)?.trackIds || []; }
+  function updateCount() {
+    const count = comparedIds(new FormData($('dialog-form'))).length;
+    $('comparison-count').textContent = `${count} ${count === 1 ? 'track' : 'tracks'} in the resulting playlist`;
+  }
+  $('dialog-body').querySelectorAll('select').forEach(select => { select.onchange = updateCount; });
+  updateCount();
+}
+
+function reorderPlaylist(action) {
+  const playlist = currentPlaylist();
+  async function apply(trackIds) {
+    sort = { field: '', direction: 1 };
+    await mutate('updatePlaylist', { id: playlist.id, trackIds }, 'Playlist order saved');
+  }
+  if (action === 'sort-playlist') {
+    const labels = [['title', 'Title'], ['artist', 'Artist'], ['genre', 'Genre'], ['bpm', 'BPM'], ['duration', 'Duration']];
+    const options = labels.map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
+    openDialog('Sort playlist tracks', `<div class="dialog-fields">
+      <p class="muted">This updates the stored order of the entire playlist.</p>
+      <label class="form-field"><span class="form-label">Sort by</span><select name="field">${options}</select></label>
+      <label class="form-field"><span class="form-label">Direction</span><select name="direction">
+        <option value="1">Ascending</option><option value="-1">Descending</option></select></label>
+      </div>`, data => apply(sortTracks(collection(), {
+        field: data.get('field'), direction: Number(data.get('direction')),
+      }).map(track => track.id)), 'Replace order');
+  } else if (action === 'save-order') {
+    confirm('Save current column order', 'Apply the active column sort to all tracks in this playlist, including tracks hidden by filters.', () =>
+      apply(sortTracks(collection(), sort).map(track => track.id)), 'Replace order');
+  } else {
+    confirm('Shuffle playlist tracks', 'Replace the stored track order with a new random order.', () => {
+      const ids = [...playlist.trackIds];
+      for (let i = ids.length - 1; i > 0; i--) {
+        const index = Math.floor(Math.random() * (i + 1));
+        [ids[i], ids[index]] = [ids[index], ids[i]];
+      }
+      return apply(ids);
+    }, 'Shuffle tracks');
+  }
+}
+
+function confirm(title, message, task, submitLabel) {
+  openDialog(title, `<p class="dialog-note">${escape(message)}</p>`, task, submitLabel);
+}
+
+function bulkEdit() {
+  const knownTags = getKnownTags();
+  const tagChipsHtml = knownTags.length
+    ? `<div class="form-field"><span class="form-label">Quick assign existing tags</span>
+        <div class="tag-picker-cloud" id="bulk-tag-chips">${knownTags.map(tag =>
+          `<button type="button" class="tag-chip" data-bulk-tag="${escape(tag)}"><span class="tag-chip-mark">＋</span><span>${escape(tag)}</span></button>`).join('')}</div>
+      </div>`
+    : '';
+  openDialog('Edit selected tracks', `<div class="dialog-fields">
+    <p class="muted">Complete the fields to apply to ${checked.size} tracks.</p>
+    ${field('artist', 'Artist')}${field('album', 'Album')}${field('genre', 'Genre')}
+    ${field('tags', 'Add tags (comma separated)', '', 'id="bulk-tags-input" placeholder="e.g. peak, edm, white girl"')}
+    ${tagChipsHtml}
+    </div>`, async data => {
+    const rawTags = data.get('tags')?.trim() || '';
+    const values = Object.fromEntries([...data].filter(([key]) => key !== 'tags').map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    const parsedTags = rawTags ? parseTags(rawTags) : [];
+    if (!Object.keys(values).length && !parsedTags.length) throw new Error('Enter at least one metadata field.');
+    const targetIds = [...checked];
+    if (parsedTags.length) {
+      await api.run('createTag', { names: parsedTags, trackIds: targetIds });
+    }
+    if (Object.keys(values).length) {
+      await mutate('updateTracks', { ids: targetIds, changes: values }, 'Selected tracks updated');
+    } else {
+      await refresh();
+      notify('Selected tracks updated');
+    }
+  });
+  for (const chip of $('dialog-body').querySelectorAll('[data-bulk-tag]')) {
+    chip.onclick = () => {
+      const input = $('bulk-tags-input');
+      if (!input) return;
+      const current = parseTags(input.value);
+      const tag = chip.dataset.bulkTag;
+      const exists = current.some(t => t.toLocaleLowerCase() === tag.toLocaleLowerCase());
+      const next = exists ? current.filter(t => t.toLocaleLowerCase() !== tag.toLocaleLowerCase()) : [...current, tag];
+      input.value = next.join(', ');
+      chip.classList.toggle('assigned', !exists);
+    };
+  }
+}
+
+async function analyze(ids) {
+  if (!ids.length) return;
+  let completed = 0;
+  const failures = [];
+  manualAnalysisCount++;
+  try {
+    for (const id of ids) {
+      notify(`Analyzing track ${completed + failures.length + 1} of ${ids.length}`);
+      try {
+        await analyzeOne(id, true);
+        completed++;
+      } catch (error) {
+        failures.push(error.message);
+      }
+    }
+  } finally {
+    manualAnalysisCount--;
+    scheduleAutoAnalysis();
+  }
+  const draft = captureInspectorDraft(true);
+  await refresh();
+  restoreInspectorDraft(draft);
+  if (failures.length) notify(`${completed} analyzed · ${failures.length} failed. ${failures[0]}`, true);
+  else notify(`${completed} ${completed === 1 ? 'track' : 'tracks'} analyzed`);
+}
+
+function openPrepTool(initialTool = 'recipes', referenceId = inspected || playing) {
+  if (dialog.open) dialog.close();
+  window.openLibraryTools({
+    call: (action, payload = {}) => api.run(action, payload),
+    tracks: library.tracks,
+    selectedTrackId: referenceId,
+    selectedIds: [...checked],
+    onChanged: refresh,
+    onPlay: id => playTrack(id),
+    initialTool,
+  });
+}
+
+async function handleAction(action) {
+  switch (action) {
+  case 'import':
+    menu('Import music', [
+      ['import-files', 'Choose audio files', 'MP3, WAV, FLAC, AIFF, M4A, OGG, AAC'],
+      ['import-folder', 'Choose a folder', 'Recursively import supported audio'],
+      ['import-library', 'Import an exported DJ library', 'Rekordbox XML, Traktor NML, VirtualDJ, Serato, iTunes, M3U, CSV'],
+      ['watch-folder', 'Configure watch folder', 'Auto-import new downloads into Incoming'],
+      ...(library.tracks.length ? [] : [['demo', 'Load demo tracks', 'Try OpenLib with 10 playable tracks']]),
+    ]);
+    break;
+  case 'import-files':
+  case 'import-folder':
+    if (dialog.open) dialog.close();
+    await importFiles(await pick({ mode: action === 'import-files' ? 'files' : 'folder', title: 'Import music', extensions: audioExtensions }));
+    break;
+  case 'demo':
+    if (dialog.open) dialog.close();
+    await mutate('loadDemo', {}, 'Demo tracks loaded');
+    break;
+  case 'tools':
+    menu('Library tools', [
+      ['prep-tools', 'Prep tools and mixable tracks', 'Batch recipes, cue generator, harmonic matches & setlist matcher'],
+      ['import-library', 'Import DJ library', 'Rekordbox, Traktor, VirtualDJ, Serato, iTunes, M3U, CSV'],
+      ['export-library', 'Export DJ library', 'Save portable library or playlist interchange file'],
+      ['watch-folder', 'Watch folder', 'Auto-ingest new audio files into Incoming'],
+      ['file-tools', 'File tags and organization', 'Write file tags or move/rename audio files with preview'],
+      ['backup', 'Create library backup', 'Save local SQLite catalog snapshot'],
+      ['restore', 'Restore library backup', 'Replace catalog from a saved backup'],
+      ['missing-files', 'Find missing files', 'Review and relink moved audio paths'],
+      ['duplicate-check', 'Review duplicate groups', 'Keep best copy and reconcile playlists'],
+      ['local-api', 'Local API', 'Loopback HTTP API and Bearer token for local scripts'],
+    ]);
+    break;
+  case 'prep-tools': openPrepTool('recipes'); break;
+  case 'open-recipes': openPrepTool('recipes'); break;
+  case 'open-cue-gen': openPrepTool('cues'); break;
+  case 'open-mixable': openPrepTool('mix'); break;
+  case 'open-setlist': openPrepTool('setlist'); break;
+  case 'mix-from-track': openPrepTool('mix', inspected); break;
+  case 'watch-folder':
+    if (dialog.open) dialog.close();
+    window.openWatchFolder({
+      call: (action, payload = {}) => api.run(action, payload),
+      pick,
+      onChanged: async () => { await refresh(); await refreshWatchStatus(); },
+    });
+    break;
+  case 'file-tools':
+    if (dialog.open) dialog.close();
+    window.openFileTools({
+      call: (action, payload = {}) => api.run(action, payload),
+      selectedIds: [...checked], selectedTrackId: inspected, tracks: library.tracks, onChanged: refresh,
+    });
+    break;
+  case 'local-api':
+    if (dialog.open) dialog.close();
+    window.openLocalApi({ call: (action, payload = {}) => api.run(action, payload) });
+    break;
+  case 'import-library': chooseFormat(false); break;
+  case 'export-library': chooseFormat(true); break;
+  case 'backup': {
+    if (dialog.open) dialog.close();
+    const [path] = await pick({ mode: 'save', title: 'Create library backup', extensions: ['sqlite'], defaultPath: 'OpenLib-backup.sqlite' });
+    if (path) { await api.run('backup', { path }); notify('Library backup saved'); }
+    break;
+  }
+  case 'restore': {
+    if (dialog.open) dialog.close();
+    const [path] = await pick({ mode: 'file', title: 'Choose library backup', extensions: ['sqlite', 'db'] });
+    if (path) confirm('Restore library backup', 'The current library will be replaced with this backup. Audio files are kept on disk.', async () => {
+      unloadAudio();
+      waveformDetails.clear();
+      analysisFailures.clear();
+      await mutate('restore', { path }, 'Library restored');
+    }, 'Restore');
+    break;
+  }
+  case 'duplicate-check':
+    if (dialog.open) dialog.close();
+    if (window.openDuplicateReview) {
+      window.openDuplicateReview({ call: (action, payload = {}) => api.run(action, payload), onChanged: refresh });
+    } else await navigate('duplicates');
+    break;
+  case 'missing-files':
+    if (dialog.open) dialog.close();
+    await navigate('missing');
+    break;
+  case 'review-all-incoming': {
+    const ids = activeTracks().filter(track => track.incoming).map(track => track.id);
+    if (ids.length) await mutate('reviewIncoming', { ids }, result => `${result.reviewed} incoming tracks reviewed`);
+    break;
+  }
+  case 'analyze-unanalyzed': {
+    const targets = activeTracks().filter(needsWaveform).map(track => track.id);
+    if (targets.length) await analyze(targets);
+    else notify('All active tracks are already analyzed');
+    break;
+  }
+  case 'dismiss-health':
+    healthDismissed = true;
+    renderHealthStrip();
+    break;
+  case 'clear':
+    $('search').value = '';
+    $('genre').value = '';
+    if ($('tag-filter')) $('tag-filter').value = '';
+    quickFilter = 'all';
+    renderCollection();
+    break;
+  case 'all-tracks': await navigate('tracks'); break;
+  case 'hide-inspector': showInspector(false, { userToggle: true, restoreFocus: true }); break;
+  case 'new-playlist': playlistForm(); break;
+  case 'edit-playlist': playlistForm(currentPlaylist()); break;
+  case 'favorite-playlist': {
+    const playlist = currentPlaylist();
+    if (dialog.open) dialog.close();
+    await mutate('updatePlaylist', { id: playlist.id, favorite: !playlist.favorite },
+      playlist.favorite ? 'Removed from favorites' : 'Playlist marked as favorite');
+    break;
+  }
+  case 'compare-playlists': comparePlaylists(); break;
+  case 'sort-playlist':
+  case 'shuffle-playlist':
+  case 'save-order': reorderPlaylist(action); break;
+  case 'delete-playlist': {
+    const playlist = currentPlaylist();
+    if (playlist) confirm('Delete playlist', `Delete “${playlist.name}”? Its tracks stay in the library.`, () =>
+      mutate('deletePlaylist', { id: playlist.id }, 'Playlist deleted'), 'Delete playlist');
+    break;
+  }
+  case 'selection-actions':
+    menu('Selected tracks', [
+      ['add-to-playlist', 'Add to playlist'],
+      ...(currentPlaylist() && !currentPlaylist().smartRules && !currentPlaylist().isFolder ? [['remove-from-playlist', 'Remove from playlist']] : []),
+      ['queue-selection', 'Add to playback queue'],
+      ['bulk-edit', 'Edit metadata'],
+      ['analyze-selection', 'Analyze tracks'],
+      ['open-recipes', 'Run batch recipe on selection'],
+      ['open-cue-gen', 'Generate cue template on selection'],
+      ['archive-selection', view === 'archive' ? 'Restore to collection' : 'Archive tracks'],
+      ['delete-selection', 'Remove from library'],
+    ]);
+    break;
+  case 'add-to-playlist': addToPlaylist(); break;
+  case 'remove-from-playlist': {
+    const playlist = currentPlaylist();
+    if (dialog.open) dialog.close();
+    await mutate('updatePlaylist', { id: playlist.id, trackIds: playlist.trackIds.filter(id => !checked.has(id)) }, 'Tracks removed from playlist');
+    checked.clear();
+    renderTable();
+    break;
+  }
+  case 'queue-selection': if (dialog.open) dialog.close(); enqueue([...checked]); break;
+  case 'bulk-edit': bulkEdit(); break;
+  case 'analyze-selection': if (dialog.open) dialog.close(); await analyze([...checked]); break;
+  case 'archive-selection':
+    if (dialog.open) dialog.close();
+    await mutate('archiveTracks', { ids: [...checked], archived: view !== 'archive' }, view === 'archive' ? 'Tracks restored' : 'Tracks archived');
+    checked.clear();
+    if (inspected && !collection().some(track => track.id === inspected)) inspected = null;
+    render();
+    break;
+  case 'delete-selection':
+    confirm('Remove tracks from library', `Remove ${checked.size} selected tracks from OpenLib? Audio files are kept on disk.`, () =>
+      mutate('deleteTracks', { ids: [...checked] }, 'Tracks removed'), 'Remove tracks');
+    break;
+  case 'load-deck':
+    if (inspected) {
+      loadDeckTrack(inspected);
+      renderTable();
+      renderInspector();
+    }
+    break;
+  case 'analyze': if (inspected) await analyze([inspected]); break;
+  case 'relink': {
+    const id = inspected;
+    if (!id) break;
+    const [path] = await pick({ mode: 'file', title: 'Locate audio file', extensions: audioExtensions });
+    if (path) {
+      if (playing === id) unloadAudio();
+      await mutate('relinkTrack', { id, path }, 'File relinked');
+    }
+    break;
+  }
+  case 'enqueue': if (inspected) enqueue([inspected]); break;
+  case 'add-custom-tag':
+    await addCustomTagToTrack($('tag-picker-input')?.value || '', inspected);
+    break;
+  case 'add-cue': markerForm('cue', undefined, inspected); break;
+  case 'add-grid': markerForm('grid', undefined, inspected); break;
+  case 'set-downbeat': {
+    const track = tracksById.get(inspected);
+    if (!track || track.id !== playing) break;
+    const time = Math.round(currentDeckTime(track) * 1000) / 1000;
+    const bpm = Number(track.bpm) || track.grid?.[0]?.bpm || 120;
+    const grid = [...(track.grid || [])];
+    if (grid.length) grid[0] = { ...grid[0], time, beat: 1, bpm: grid[0].bpm || bpm };
+    else grid.push({ time, bpm, beat: 1 });
+    await mutate('updateTrack', { id: track.id, changes: { grid } }, `Downbeat set at ${clock(time, true)}`);
+    break;
+  }
+  }
+}
+
+/* ── Global Event Delegation ─────────────────────────────────────── */
+document.addEventListener('click', event => {
+  if (!event.target.closest('#context-menu')) closeContextMenu();
+  const button = event.target.closest('button');
+  const row = event.target.closest('tr[data-id]');
+  if (!button) {
+    if (row && !event.target.closest('input')) inspect(row.dataset.id);
+    return;
+  }
+  const { dataset } = button;
+  if (dataset.close !== undefined) { dialog.close(); return; }
+  if (!api) return;
+  if (dataset.quickFilter) {
+    quickFilter = dataset.quickFilter;
+    renderCollection();
+    return;
+  }
+  if (dataset.ratingSet !== undefined) {
+    guarded(() => setTrackRating(Number(dataset.ratingSet), inspected), button);
+    return;
+  }
+  if (dataset.ratingClear !== undefined) {
+    guarded(() => setTrackRating(null, inspected), button);
+    return;
+  }
+  if (dataset.energySet !== undefined) {
+    guarded(() => setTrackEnergy(Number(dataset.energySet), inspected), button);
+    return;
+  }
+  if (dataset.energyClear !== undefined) {
+    guarded(() => setTrackEnergy(null, inspected), button);
+    return;
+  }
+  if (dataset.tagToggle !== undefined) {
+    guarded(() => toggleTrackTag(dataset.tagToggle, inspected), button);
+    return;
+  }
+  if (dataset.tagCreate !== undefined) {
+    guarded(() => addCustomTagToTrack(dataset.tagCreate, inspected), button);
+    return;
+  }
+  if (dataset.beatJump) {
+    beatJump(Number(dataset.beatJump));
+    return;
+  }
+  if (dataset.cueEdit !== undefined) {
+    markerForm('cue', Number(dataset.cueEdit), dataset.trackId || playing);
+    return;
+  }
+  if (dataset.cueDelete !== undefined) {
+    guarded(() => deleteCue(dataset.trackId || playing, Number(dataset.cueDelete)), button);
+    return;
+  }
+  if (dataset.cuePad !== undefined) {
+    const slot = Number(dataset.cuePad);
+    const cueIndex = dataset.cueIndex !== undefined ? Number(dataset.cueIndex) : null;
+    guarded(() => handleCuePadClick(dataset.trackId || playing, slot, cueIndex, event), button);
+    return;
+  }
+  if (dataset.ui) { guarded(() => handleAction(dataset.ui), button); return; }
+  if (dataset.view) { guarded(() => navigate(dataset.view), button); return; }
+  if (dataset.sort) {
+    sort = { field: dataset.sort, direction: sort.field === dataset.sort ? -sort.direction : 1 };
+    renderTable();
+    return;
+  }
+  if (dataset.inspect) { inspect(dataset.inspect); return; }
+  if (dataset.play) { guarded(() => playTrack(dataset.play), button); return; }
+  if (dataset.marker) {
+    const [type, index] = dataset.marker.split(':');
+    markerForm(type, Number(index), inspected);
+    return;
+  }
+  if (dataset.jump) {
+    const [type, index] = dataset.jump.split(':');
+    const track = tracksById.get(inspected);
+    const marker = track?.[type === 'cue' ? 'cues' : 'grid']?.[Number(index)];
+    if (marker) guarded(() => playTrack(track.id, marker.time, marker.type === 'loop' ? marker.end : undefined, { audition: true }), button);
+    return;
+  }
+  if (dataset.removeRule !== undefined) { button.closest('.rule-row').remove(); return; }
+  if (dataset.moveOrder) {
+    const item = button.closest('li');
+    if (dataset.moveOrder === '-1') item.previousElementSibling?.before(item);
+    else item.nextElementSibling?.after(item);
+    return;
+  }
+  if (dataset.addPlaylist) {
+    const playlist = library.playlists.find(playlist => playlist.id === dataset.addPlaylist);
+    if (!playlist) return;
+    guarded(async () => {
+      const trackIds = [...new Set([...playlist.trackIds, ...checked])];
+      await mutate('updatePlaylist', { id: playlist.id, trackIds }, 'Tracks added to playlist');
+      dialog.close();
+    }, button);
+    return;
+  }
+  if (dataset.queuePlay !== undefined) {
+    const [id] = queue.splice(Number(dataset.queuePlay), 1);
+    dialog.close();
+    guarded(async () => {
+      if (id === playing) unloadAudio();
+      await playTrack(id);
+    });
+    return;
+  }
+  if (dataset.queueRemove !== undefined) {
+    queue.splice(Number(dataset.queueRemove), 1);
+    renderPlayer();
+    showQueue();
+  }
+  if (dataset.queueMove) {
+    const [index, direction] = dataset.queueMove.split(':').map(Number);
+    const other = index + direction;
+    if (other >= 0 && other < queue.length) {
+      [queue[index], queue[other]] = [queue[other], queue[index]];
+      showQueue();
+      $('dialog-body').querySelector(`[data-queue-move="${other}:${direction}"]:not(:disabled)`)?.focus();
+    }
+  }
+});
+
+document.addEventListener('dblclick', event => {
+  const row = event.target.closest('tr[data-id]');
+  if (!row || event.target.closest('input, button')) return;
+  guarded(() => playTrack(row.dataset.id));
+});
+
+document.addEventListener('contextmenu', event => {
+  if (event.target.closest('#track-table-head')) {
+    event.preventDefault();
+    $('table-columns-btn').focus();
+    openTrackLayout();
+    return;
+  }
+  const row = event.target.closest('tr[data-id]');
+  if (row) {
+    event.preventDefault();
+    showTrackContextMenu(row.dataset.id, event.clientX, event.clientY);
+    return;
+  }
+  const pad = event.target.closest('.cue-pad.filled, .inspector-cue-slot.filled');
+  if (pad) {
+    event.preventDefault();
+    const editBtn = pad.querySelector('[data-cue-edit]');
+    if (editBtn) markerForm('cue', Number(editBtn.dataset.cueEdit), editBtn.dataset.trackId || playing);
+  }
+});
+
+document.addEventListener('change', event => {
+  const id = event.target.dataset.check;
+  if (!id) return;
+  if (event.target.checked) checked.add(id);
+  else checked.delete(id);
+  updateSelection();
+});
+
+function updateSelection(total = visibleTracks().length) {
+  const allInView = collection().length;
+  const hasFilter = Boolean($('search').value.trim() || $('genre').value || $('tag-filter')?.value || quickFilter !== 'all');
+  const countLabel = hasFilter && total !== allInView
+    ? `${total} of ${allInView} matching`
+    : `${total} ${total === 1 ? 'track' : 'tracks'}`;
+  $('footer-count').textContent = `${countLabel}${checked.size ? ` · ${checked.size} selected` : ''}`;
+  $('selection-bar').hidden = !checked.size;
+  $('selection-actions').hidden = !checked.size;
+  $('selection-actions').textContent = `More (${checked.size}) ▾`;
+  const inputs = [...$('tracks').querySelectorAll('[data-check]')];
+  const selected = inputs.filter(input => input.checked).length;
+  $('select-all').checked = !!inputs.length && selected === inputs.length;
+  $('select-all').indeterminate = selected > 0 && selected < inputs.length;
+  $('select-all').disabled = !inputs.length;
+}
+
+$('select-all').addEventListener('change', event => {
+  for (const input of $('tracks').querySelectorAll('[data-check]')) {
+    input.checked = event.target.checked;
+    if (input.checked) checked.add(input.dataset.check);
+    else checked.delete(input.dataset.check);
+  }
+  updateSelection();
+});
+
+document.addEventListener('submit', event => {
+  if (event.target.id === 'track-form') {
+    event.preventDefault();
+    const id = inspected;
+    const values = Object.fromEntries(new FormData(event.target));
+    values.bpm = values.bpm ? Number(values.bpm) : null;
+    values.rating = values.rating !== '' && values.rating != null ? Number(values.rating) : null;
+    values.energy = values.energy !== '' && values.energy != null ? Number(values.energy) : null;
+    const tagsInput = event.target.querySelector('input[name="tags"]');
+    const pendingTagInput = event.target.querySelector('#tag-picker-input');
+    let parsedTags;
+    if (tagsInput?.dataset.tagsJson && tagsInput.value === tagsInput.dataset.joined) {
+      try {
+        parsedTags = parseTags(JSON.parse(tagsInput.dataset.tagsJson));
+      } catch {
+        parsedTags = parseTags(values.tags);
+      }
+    } else {
+      parsedTags = parseTags(values.tags);
+    }
+    if (pendingTagInput?.value.trim()) {
+      parsedTags = parseTags([...parsedTags, ...pendingTagInput.value.split(',')]);
+      inspectorTagQuery = '';
+    }
+    values.tags = parsedTags;
+    guarded(() => mutate('updateTrack', { id, changes: values }, 'Metadata saved'), event.submitter);
+  } else if (event.target.id === 'dialog-form') {
+    event.preventDefault();
+    if (!submitDialog) return;
+    const data = new FormData(event.target);
+    guarded(async () => {
+      const outcome = await submitDialog(data);
+      if (outcome !== false) dialog.close();
+    }, event.submitter);
+  }
+});
+
+/* ── Control Bindings ────────────────────────────────────────────── */
+for (const name of ['tools', 'import', 'new-playlist', 'selection-actions']) {
+  $(name).onclick = event => guarded(() => handleAction(name), event.currentTarget);
+}
+$('command-palette').onclick = () => openCommandPalette();
+$('quick-prep').onclick = () => openPrepTool('recipes');
+$('quick-export').onclick = () => chooseFormat(true);
+$('quick-analyze').onclick = event => guarded(async () => {
+  if (checked.size) await analyze([...checked]);
+  else if (inspected && needsWaveform(tracksById.get(inspected))) await analyze([inspected]);
+  else {
+    const unanalyzed = activeTracks().filter(needsWaveform).map(track => track.id);
+    if (unanalyzed.length) await analyze(unanalyzed);
+    else if (inspected) await analyze([inspected]);
+    else if (playing) await analyze([playing]);
+    else notify('All active tracks are already analyzed');
+  }
+}, event.currentTarget);
+
+$('playlist-settings').onclick = () => {
+  if (view === 'history') savePlaybackHistory();
+  else playlistMenu();
+};
+$('save-smartlist').onclick = saveFilterAsSmartlist;
+$('table-columns-btn').onclick = openTrackLayout;
+$('toggle-inspector').onclick = () => showInspector($('inspector').hidden, { userToggle: true, restoreFocus: true });
+$('inspector-backdrop')?.addEventListener('click', () => showInspector(false, { userToggle: true, restoreFocus: true }));
+window.addEventListener('resize', () => {
+  const nowCompact = isCompactLayout();
+  if (nowCompact !== lastCompactState) {
+    lastCompactState = nowCompact;
+    if (nowCompact) compactDrawerOpen = false;
+    renderInspector();
+    syncInspectorVisibility();
+  }
+});
+$('undo').onclick = event => guarded(async () => {
+  try { await mutate('undo', {}, 'Last library edit undone'); }
+  finally { $('undo').disabled = !library.canUndo; }
+}, event.currentTarget);
+
+function onFilterControlChanged() {
+  renderCollection();
+  $('track-list').scrollTop = 0;
+}
+$('search').oninput = $('genre').onchange = onFilterControlChanged;
+if ($('tag-filter')) $('tag-filter').onchange = onFilterControlChanged;
+
+$('deck-focus').onclick = () => { if (playing) inspect(playing, { openDrawer: true }); };
+$('deck-analyze-hint').onclick = event => guarded(() => playing && analyze([playing]), event.currentTarget);
+$('deck-extra-cues').onclick = () => { if (playing) inspect(playing, { openDrawer: true }); };
+$('deck-add-loop').onclick = event => guarded(async () => {
+  const track = tracksById.get(playing);
+  if (!track) return;
+  const free = nextFreeSlot(track);
+  if (free !== null) await setHotCue(track.id, free, { loopBeats: 4 });
+  else markerForm('cue', undefined, track.id, '');
+}, event.currentTarget);
+$('quantize').onclick = () => {
+  quantizeEnabled = !quantizeEnabled;
+  renderPlayer();
+  notify(quantizeEnabled ? 'Quantize enabled · Cues snap to beatgrid' : 'Quantize disabled · Free cue placement');
+};
+$('loop-indicator').onclick = () => {
+  activeLoop = null;
+  renderPlayer();
+};
+
+$('play').onclick = () => {
+  const id = playing || inspected || visibleTracks()[0]?.id;
+  if (id) guarded(() => playTrack(id));
+};
+$('next').onclick = () => guarded(() => stepPlayback(1));
+$('previous').onclick = () => guarded(() => stepPlayback(-1));
+$('volume').oninput = event => {
+  audio.volume = Number(event.target.value);
+  syncVolumeFill();
+};
+$('queue').onclick = showQueue;
+$('seek').oninput = event => {
+  const track = tracksById.get(playing);
+  const dur = trackDuration(track);
+  if (dur > 0) seekDeckTo(Number(event.target.value));
+};
+
+audio.onloadedmetadata = () => {
+  if (pendingSeek !== null) {
+    const target = pendingSeek;
+    pendingSeek = null;
+    if (Number.isFinite(audio.duration) && audio.duration > 0) {
+      audio.currentTime = Math.min(audio.duration, Math.max(0, target));
+    }
+  }
+  if (pendingAutoPlay) {
+    pendingAutoPlay = false;
+    audio.play().catch(() => {});
+  }
+  renderPlayer();
+};
+audio.onplay = audio.onpause = () => { renderPlayer(); if (playing) renderTable(); };
+audio.onplaying = () => {
+  if (!playing || playbackRecorded) return;
+  playbackRecorded = true;
+  guarded(async () => {
+    await api.run('recordPlayback', { id: playing });
+    if (view === 'history') {
+      playHistory = await api.run('playHistory');
+      if (view === 'history') renderCollection();
+    }
+  });
+};
+audio.ontimeupdate = () => {
+  if (activeLoop && !audio.paused && audio.currentTime >= activeLoop.end) audio.currentTime = activeLoop.start;
+  renderTimeline();
+};
+audio.onended = () => {
+  playbackRecorded = false;
+  guarded(() => stepPlayback(1));
+};
+audio.onerror = () => { if (playing) { notify('OpenLib could not play this audio file.', true); renderPlayer(); } };
+const precisionDeck = window.createPrecisionDeck?.({
+  seek: seekDeckTo,
+  readTime: currentDeckTime,
+  cueColor,
+  setCue: (track, slot, moveIndex, time, { exact }) => setHotCue(track.id, slot, { moveIndex, exact, position: time }),
+  editCue: (track, slot, index) => markerForm('cue', index, track.id, slot),
+  setDownbeat: setGridDownbeat,
+  editGrid: track => {
+    const info = trackBpmAt(track, currentDeckTime(track));
+    const index = track.grid?.findIndex(marker => Number(marker.time) === info?.anchor);
+    markerForm('grid', index >= 0 ? index : undefined, track.id);
+  },
+  togglePlayback: () => playTrack(playing),
+  onColorChange: renderTimeline,
+});
+new ResizeObserver(renderTimeline).observe($('waveform'));
+
+/* ── Keyboard Shortcuts ──────────────────────────────────────────── */
+document.addEventListener('keydown', event => {
+  const mod = event.metaKey || event.ctrlKey;
+  const inDialog = Boolean(document.querySelector('dialog[open]'));
+  const inField = Boolean(event.target.closest('input, select, textarea'));
+
+  if (event.key === 'Escape') {
+    if (!contextMenu.hidden) {
+      event.preventDefault();
+      closeContextMenu();
+      return;
+    }
+    if (!inDialog && isCompactLayout() && !$('inspector').hidden) {
+      event.preventDefault();
+      showInspector(false, { userToggle: true, restoreFocus: true });
+      return;
+    }
+    return;
+  }
+  if (mod && event.key.toLowerCase() === 'i' && !inDialog) {
+    event.preventDefault();
+    showInspector($('inspector').hidden, { userToggle: true, restoreFocus: true });
+    return;
+  }
+  if (mod && event.key.toLowerCase() === 'k' && !inDialog) {
+    event.preventDefault();
+    openCommandPalette();
+    return;
+  }
+  if (mod && event.key.toLowerCase() === 'f' && !inDialog) {
+    event.preventDefault();
+    $('search').focus();
+    $('search').select();
+    return;
+  }
+  if (mod && !event.shiftKey && event.key.toLowerCase() === 'z' && !inDialog && !inField) {
+    if (!$('undo').disabled) {
+      event.preventDefault();
+      $('undo').click();
+    }
+    return;
+  }
+  if (inDialog || inField) return;
+
+  if (event.code === 'Space' && !event.repeat && !event.target.closest('button')) {
+    event.preventDefault();
+    $('play').click();
+    return;
+  }
+  if (event.key.toLowerCase() === 'q' && !mod && !event.altKey) {
+    event.preventDefault();
+    $('quantize').click();
+    return;
+  }
+  if (event.key === 'ArrowLeft' && (mod || event.altKey)) {
+    event.preventDefault();
+    beatJump(mod ? -16 : -4);
+    return;
+  }
+  if (event.key === 'ArrowRight' && (mod || event.altKey)) {
+    event.preventDefault();
+    beatJump(mod ? 16 : 4);
+    return;
+  }
+  if (/^[1-8]$/.test(event.key) && !event.altKey && !event.repeat) {
+    const track = tracksById.get(playing || inspected);
+    if (!track) return;
+    event.preventDefault();
+    const slot = Number(event.key) - 1;
+    const { slots } = slottedCues(track);
+    const entry = slots[slot];
+    guarded(() => handleCuePadClick(track.id, slot, entry ? entry.index : null, event));
+  }
+});
+
+window.addEventListener('openlib:import', event => {
+  guarded(() => importFiles(event.detail));
+});
+
+document.addEventListener('dragover', event => {
+  if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+});
+document.addEventListener('drop', event => {
+  if (event.dataTransfer.files.length) event.preventDefault();
+});
+
+init();

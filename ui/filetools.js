@@ -1,0 +1,173 @@
+(() => {
+  "use strict";
+
+  function node(tag, properties = {}, children = []) {
+    const element = document.createElement(tag);
+    Object.assign(element, properties);
+    element.append(...children);
+    return element;
+  }
+
+  function field(label, control) {
+    return node("label", { className: "form-field" }, [
+      node("span", { className: "form-label", textContent: label }), control,
+    ]);
+  }
+
+  function select(choices) {
+    return node("select", {}, choices.map(([value, textContent]) => node("option", { value, textContent })));
+  }
+
+  function resultLine(title, detail, control = null) {
+    const text = node("span", { className: "tools-result-label" }, [
+      node("strong", { textContent: title }),
+      node("small", { textContent: detail, className: "muted" }),
+    ]);
+    return node("li", { className: "tools-result" }, control ? [text, control] : [text]);
+  }
+
+  window.openFileTools = function openFileTools({ call, tracks, selectedIds = [], selectedTrackId, onChanged }) {
+    const prior = document.getElementById("library-tools-dialog");
+    if (prior?.open) return;
+    prior?.remove();
+    if (!document.getElementById("library-tools-style")) {
+      document.head.append(node("link", { id: "library-tools-style", rel: "stylesheet", href: "tools.css" }));
+    }
+
+    const scoped = selectedIds.length ? selectedIds : selectedTrackId ? [selectedTrackId] : [];
+    const active = tracks.filter(track => !track.archived).map(track => track.id);
+    const dialog = node("dialog", { id: "library-tools-dialog" });
+    const title = node("h2", { id: "file-tools-heading", textContent: "File tags and organization" });
+    dialog.setAttribute("aria-labelledby", title.id);
+    const close = node("button", { type: "button", textContent: "Close" });
+    const tool = select([["tags", "Write file tags"], ["organize", "Organize and rename audio"]]);
+    const scope = select([
+      ...(scoped.length ? [["selection", `Selected tracks (${scoped.length})`]] : []),
+      ["library", `All active tracks (${active.length})`],
+    ]);
+    const pattern = select([
+      ["artistAlbum", "Artist / Album / Artist - Title"],
+      ["artist", "Artist / Artist - Title"],
+      ["genre", "Genre / Artist - Title"],
+      ["flat", "Artist - Title"],
+    ]);
+    const folder = node("button", { type: "button", textContent: "Choose folder" });
+    const folderField = field("Destination", folder);
+    const patternField = field("Folder layout", pattern);
+    const note = node("p", { className: "muted" });
+    const status = node("p", { className: "muted", role: "status" });
+    const results = node("ul", { className: "tools-results" });
+    const preview = node("button", { type: "button", className: "primary", textContent: "Preview" });
+    const confirmed = node("input", { type: "checkbox" });
+    const check = node("label", { className: "tools-check" }, [confirmed, "Apply these changes to the original audio files"]);
+    const apply = node("button", { type: "button", className: "danger", textContent: "Confirm and apply", disabled: true });
+    const actions = node("div", { className: "action-row" }, [preview, apply]);
+    dialog.append(node("header", {}, [title, close]), node("div", { className: "tools-body" }, [
+      field("Tool", tool), field("Apply to", scope), folderField, patternField, note, actions, check, status, results,
+    ]));
+    document.body.append(dialog);
+    let root = "";
+    let busy = false;
+    let plan = null;
+    let chosen = new Set();
+    const tags = () => tool.value === "tags";
+
+    function sync() {
+      close.disabled = busy;
+      for (const control of [tool, scope, pattern, folder, confirmed]) control.disabled = busy;
+      preview.disabled = busy || (!tags() && !root) || (!active.length && !scoped.length);
+      apply.disabled = busy || !plan || !confirmed.checked || !chosen.size;
+      for (const input of results.querySelectorAll("input")) input.disabled = busy;
+    }
+
+    function reset() {
+      plan = null;
+      chosen = new Set();
+      confirmed.checked = false;
+      check.hidden = true;
+      apply.hidden = true;
+      results.replaceChildren();
+      status.textContent = "";
+      folderField.hidden = tags();
+      patternField.hidden = tags();
+      note.textContent = tags()
+        ? "Write catalog metadata to MP3, FLAC, and M4A files. OpenLib saves a copy of each original before writing."
+        : "Review the new paths before moving files. OpenLib updates linked tracks and keeps playlist membership.";
+      sync();
+    }
+
+    async function run(operation, handle) {
+      if (busy) return;
+      busy = true;
+      status.textContent = "Working…";
+      sync();
+      try {
+        const result = await operation();
+        if (dialog.open) await handle(result);
+      } catch (error) {
+        status.textContent = error.message || String(error);
+      } finally {
+        busy = false;
+        sync();
+      }
+    }
+
+    close.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    [tool, pattern, scope].forEach(control => control.addEventListener("change", reset));
+    confirmed.addEventListener("change", sync);
+    folder.addEventListener("click", () => run(
+      () => window.openlib.pick({ mode: "folder", title: "Choose a destination folder" }),
+      ([value]) => {
+        if (value) {
+          root = value;
+          folder.textContent = root;
+        }
+        reset();
+      },
+    ));
+    preview.addEventListener("click", () => {
+      reset();
+      const payload = { ids: scope.value === "selection" ? scoped : active, root, pattern: pattern.value };
+      run(() => call(tags() ? "previewTagWrite" : "previewOrganize", payload), result => {
+        plan = { payload, entries: result.entries };
+        chosen = new Set(result.entries.map(entry => entry.id));
+        status.textContent = `${result.entries.length} ready · ${result.skipped.length} skipped`;
+        for (const entry of result.entries) {
+          const checkbox = node("input", { type: "checkbox", checked: true });
+          checkbox.setAttribute("aria-label", `Include ${entry.title}`);
+          checkbox.addEventListener("change", () => {
+            if (checkbox.checked) chosen.add(entry.id);
+            else chosen.delete(entry.id);
+            sync();
+          });
+          const detail = tags()
+            ? `${entry.path} · ${Object.entries(entry.tags).map(([key, value]) => `${key}: ${value}`).join(" · ")}`
+            : `${entry.path} → ${entry.destination}`;
+          results.append(resultLine(entry.title, detail, checkbox));
+        }
+        for (const entry of result.skipped) results.append(resultLine(entry.title, entry.reason));
+        check.hidden = !result.entries.length;
+        apply.hidden = !result.entries.length;
+      });
+    });
+    apply.addEventListener("click", () => {
+      if (!plan || !confirmed.checked) return;
+      const payload = { ...plan.payload, entries: plan.entries.filter(entry => chosen.has(entry.id)), confirmed: true };
+      run(() => call(tags() ? "applyTagWrite" : "applyOrganize", payload), async result => {
+        reset();
+        status.textContent = `${result.completed.length} completed · ${result.errors.length} failed`;
+        for (const entry of result.completed) {
+          const detail = entry.backup ? `Original saved to ${entry.backup}` : [entry.path, entry.warning].filter(Boolean).join(" · ");
+          results.append(resultLine(entry.title, detail));
+        }
+        for (const entry of result.errors) results.append(resultLine(entry.title, entry.reason));
+        if (result.completed.length) await onChanged?.();
+      });
+    });
+
+    reset();
+    dialog.showModal();
+  };
+})();

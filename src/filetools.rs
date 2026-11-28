@@ -1,0 +1,682 @@
+use crate::{
+    audio,
+    library::{Library, file_signature},
+};
+use anyhow::{Context, Result, bail, ensure};
+use lofty::{
+    config::WriteOptions,
+    file::TaggedFileExt,
+    tag::{Accessor, ItemKey, Tag, TagExt, TagType, items::Timestamp},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File},
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
+use tempfile::{Builder, NamedTempFile};
+use unicode_casefold::UnicodeCaseFold;
+use unicode_normalization::UnicodeNormalization;
+use uuid::Uuid;
+
+const TAG_FIELDS: &[(&str, &str, ItemKey)] = &[
+    ("title", "title", ItemKey::TrackTitle),
+    ("artist", "artist", ItemKey::TrackArtist),
+    ("album", "album", ItemKey::AlbumTitle),
+    ("albumArtist", "album_artist", ItemKey::AlbumArtist),
+    ("genre", "genre", ItemKey::Genre),
+    ("comment", "comment", ItemKey::Comment),
+    ("composer", "composer", ItemKey::Composer),
+    ("key", "initialkey", ItemKey::InitialKey),
+    ("year", "date", ItemKey::RecordingDate),
+    ("trackNumber", "track", ItemKey::TrackNumber),
+];
+
+fn string(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        _ => value.to_string(),
+    }
+}
+
+fn normalized(path: &Path) -> String {
+    path.to_string_lossy().nfc().case_fold().collect()
+}
+
+fn safe_component(value: &str, fallback: &str) -> String {
+    let sanitized: String = value
+        .nfc()
+        .map(|character| {
+            if character < ' ' || "<>:\"/\\|?*".contains(character) {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect();
+    let safe = sanitized.trim_matches([' ', '.']);
+    let safe = if safe.is_empty() { fallback } else { safe };
+    let prefix = safe
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let reserved = matches!(prefix.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || prefix.len() == 4
+            && (prefix.starts_with("COM") || prefix.starts_with("LPT"))
+            && matches!(prefix.as_bytes()[3], b'1'..=b'9');
+    let safe = if reserved {
+        format!("_{safe}")
+    } else {
+        safe.to_owned()
+    };
+    let end = safe
+        .char_indices()
+        .map(|(index, _)| index)
+        .rfind(|index| *index <= 95)
+        .unwrap_or(0);
+    let end = if safe.len() <= 95 { safe.len() } else { end };
+    let safe = safe[..end].trim_end_matches([' ', '.']);
+    if safe.is_empty() {
+        fallback.into()
+    } else {
+        safe.into()
+    }
+}
+
+fn supported(path: &Path) -> Option<TagType> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "mp3" => Some(TagType::Id3v2),
+        "flac" => Some(TagType::VorbisComments),
+        "m4a" => Some(TagType::Mp4Ilst),
+        _ => None,
+    }
+}
+
+fn tags(track: &Value, kind: TagType) -> Value {
+    let mut values = serde_json::Map::new();
+    for &(field, name, _) in TAG_FIELDS {
+        let value = string(&track[field]);
+        if !value.is_empty() {
+            values.insert(name.into(), json!(value));
+        }
+    }
+    let value = string(&track["bpm"]);
+    if !value.is_empty() {
+        let name = if kind == TagType::Id3v2 {
+            "TBPM"
+        } else {
+            "BPM"
+        };
+        values.insert(name.into(), json!(value));
+    }
+    values.into()
+}
+
+fn stamp(path: &Path) -> Result<Value> {
+    let metadata = fs::symlink_metadata(path)?;
+    ensure!(
+        metadata.file_type().is_file(),
+        "The audio location is not a regular file."
+    );
+    let signature = file_signature(path).context("The audio file could not be inspected.")?;
+    Ok(json!(
+        signature[..4]
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    ))
+}
+
+fn organize_options(payload: &Value) -> Result<(PathBuf, &[&'static str])> {
+    let root = crate::library::path(&payload["root"]).context("Choose the destination folder.")?;
+    let root = root
+        .canonicalize()
+        .context("Choose the destination folder.")?;
+    ensure!(root.is_dir(), "Choose the destination folder.");
+    let fields: &[&str] = match payload["pattern"].as_str().unwrap_or("artistAlbum") {
+        "artistAlbum" => &["artist", "album"],
+        "artist" => &["artist"],
+        "genre" => &["genre"],
+        "flat" => &[],
+        _ => bail!("Choose a supported folder pattern."),
+    };
+    Ok((root, fields))
+}
+
+fn require_inside(destination: &Path, root: &Path) -> Result<()> {
+    ensure!(
+        destination.starts_with(root),
+        "A destination folder points outside the selected folder."
+    );
+    let parent = destination
+        .parent()
+        .context("The destination needs a parent folder.")?;
+    for ancestor in parent.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(_) => {
+                ensure!(
+                    ancestor.canonicalize()?.starts_with(root),
+                    "A destination folder points outside the selected folder."
+                );
+                break;
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+fn preview(lib: &Library, payload: &Value, options: Option<(&Path, &[&str])>) -> Result<Value> {
+    let ids = payload["ids"]
+        .as_array()
+        .filter(|ids| !ids.is_empty() && ids.iter().all(Value::is_string))
+        .context("Select one or more tracks.")?;
+    let tracks = lib.dispatch("listTracks", &json!({}))?;
+    let tracks: HashMap<_, _> = tracks
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|track| Some((track["id"].as_str()?, track)))
+        .collect();
+    let mut indexed: HashSet<_> = if options.is_some() {
+        tracks
+            .values()
+            .filter_map(|track| track["path"].as_str().map(Path::new))
+            .map(normalized)
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let mut seen = HashSet::new();
+    let mut entries = Vec::new();
+    let mut skipped = Vec::new();
+    for id in ids
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|id| seen.insert(*id))
+    {
+        let track = tracks
+            .get(id)
+            .context("A selected track is no longer in the library.")?;
+        let path = Path::new(track["path"].as_str().context("The track has no path.")?);
+        let result = (|| -> Result<Value> {
+            let mut entry =
+                json!({"id": id, "path": path, "title": track["title"], "stamp": stamp(path)?});
+            if let Some((root, fields)) = options {
+                let mut folder = root.to_owned();
+                for field in fields {
+                    folder.push(safe_component(
+                        &string(&track[*field]),
+                        &format!("Unknown {field}"),
+                    ));
+                }
+                let stem = path
+                    .file_stem()
+                    .and_then(|item| item.to_str())
+                    .unwrap_or_default();
+                let title = track["title"]
+                    .as_str()
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or(stem);
+                let title = safe_component(title, "Untitled");
+                let artist = string(&track["artist"]);
+                let title = if artist.is_empty() {
+                    title
+                } else {
+                    format!("{} - {title}", safe_component(&artist, "Unknown artist"))
+                };
+                let extension = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .map(|ext| format!(".{ext}"))
+                    .unwrap_or_default();
+                let destination = folder.join(format!("{title}{extension}"));
+                require_inside(&destination, root)?;
+                let comparison = normalized(&destination);
+                ensure!(
+                    comparison != normalized(path),
+                    "The track is already at the proposed location."
+                );
+                ensure!(
+                    !indexed.contains(&comparison) && destination.symlink_metadata().is_err(),
+                    "A file or track already uses {}.",
+                    destination.display()
+                );
+                indexed.insert(comparison);
+                entry["destination"] = json!(destination);
+            } else {
+                let kind = supported(path).context("Tag writing supports MP3, FLAC, and M4A.")?;
+                let values = tags(track, kind);
+                ensure!(
+                    values.as_object().is_some_and(|values| !values.is_empty()),
+                    "There is no metadata to write."
+                );
+                entry["tags"] = values;
+            }
+            Ok(entry)
+        })();
+        match result {
+            Ok(entry) => entries.push(entry),
+            Err(error) => skipped
+                .push(json!({"id": id, "title": track["title"], "reason": error.to_string()})),
+        }
+    }
+    Ok(json!({"entries": entries, "skipped": skipped}))
+}
+
+fn write_tags(entry: &Value) -> Result<Value> {
+    let path = Path::new(
+        entry["path"]
+            .as_str()
+            .context("The audio path is missing.")?,
+    );
+    ensure!(
+        stamp(path)? == entry["stamp"],
+        "The audio file has changed. Refresh the preview."
+    );
+    let parent = path
+        .parent()
+        .context("The audio file needs a parent folder.")?;
+    let kind = supported(path).context("Tag writing supports MP3, FLAC, and M4A.")?;
+    audio::decode_first_audio(path).context("Could not safely read the original audio.")?;
+    let suffix = format!(
+        ".{}",
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default()
+    );
+    let staged = Builder::new()
+        .prefix(".openlib-tags-")
+        .suffix(&suffix)
+        .tempfile_in(parent)?;
+    fs::copy(path, staged.path())?;
+    let audio = lofty::read_from_path(staged.path()).context("Could not read the audio tags.")?;
+    ensure!(
+        audio.primary_tag_type() == kind,
+        "The audio content does not match its file extension."
+    );
+    let mut tag = audio
+        .primary_tag()
+        .cloned()
+        .unwrap_or_else(|| Tag::new(kind));
+    for &(_, name, key) in TAG_FIELDS {
+        if let Some(value) = entry["tags"][name].as_str() {
+            if key == ItemKey::RecordingDate {
+                let year = value.parse::<f64>().context("Invalid recording year.")?;
+                ensure!((0.0..=9999.0).contains(&year), "Invalid recording year.");
+                tag.set_date(Timestamp {
+                    year: year as u16,
+                    ..Default::default()
+                });
+                continue;
+            }
+            let value = numeric_tag(value, key);
+            ensure!(
+                tag.insert_text(key, value),
+                "This audio container cannot store the {name} tag."
+            );
+        }
+    }
+    if let Some(value) = entry["tags"]["BPM"]
+        .as_str()
+        .or(entry["tags"]["TBPM"].as_str())
+    {
+        let key = if kind == TagType::Id3v2 {
+            ItemKey::IntegerBpm
+        } else {
+            ItemKey::Bpm
+        };
+        ensure!(
+            tag.insert_text(key, numeric_tag(value, key)),
+            "This audio container cannot store the BPM tag."
+        );
+    }
+    let mut options = WriteOptions::default();
+    options.use_id3v23(kind == TagType::Id3v2);
+    tag.save_to_path(staged.path(), options)
+        .context("Could not safely write the audio tags.")?;
+    audio::decode_first_audio(staged.path())
+        .context("The tagged copy could not be decoded. The original was kept.")?;
+    ensure!(
+        stamp(path)? == entry["stamp"],
+        "The audio file changed during tag preparation. Refresh the preview."
+    );
+    let directory = parent.join("OpenLib Tag Backups");
+    if let Err(error) = fs::create_dir(&directory)
+        && error.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(error.into());
+    }
+    ensure!(
+        fs::symlink_metadata(&directory)?.file_type().is_dir(),
+        "The tag backup location must be a regular folder."
+    );
+    let stem: String = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("audio")
+        .chars()
+        .take(64)
+        .collect();
+    let backup = directory.join(format!(
+        "{stem}-{}{suffix}",
+        &Uuid::new_v4().simple().to_string()[..12]
+    ));
+    let original = NamedTempFile::new_in(&directory)?;
+    fs::copy(path, original.path())?;
+    preserve_times(path, original.as_file())?;
+    original.as_file().sync_all()?;
+    original.persist_noclobber(&backup)?;
+    ensure!(
+        stamp(path)? == entry["stamp"],
+        "The audio file changed during backup. Backup kept at {}.",
+        backup.display()
+    );
+    preserve_times(path, staged.as_file())?;
+    staged.as_file().sync_all()?;
+    ensure!(
+        stamp(path)? == entry["stamp"],
+        "The audio file changed during tag preparation. Backup kept at {}.",
+        backup.display()
+    );
+    staged.persist(path)?;
+    Ok(json!({"path": path, "backup": backup}))
+}
+
+fn numeric_tag(value: &str, key: ItemKey) -> String {
+    if matches!(key, ItemKey::TrackNumber | ItemKey::IntegerBpm)
+        && let Ok(number) = value.parse::<f64>()
+        && (key == ItemKey::TrackNumber || number.fract() == 0.0)
+    {
+        return (number as u32).to_string();
+    }
+    value.to_owned()
+}
+
+fn preserve_times(source: &Path, destination: &File) -> Result<()> {
+    let metadata = source.metadata()?;
+    let mut times = fs::FileTimes::new();
+    if let Ok(time) = metadata.accessed() {
+        times = times.set_accessed(time);
+    }
+    if let Ok(time) = metadata.modified() {
+        times = times.set_modified(time);
+    }
+    destination.set_times(times)?;
+    Ok(())
+}
+
+fn move_file(lib: &Library, entry: &Value, root: &Path) -> Result<Value> {
+    let source = Path::new(
+        entry["path"]
+            .as_str()
+            .context("The audio path is missing.")?,
+    );
+    let destination = Path::new(
+        entry["destination"]
+            .as_str()
+            .context("The destination is missing.")?,
+    );
+    ensure!(
+        stamp(source)? == entry["stamp"],
+        "The audio file has changed. Refresh the preview."
+    );
+    require_inside(destination, root)?;
+    let parent = destination
+        .parent()
+        .context("The destination needs a parent folder.")?;
+    fs::create_dir_all(parent)?;
+    require_inside(destination, root)?;
+    let staged = NamedTempFile::new_in(parent)?;
+    fs::copy(source, staged.path())?;
+    preserve_times(source, staged.as_file())?;
+    staged.as_file().sync_all()?;
+    ensure!(
+        stamp(source)? == entry["stamp"],
+        "The audio file changed while it was being copied."
+    );
+    require_inside(destination, root)?;
+    staged.persist_noclobber(destination)?;
+    let published = stamp(destination)?;
+    if let Err(error) = lib.dispatch(
+        "commitFileMove",
+        &json!({"id": entry["id"], "from": source, "path": destination}),
+    ) {
+        if stamp(destination).is_ok_and(|current| current == published) {
+            fs::remove_file(destination).with_context(|| {
+                format!(
+                    "Relinking failed. The source was kept and the copy remains at {}.",
+                    destination.display()
+                )
+            })?;
+        }
+        return Err(error);
+    }
+    let warning = match stamp(source) {
+        Ok(current) if current == entry["stamp"] => fs::remove_file(source)
+            .err()
+            .map(|_| "The library was relinked. The original copy could not be removed."),
+        Ok(_) => Some("The source changed during relinking. Both copies were kept."),
+        Err(_) => Some("The library was relinked. The original copy could not be removed."),
+    };
+    Ok(json!({"path": destination, "warning": warning}))
+}
+
+fn apply(lib: &Library, payload: &Value, options: Option<(&Path, &[&str])>) -> Result<Value> {
+    ensure!(
+        payload["confirmed"] == true,
+        "Confirm the preview before changing any audio files."
+    );
+    let chosen = payload["entries"]
+        .as_array()
+        .filter(|items| !items.is_empty() && items.iter().all(Value::is_object))
+        .context("Preview and select audio files before applying changes.")?;
+    let ids: Vec<_> = chosen.iter().map(|entry| &entry["id"]).collect();
+    let distinct: HashSet<_> = ids.iter().filter_map(|id| id.as_str()).collect();
+    ensure!(distinct.len() == ids.len(), "Select each track only once.");
+    let fresh = preview(lib, &json!({"ids": ids}), options)?;
+    let current: HashMap<_, _> = fresh["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some((entry["id"].as_str()?, entry)))
+        .collect();
+    ensure!(
+        chosen.iter().all(|entry| entry["id"]
+            .as_str()
+            .and_then(|key| current.get(key))
+            .is_some_and(|fresh| *fresh == entry)),
+        "The audio files, metadata, or destination have changed. Refresh the preview."
+    );
+    let mut completed = Vec::new();
+    let mut errors = Vec::new();
+    for entry in chosen {
+        let result = match options {
+            Some((root, _)) => move_file(lib, entry, root),
+            None => write_tags(entry),
+        };
+        match result {
+            Ok(mut result) => {
+                result["id"] = entry["id"].clone();
+                result["title"] = entry["title"].clone();
+                completed.push(result);
+            }
+            Err(error) => errors.push(
+                json!({"id": entry["id"], "title": entry["title"], "reason": format!("{error:#}")}),
+            ),
+        }
+    }
+    Ok(json!({"completed": completed, "errors": errors}))
+}
+
+pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
+    match action {
+        "previewTagWrite" => preview(lib, payload, None),
+        "applyTagWrite" => apply(lib, payload, None),
+        "previewOrganize" | "applyOrganize" => {
+            let (root, fields) = organize_options(payload)?;
+            let options = Some((root.as_path(), fields));
+            if action == "previewOrganize" {
+                preview(lib, payload, options)
+            } else {
+                apply(lib, payload, options)
+            }
+        }
+        _ => bail!("Unknown file tool: {action}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(lib: &Library, source: &Path, fields: Value) -> Result<Value> {
+        let mut item = fields;
+        item["path"] = json!(source);
+        lib.dispatch("importLibraryData", &json!({"tracks": [item]}))?;
+        let tracks = lib.dispatch("listTracks", &json!({}))?;
+        tracks
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|track| track["path"] == json!(source))
+            .cloned()
+            .context("track missing")
+    }
+
+    #[test]
+    fn file_moves_revalidate_the_preview_and_preserve_undo_history() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let base = dir.path().canonicalize()?;
+        let lib = Library::open(&base.join("catalog.sqlite"))?;
+        let original = base.join("original.wav");
+        let root = base.join("Organized");
+        fs::create_dir(&root)?;
+        fs::write(&original, b"example track file bytes")?;
+        let track = track(
+            &lib,
+            &original,
+            json!({"title": "Cut / Three", "artist": "Copper", "album": "Spring"}),
+        )?;
+        lib.dispatch(
+            "updateTrack",
+            &json!({"id": track["id"], "changes": {"genre": "House"}}),
+        )?;
+        let list = lib.dispatch(
+            "createPlaylist",
+            &json!({"name": "Set", "trackIds": [track["id"]]}),
+        )?;
+        let preview = dispatch(
+            &lib,
+            "previewOrganize",
+            &json!({"ids": [track["id"]], "root": root}),
+        )?;
+        let destination = root
+            .join("Copper")
+            .join("Spring")
+            .join("Copper - Cut _ Three.wav");
+        assert_eq!(preview["entries"][0]["destination"], json!(destination));
+        let plan = json!({"confirmed": true, "entries": preview["entries"], "root": root});
+
+        fs::create_dir_all(destination.parent().unwrap())?;
+        fs::write(&destination, b"collision")?;
+        assert!(dispatch(&lib, "applyOrganize", &plan).is_err());
+        assert_eq!(fs::read(&destination)?, b"collision");
+        assert_eq!(fs::read(&original)?, b"example track file bytes");
+        fs::remove_file(&destination)?;
+
+        let result = dispatch(&lib, "applyOrganize", &plan)?;
+        assert_eq!(result["errors"], json!([]));
+        assert!(!original.exists());
+        assert_eq!(fs::read(&destination)?, b"example track file bytes");
+        assert_eq!(
+            lib.dispatch("state", &json!({}))?["playlists"][0]["trackIds"],
+            list["trackIds"]
+        );
+        lib.dispatch("undo", &json!({}))?;
+        lib.dispatch("undo", &json!({}))?;
+        assert_eq!(
+            lib.dispatch("getTrack", &json!({"id": track["id"]}))?["path"],
+            json!(destination)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn tag_writes_keep_a_byte_exact_backup_and_reject_invalid_audio() -> Result<()> {
+        use std::process::Command;
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let base = dir.path().canonicalize()?;
+        let lib = Library::open(&base.join("catalog.sqlite"))?;
+        for extension in ["mp3", "flac", "m4a"] {
+            let source = base.join(format!("original.{extension}"));
+            let generated = Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=440:duration=0.15",
+                    "-metadata",
+                    "title=Original",
+                ])
+                .arg(&source)
+                .output()?;
+            assert!(
+                generated.status.success(),
+                "{}",
+                String::from_utf8_lossy(&generated.stderr)
+            );
+            let bytes = fs::read(&source)?;
+            let track = track(
+                &lib,
+                &source,
+                json!({"title": "Edited É", "artist": "New Artist",
+                "bpm": 126, "key": "8A", "year": 2024, "trackNumber": 12}),
+            )?;
+            let preview = dispatch(&lib, "previewTagWrite", &json!({"ids": [track["id"]]}))?;
+            let result = dispatch(
+                &lib,
+                "applyTagWrite",
+                &json!({"confirmed": true, "entries": preview["entries"]}),
+            )?;
+            assert_eq!(result["errors"], json!([]), "{extension}");
+            let backup = result["completed"][0]["backup"]
+                .as_str()
+                .context("backup missing")?;
+            assert_eq!(fs::read(backup)?, bytes);
+            let fields = audio::metadata(&source);
+            for (key, expected) in [
+                ("title", json!("Edited É")),
+                ("key", json!("8A")),
+                ("year", json!(2024)),
+            ] {
+                assert_eq!(fields[key], expected, "{extension} {key}: {fields}");
+            }
+            assert_eq!(fields["trackNumber"].as_f64(), Some(12.0));
+            assert_eq!(fields["bpm"].as_f64(), Some(126.0));
+        }
+
+        let corrupt = base.join("bad.mp3");
+        fs::write(&corrupt, b"corrupt audio file")?;
+        let track = track(&lib, &corrupt, json!({"title": "Unusable"}))?;
+        let preview = dispatch(&lib, "previewTagWrite", &json!({"ids": [track["id"]]}))?;
+        let result = dispatch(
+            &lib,
+            "applyTagWrite",
+            &json!({"confirmed": true, "entries": preview["entries"]}),
+        )?;
+        assert_eq!(result["completed"], json!([]));
+        assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+        assert_eq!(fs::read(&corrupt)?, b"corrupt audio file");
+        Ok(())
+    }
+}

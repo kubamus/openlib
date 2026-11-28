@@ -1,0 +1,74 @@
+mod audio;
+mod duplicates;
+mod filetools;
+mod formats;
+mod history;
+pub mod library;
+mod localapi;
+mod tools;
+mod watch;
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use anyhow::{Result, ensure};
+use library::Library;
+use serde_json::Value;
+
+#[derive(Clone)]
+pub struct Backend {
+    inner: Arc<Services>,
+}
+
+struct Services {
+    library: Arc<Library>,
+    watch: watch::WatchFolder,
+    local_api: localapi::LocalApi,
+}
+
+impl Backend {
+    pub fn open(db_path: &Path) -> Result<Self> {
+        let library = Arc::new(Library::open(db_path)?);
+        let watch = watch::WatchFolder::new(Arc::clone(&library))?;
+        let local_api = localapi::LocalApi::new(Arc::clone(&library))?;
+        Ok(Self {
+            inner: Arc::new(Services {
+                library,
+                watch,
+                local_api,
+            }),
+        })
+    }
+
+    pub fn run(&self, action: &str, payload: Value) -> Result<Value> {
+        ensure!(payload.is_object(), "A payload object is required.");
+        let lib = &self.inner.library;
+        match action {
+            "previewTagWrite" | "applyTagWrite" | "previewOrganize" | "applyOrganize" => {
+                filetools::dispatch(lib, action, &payload)
+            }
+            "reconcileDuplicates" => duplicates::dispatch(lib, action, &payload),
+            "importLibrary" | "exportLibrary" => formats::dispatch(lib, action, &payload),
+            "analyzeTrack" | "loadDemo" | "generateCues" | "trackCover" | "trackCovers" => {
+                audio::dispatch(lib, action, &payload)
+            }
+            action if history::ACTIONS.contains(&action) => {
+                history::dispatch(lib, action, &payload)
+            }
+            action if tools::ACTIONS.contains(&action) => tools::dispatch(lib, action, &payload),
+            action if watch::ACTIONS.contains(&action) => {
+                self.inner.watch.dispatch(action, &payload)
+            }
+            action if localapi::ACTIONS.contains(&action) => {
+                self.inner.local_api.dispatch(action, &payload)
+            }
+            _ => lib.dispatch(action, &payload),
+        }
+    }
+
+    pub fn track_path(&self, id: &str) -> Result<PathBuf> {
+        self.inner.library.track_path(id)
+    }
+}

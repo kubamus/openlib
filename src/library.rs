@@ -1,0 +1,602 @@
+mod backup;
+mod edits;
+mod imports;
+mod values;
+
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use rayon::prelude::*;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use values::*;
+pub use values::{FileSignature, file_signature, is_audio, path};
+
+const TAG_VOCABULARY: &str = "tagVocabulary";
+const TABLE_PREFERENCES: &str = "tablePreferences";
+const WAVEFORM_VERSION: i64 = 1;
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS tracks (
+    id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS waveform_details (
+    track_id TEXT PRIMARY KEY, source_path TEXT NOT NULL,
+    version INTEGER NOT NULL, duration REAL NOT NULL, resolution INTEGER NOT NULL,
+    samples BLOB NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS delete_waveform AFTER DELETE ON tracks
+BEGIN
+    DELETE FROM waveform_details WHERE track_id = OLD.id;
+END;
+CREATE TABLE IF NOT EXISTS playlists (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, changes TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS watch_ingested (path TEXT PRIMARY KEY, signature TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS play_events (
+    id INTEGER PRIMARY KEY, track_id TEXT NOT NULL, started_at INTEGER NOT NULL
+);
+PRAGMA user_version = 1;
+";
+
+#[derive(Clone)]
+pub struct Library {
+    pub db_path: PathBuf,
+    analysis_generation: Arc<AtomicU64>,
+}
+
+#[derive(Clone, Copy)]
+enum Table {
+    Tracks,
+    Playlists,
+}
+
+impl Table {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Tracks => "tracks",
+            Self::Playlists => "playlists",
+        }
+    }
+
+    fn parse(value: &Value) -> Result<Self> {
+        match value.as_str() {
+            Some("tracks") => Ok(Self::Tracks),
+            Some("playlists") => Ok(Self::Playlists),
+            _ => bail!("Invalid table in undo history."),
+        }
+    }
+}
+
+use Table::{Playlists, Tracks};
+
+impl Library {
+    pub fn open(db_path: &Path) -> Result<Self> {
+        let db_path = path(&json!(path_string(db_path)?))?;
+        fs::create_dir_all(db_path.parent().context("Invalid catalog path.")?)?;
+        let library = Self {
+            db_path,
+            analysis_generation: Arc::default(),
+        };
+        let db = library.connect()?;
+        let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        ensure!(
+            version <= 1,
+            "This library requires a newer version of OpenLib."
+        );
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        library.transaction(true, |db| {
+            db.execute_batch(SCHEMA)?;
+            Ok(())
+        })?;
+        Ok(library)
+    }
+
+    pub fn db_path(&self) -> &Path {
+        &self.db_path
+    }
+
+    pub(crate) fn connect(&self) -> Result<Connection> {
+        let db = Connection::open(&self.db_path)?;
+        db.busy_timeout(Duration::from_secs(15))?;
+        Ok(db)
+    }
+
+    pub(crate) fn transaction<T>(
+        &self,
+        write: bool,
+        f: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        let mut db = self.connect()?;
+        let behavior = if write {
+            TransactionBehavior::Immediate
+        } else {
+            TransactionBehavior::Deferred
+        };
+        let transaction = db.transaction_with_behavior(behavior)?;
+        let result = f(&transaction)?;
+        transaction.commit()?;
+        Ok(result)
+    }
+
+    pub fn analysis_generation(&self) -> u64 {
+        self.analysis_generation.load(Ordering::Relaxed)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_analysis(
+        &self,
+        track_id: &str,
+        path: &str,
+        signature: Option<FileSignature>,
+        generation: u64,
+        suggested: &Value,
+        duration: f64,
+        bins_per_second: u32,
+        samples: &[u8],
+        background: bool,
+    ) -> Result<(Value, Value)> {
+        let suggested = suggested.as_object().context("Invalid analysis data.")?;
+        self.transaction(true, |db| {
+            let current = require(db, Tracks, track_id)?;
+            ensure!(
+                generation == self.analysis_generation()
+                    && current["path"] == path
+                    && signature.is_some()
+                    && file_signature(path) == signature,
+                "Track source changed during analysis. Try again."
+            );
+            let mut updates = Object::new();
+            for (key, value) in suggested {
+                if (key == "peaks" && !equal(value, &current[key]))
+                    || (key != "peaks" && empty(&current[key]))
+                {
+                    updates.insert(key.clone(), value.clone());
+                }
+            }
+            if truthy(&current["bpm"])
+                && let Some(grid) = updates.get_mut("grid")
+                && let Some(marker) = grid.get_mut(0).and_then(Value::as_object_mut)
+            {
+                marker.insert("bpm".into(), current["bpm"].clone());
+            }
+            let updated = merge(&current, updates.clone());
+            if !updates.is_empty() {
+                if background {
+                    save(db, Tracks, &updated)?;
+                } else {
+                    let mut changes = Vec::new();
+                    record(db, &mut changes, Tracks, Some(&current), Some(&updated))?;
+                    history(db, &changes)?;
+                }
+            }
+            if !samples.is_empty() {
+                ensure!(
+                    duration.is_finite() && duration > 0.0 && bins_per_second > 0,
+                    "Invalid waveform data."
+                );
+                db.execute(
+                    "INSERT INTO waveform_details VALUES (?, ?, ?, ?, ?, ?)
+                     ON CONFLICT(track_id) DO UPDATE SET source_path = excluded.source_path,
+                     version = excluded.version, duration = excluded.duration,
+                     resolution = excluded.resolution, samples = excluded.samples",
+                    params![
+                        track_id,
+                        path,
+                        WAVEFORM_VERSION,
+                        duration,
+                        bins_per_second,
+                        samples
+                    ],
+                )?;
+                updates.insert("waveformVersion".into(), json!(WAVEFORM_VERSION));
+            }
+            Ok((updated, Value::Object(updates)))
+        })
+    }
+
+    fn waveform(&self, track_id: &str) -> Result<Value> {
+        let db = self.connect()?;
+        let result = db.query_row(
+            "SELECT version, duration, resolution, samples FROM waveform_details
+             JOIN tracks ON tracks.id = waveform_details.track_id AND tracks.path = waveform_details.source_path
+             WHERE waveform_details.track_id = ? AND version = ?",
+            params![track_id, WAVEFORM_VERSION],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?, row.get::<_, u32>(2)?, row.get::<_, Vec<u8>>(3)?)),
+        ).optional()?;
+        Ok(result.map_or(Value::Null, |(version, duration, resolution, samples)| {
+            json!({"version": version, "duration": duration, "binsPerSecond": resolution, "samples": STANDARD.encode(samples)})
+        }))
+    }
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<Value>> {
+        get_setting(&self.connect()?, key)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &Value) -> Result<()> {
+        set_setting(&self.connect()?, key, value)
+    }
+
+    pub fn track_path(&self, track_id: &str) -> Result<PathBuf> {
+        let db = self.connect()?;
+        let track: String = db
+            .query_row("SELECT path FROM tracks WHERE id = ?", [track_id], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .context("Track no longer exists.")?;
+        let path = PathBuf::from(track);
+        ensure!(
+            path.is_absolute() && path.is_file(),
+            "The track file is unavailable."
+        );
+        Ok(path)
+    }
+
+    pub(crate) fn track_paths<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> Result<HashMap<&'a str, String>> {
+        let db = self.connect()?;
+        let mut query = db.prepare("SELECT path FROM tracks WHERE id = ?")?;
+        let mut paths = HashMap::new();
+        for id in ids {
+            if let Some(path) = query.query_row([id], |row| row.get(0)).optional()? {
+                paths.insert(id, path);
+            }
+        }
+        Ok(paths)
+    }
+
+    pub fn dispatch(&self, action: &str, payload: &Value) -> Result<Value> {
+        ensure!(payload.is_object(), "A payload object is required.");
+        match action {
+            "importFiles" => self.import_files(payload, None),
+            "importLibraryData" => self.import_library(payload),
+            "backup" => self.backup(&payload["path"]),
+            "restore" => self.restore(&payload["path"]),
+            "getWaveform" => self.waveform(id(&payload["id"])?),
+            "state" => self.transaction(false, state),
+            "getTrack" => public_tracks(&self.connect()?, Some(id(&payload["id"])?))?
+                .pop()
+                .context("Track no longer exists."),
+            "listTracks" | "search" | "missingTracks" | "duplicateGroups" => {
+                let mut tracks = public_tracks(&self.connect()?, None)?;
+                match action {
+                    "duplicateGroups" => return Ok(json!(duplicate_groups(&tracks))),
+                    "missingTracks" => {
+                        tracks.retain(|item| truthy(&item["missing"]) && !truthy(&item["archived"]))
+                    }
+                    "search" => {
+                        let query = fold(&text(&payload["query"]));
+                        let terms: Vec<_> = query.split_whitespace().collect();
+                        let include_archived = truthy(&payload["includeArchived"]);
+                        let fields = [
+                            "title", "artist", "album", "genre", "tags", "key", "path", "comment",
+                        ];
+                        tracks.retain(|track| {
+                            if !include_archived && truthy(&track["archived"]) {
+                                return false;
+                            }
+                            if terms.is_empty() {
+                                return true;
+                            }
+                            let searchable = fields.map(|field| text(&track[field])).join(" ");
+                            let searchable = fold(&searchable);
+                            terms.iter().all(|term| searchable.contains(term))
+                        });
+                    }
+                    _ => {}
+                }
+                Ok(json!(tracks))
+            }
+            "getTablePreferences" => Ok(table_preferences(
+                &self.get_setting(TABLE_PREFERENCES)?.unwrap_or_default(),
+            )),
+            "setTablePreferences" => {
+                let prefs = table_preferences(payload);
+                self.set_setting(TABLE_PREFERENCES, &prefs)?;
+                Ok(prefs)
+            }
+            "resetTablePreferences" => {
+                self.connect()?
+                    .execute("DELETE FROM settings WHERE key = ?", [TABLE_PREFERENCES])?;
+                Ok(table_preferences(&Value::Null))
+            }
+            "listTags" | "createTag" | "addTag" | "deleteTag" => {
+                self.transaction(true, |db| edits::edit_tags(db, action, payload))
+            }
+            "commitFileMove" => self.transaction(true, |db| edits::commit_file_move(db, payload)),
+            "reviewIncoming" => self.transaction(true, |db| edits::review_incoming(db, payload)),
+            "undo" => self.transaction(true, edits::undo),
+            "createPlaylist" | "updatePlaylist" | "updateRegularPlaylist" | "deletePlaylist" => {
+                self.transaction(true, |db| edits::edit_playlist(db, action, payload))
+            }
+            "updateTrackChanges" | "updateTrack" | "updateTracks" | "archiveTrack"
+            | "archiveTracks" | "deleteTracks" | "relinkTrack" => {
+                self.transaction(true, |db| edits::edit_tracks(db, action, payload))
+            }
+            _ => bail!("Unknown action: {action}"),
+        }
+    }
+}
+
+fn rows(db: &Connection, table: Table) -> Result<Vec<Value>> {
+    let mut statement = db.prepare(&format!("SELECT data FROM {} ORDER BY rowid", table.name()))?;
+    let mut result = Vec::new();
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let data: String = row.get(0)?;
+        result.push(serde_json::from_str(&data)?);
+    }
+    Ok(result)
+}
+
+fn one(db: &Connection, table: Table, id: &str) -> Result<Option<Value>> {
+    let row: Option<String> = db
+        .prepare_cached(&format!("SELECT data FROM {} WHERE id = ?", table.name()))?
+        .query_row([id], |row| row.get(0))
+        .optional()?;
+    row.map(|value| Ok(serde_json::from_str(&value)?))
+        .transpose()
+}
+
+fn require(db: &Connection, table: Table, id: &str) -> Result<Value> {
+    one(db, table, id)?.context(match table {
+        Tracks => "Track no longer exists.",
+        Playlists => "Playlist no longer exists.",
+    })
+}
+
+fn by_path(db: &Connection, path: &str) -> Result<Option<Value>> {
+    let row: Option<String> = db
+        .prepare_cached("SELECT data FROM tracks WHERE path = ?")?
+        .query_row([path], |row| row.get(0))
+        .optional()?;
+    row.map(|value| Ok(serde_json::from_str(&value)?))
+        .transpose()
+}
+
+fn save(db: &Connection, table: Table, item: &Value) -> Result<()> {
+    let identifier = id(&item["id"])?;
+    let data = serde_json::to_string(item)?;
+    match table {
+        Tracks => db
+            .prepare_cached(
+                "INSERT INTO tracks (id, path, data) VALUES (?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET path = excluded.path, data = excluded.data",
+            )?
+            .execute(params![
+                identifier,
+                item["path"].as_str().context("Invalid track path.")?,
+                data
+            ])?,
+        Playlists => db
+            .prepare_cached(
+                "INSERT INTO playlists (id, data) VALUES (?, ?)
+             ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+            )?
+            .execute(params![identifier, data])?,
+    };
+    Ok(())
+}
+
+fn record(
+    db: &Connection,
+    changes: &mut Vec<Value>,
+    table: Table,
+    old: Option<&Value>,
+    new: Option<&Value>,
+) -> Result<bool> {
+    if matches!((old, new), (Some(old), Some(new)) if equal(old, new)) {
+        return Ok(false);
+    }
+    let item = new.or(old).context("Missing edit data.")?;
+    let identifier = id(&item["id"])?;
+    changes.push(json!([table.name(), identifier, old]));
+    if let Some(item) = new {
+        save(db, table, item)?;
+    } else {
+        remove(db, table, identifier)?;
+    }
+    Ok(true)
+}
+
+fn remove(db: &Connection, table: Table, id: &str) -> Result<()> {
+    db.execute(&format!("DELETE FROM {} WHERE id = ?", table.name()), [id])?;
+    Ok(())
+}
+
+fn history(db: &Connection, changes: &[Value]) -> Result<()> {
+    if !changes.is_empty() {
+        db.execute(
+            "INSERT INTO history (changes) VALUES (?)",
+            [serde_json::to_string(changes)?],
+        )?;
+        db.execute(
+            "DELETE FROM history WHERE id <= (SELECT MAX(id) - 100 FROM history)",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn get_setting(db: &Connection, key: &str) -> Result<Option<Value>> {
+    let encoded: Option<String> = db
+        .query_row("SELECT value FROM settings WHERE key = ?", [key], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    encoded
+        .map(|value| Ok(serde_json::from_str(&value)?))
+        .transpose()
+}
+
+fn set_setting(db: &Connection, key: &str, value: &Value) -> Result<()> {
+    db.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, serde_json::to_string(value)?],
+    )?;
+    Ok(())
+}
+
+fn vocabulary(db: &Connection) -> Result<Vocabulary> {
+    let mut vocab = Vocabulary::new();
+    if let Some(Value::Array(stored)) = get_setting(db, TAG_VOCABULARY)? {
+        for item in &stored {
+            let tag = tag_name(item);
+            if !tag.is_empty() {
+                vocab.entry(fold(&tag)).or_insert(tag);
+            }
+        }
+    }
+    // Use SQLite's JSON reader to avoid decoding waveforms when gathering tags.
+    let mut statement = db.prepare(
+        "SELECT tags.value FROM tracks, json_each(tracks.data, '$.tags') AS tags
+         WHERE tags.type = 'text' ORDER BY tracks.rowid, tags.key",
+    )?;
+    for row in statement.query_map([], |row| row.get::<_, String>(0))? {
+        let tag = tag_name(&json!(row?));
+        if !tag.is_empty() {
+            vocab.entry(fold(&tag)).or_insert(tag);
+        }
+    }
+    Ok(vocab)
+}
+
+fn save_vocabulary(db: &Connection, vocabulary: &Vocabulary) -> Result<Value> {
+    let ordered = json!(vocabulary.values().collect::<Vec<_>>());
+    set_setting(db, TAG_VOCABULARY, &ordered)?;
+    Ok(ordered)
+}
+
+fn public_tracks(db: &Connection, track_id: Option<&str>) -> Result<Vec<Value>> {
+    const QUERY: &str = "SELECT tracks.data, waveform_details.version FROM tracks
+        LEFT JOIN waveform_details ON waveform_details.track_id = tracks.id
+        AND waveform_details.source_path = tracks.path AND waveform_details.version = ?1";
+    let query = if track_id.is_some() {
+        format!("{QUERY} WHERE tracks.id = ?2")
+    } else {
+        format!("{QUERY} ORDER BY tracks.rowid")
+    };
+    let mut statement = db.prepare(&query)?;
+    let mut rows = match track_id {
+        Some(id) => statement.query(params![WAVEFORM_VERSION, id])?,
+        None => statement.query([WAVEFORM_VERSION])?,
+    };
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        let data: String = row.get(0)?;
+        let version: Option<i64> = row.get(1)?;
+        let mut track: Value = serde_json::from_str(&data)?;
+        ensure!(track.is_object(), "Invalid track record.");
+        if let Some(version) = version
+            && !empty(&track["peaks"])
+        {
+            track["waveformVersion"] = json!(version);
+        }
+        result.push(track);
+    }
+    if result.len() < 128 {
+        Ok(result.into_iter().map(public_track).collect())
+    } else {
+        Ok(result.into_par_iter().map(public_track).collect())
+    }
+}
+
+fn state(db: &Connection) -> Result<Value> {
+    let tracks = public_tracks(db, None)?;
+    let mut playlists = rows(db, Playlists)?;
+    for playlist in &mut playlists {
+        if let Some(rules) = playlist["smartRules"].as_array() {
+            let any = playlist["match"] == "any";
+            let members: Vec<_> = tracks
+                .iter()
+                .filter(|track| {
+                    if truthy(&track["archived"]) {
+                        return false;
+                    }
+                    if any {
+                        rules.iter().any(|rule| matches_rule(track, rule))
+                    } else {
+                        rules.iter().all(|rule| matches_rule(track, rule))
+                    }
+                })
+                .map(|track| &track["id"])
+                .collect();
+            playlist["trackIds"] = json!(members);
+        }
+    }
+    let can_undo: bool =
+        db.query_row("SELECT EXISTS(SELECT 1 FROM history)", [], |row| row.get(0))?;
+    Ok(json!({"tracks": tracks, "playlists": playlists, "canUndo": can_undo}))
+}
+
+// Preserve first-seen group order and only hash files whose sizes collide.
+fn duplicate_groups(tracks: &[Value]) -> Vec<Value> {
+    use sha2::{Digest, Sha256};
+    let mut fields = HashMap::<_, Vec<_>>::new();
+    let mut sizes = HashMap::<_, Vec<_>>::new();
+    for (index, track) in tracks.iter().enumerate() {
+        if truthy(&track["archived"]) {
+            continue;
+        }
+        let (artist, title) = (fold(&text(&track["artist"])), fold(&text(&track["title"])));
+        if !artist.is_empty() && !title.is_empty() {
+            fields.entry((artist, title)).or_default().push(index);
+        }
+        if let Some(path) = track["path"].as_str()
+            && let Ok(info) = fs::metadata(path)
+            && info.is_file()
+            && info.len() > 0
+        {
+            sizes.entry(info.len()).or_default().push(index);
+        }
+    }
+    let buckets: Vec<_> = sizes
+        .into_values()
+        .filter(|bucket| bucket.len() > 1)
+        .collect();
+    let mut exact: Vec<_> = buckets
+        .into_par_iter()
+        .flat_map_iter(|bucket| {
+            let mut hashes = HashMap::<_, Vec<_>>::new();
+            for index in bucket {
+                let path = tracks[index]["path"].as_str().unwrap_or_default();
+                if let Ok(mut file) = File::open(path) {
+                    let mut hasher = Sha256::new();
+                    if std::io::copy(&mut file, &mut hasher).is_ok() {
+                        hashes.entry(hasher.finalize()).or_default().push(index);
+                    }
+                }
+            }
+            hashes.into_values().filter(|bucket| bucket.len() > 1)
+        })
+        .collect();
+    exact.sort_unstable_by_key(|group| group[0]);
+    let exact_sets: HashSet<_> = exact.iter().collect();
+    let mut approximate: Vec<_> = fields
+        .into_values()
+        .filter(|group| group.len() > 1 && !exact_sets.contains(group))
+        .collect();
+    approximate.sort_unstable_by_key(|group| group[0]);
+    let groups = |bucket: &Vec<usize>, reason| json!({"reason": reason, "tracks": bucket.iter().map(|&i| &tracks[i]).collect::<Vec<_>>()});
+    exact
+        .iter()
+        .map(|bucket| groups(bucket, "Identical file"))
+        .chain(
+            approximate
+                .iter()
+                .map(|bucket| groups(bucket, "Same artist and title")),
+        )
+        .collect()
+}

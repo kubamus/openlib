@@ -1,0 +1,459 @@
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use unicode_casefold::UnicodeCaseFold;
+
+pub(super) const STRING_FIELDS: &[&str] = &[
+    "title",
+    "artist",
+    "album",
+    "albumArtist",
+    "genre",
+    "key",
+    "comment",
+    "label",
+    "remixer",
+    "composer",
+    "grouping",
+    "color",
+    "mix",
+    "addedAt",
+];
+pub(super) const NUMBER_FIELDS: &[&str] = &[
+    "bpm",
+    "duration",
+    "rating",
+    "year",
+    "trackNumber",
+    "energy",
+    "sampleRate",
+    "bitrate",
+];
+const ARRAY_FIELDS: &[&str] = &["cues", "grid", "tags", "peaks", "waveform"];
+const COLUMNS: &[&str] = &[
+    "artist", "cueCount", "bpm", "key", "genre", "energy", "duration", "rating", "tags", "album",
+    "year", "comment", "label", "remixer", "addedAt",
+];
+
+pub(super) type Vocabulary = BTreeMap<String, String>;
+pub(super) type Object = Map<String, Value>;
+
+pub fn is_audio(path: impl AsRef<Path>) -> bool {
+    path.as_ref()
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "aac"
+                    | "aif"
+                    | "aiff"
+                    | "alac"
+                    | "flac"
+                    | "m4a"
+                    | "mp3"
+                    | "mp4"
+                    | "ogg"
+                    | "opus"
+                    | "wav"
+                    | "wave"
+                    | "wma"
+            )
+        })
+}
+
+pub fn path(value: &Value) -> Result<PathBuf> {
+    let name = value
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .context("Choose a local file or folder.")?;
+    ensure!(!name.contains('\0'), "Choose a valid local file or folder.");
+    let input = if name == "~" || name.starts_with("~/") {
+        dirs_home()?.join(name.strip_prefix("~/").unwrap_or(""))
+    } else {
+        PathBuf::from(name)
+    };
+    let absolute = if input.is_absolute() {
+        input
+    } else {
+        std::env::current_dir()?.join(input)
+    };
+    if let Ok(canonical) = absolute.canonicalize() {
+        return Ok(canonical);
+    }
+    // Interchange entries can represent offline files. Resolve existing ancestors
+    // and symlinks, then append the unresolved components.
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                resolved.pop();
+            }
+            std::path::Component::CurDir => {}
+            _ => {
+                resolved.push(component);
+                if let Ok(canonical) = resolved.canonicalize() {
+                    resolved = canonical;
+                }
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+fn dirs_home() -> Result<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .context("The home folder is unavailable.")
+}
+
+fn is_windows_path(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\'))
+        || (name.starts_with("\\\\")
+            && name[2..]
+                .split(['/', '\\'])
+                .filter(|p| !p.is_empty())
+                .count()
+                >= 2)
+}
+
+pub(super) fn valid_catalog_path(name: &str) -> bool {
+    !name.contains('\0') && (Path::new(name).is_absolute() || is_windows_path(name))
+}
+
+pub(super) fn catalog_path(value: &Value) -> Result<String> {
+    if let Some(name) = value.as_str()
+        && !cfg!(windows)
+        && is_windows_path(name)
+        && !name.contains('\0')
+    {
+        return Ok(name.replace('/', "\\"));
+    }
+    path_string(&path(value)?)
+}
+
+pub(super) fn path_string(path: &Path) -> Result<String> {
+    Ok(path
+        .to_str()
+        .context("OpenLib requires Unicode file paths.")?
+        .to_owned())
+}
+
+pub type FileSignature = [i64; 5];
+
+#[cfg(unix)]
+pub fn file_signature(path: impl AsRef<Path>) -> Option<FileSignature> {
+    use std::os::unix::fs::MetadataExt;
+    let info = path.as_ref().symlink_metadata().ok()?;
+    Some([
+        info.dev() as i64,
+        info.ino() as i64,
+        info.size() as i64,
+        info.mtime() * 1_000_000_000 + info.mtime_nsec(),
+        info.ctime() * 1_000_000_000 + info.ctime_nsec(),
+    ])
+}
+
+#[cfg(not(unix))]
+pub fn file_signature(path: impl AsRef<Path>) -> Option<FileSignature> {
+    use std::time::UNIX_EPOCH;
+    let info = path.as_ref().symlink_metadata().ok()?;
+    let nanos = |time: std::io::Result<std::time::SystemTime>| {
+        Some(time.ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos() as i64)
+    };
+    Some([
+        0,
+        0,
+        info.len() as i64,
+        nanos(info.modified())?,
+        nanos(info.created()).unwrap_or(0),
+    ])
+}
+
+pub(super) fn list<'a>(value: &'a Value, label: &str) -> Result<&'a [Value]> {
+    value
+        .as_array()
+        .map(Vec::as_slice)
+        .with_context(|| format!("{label} must be a list."))
+}
+
+pub(super) fn optional_list<'a>(value: Option<&'a Value>, label: &str) -> Result<&'a [Value]> {
+    value.map_or(Ok(&[]), |value| list(value, label))
+}
+
+pub(super) fn id(value: &Value) -> Result<&str> {
+    value
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .context("A valid identifier is required.")
+}
+
+pub(super) fn unique_ids(values: &[Value]) -> Result<Vec<&str>> {
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    for entry in values {
+        let entry = id(entry)?;
+        if seen.insert(entry) {
+            ids.push(entry);
+        }
+    }
+    Ok(ids)
+}
+
+pub(super) fn text(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(value) => value.trim().to_owned(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        _ => value.to_string(),
+    }
+}
+
+pub(super) fn fold(value: &str) -> String {
+    value.case_fold().collect()
+}
+
+fn number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Bool(value) => Some(u8::from(*value).into()),
+        Value::String(value) => value.trim().parse().ok(),
+        _ => value.as_f64(),
+    }
+    .filter(|value| value.is_finite())
+}
+
+pub(super) fn empty(value: &Value) -> bool {
+    value.is_null() || value.as_str() == Some("") || value.as_array().is_some_and(Vec::is_empty)
+}
+
+pub(super) fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Bool(value) => *value,
+        Value::Number(value) => value.as_f64() != Some(0.0),
+        Value::Object(value) => !value.is_empty(),
+        _ => !empty(value),
+    }
+}
+
+pub(super) fn equal(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(a), Value::Number(b)) => {
+            a == b || ((a.is_f64() || b.is_f64()) && a.as_f64() == b.as_f64())
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| equal(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(k, a)| b.get(k).is_some_and(|b| equal(a, b)))
+        }
+        _ => left == right,
+    }
+}
+
+pub(super) fn tag_name(value: &Value) -> String {
+    text(value).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub(super) fn tags(value: &Value, vocabulary: &mut Vocabulary) -> Result<Vec<String>> {
+    let items = match value {
+        Value::Null => return Ok(Vec::new()),
+        Value::String(value) => value.split(',').map(Value::from).collect::<Vec<_>>(),
+        _ => list(value, "tags")?.to_vec(),
+    };
+    let mut seen = HashSet::new();
+    let mut cleaned = Vec::new();
+    for item in &items {
+        let tag = tag_name(item);
+        let key = fold(&tag);
+        if !tag.is_empty() && seen.insert(key.clone()) {
+            cleaned.push(vocabulary.entry(key).or_insert(tag).clone());
+        }
+    }
+    Ok(cleaned)
+}
+
+pub(super) fn track_changes(values: &Value, vocabulary: &mut Vocabulary) -> Result<Object> {
+    let values = values
+        .as_object()
+        .context("Track changes must be an object.")?;
+    let mut result = Object::new();
+    for (key, value) in values {
+        let field = key.as_str();
+        let cleaned = if STRING_FIELDS.contains(&field) {
+            if field == "comment" && value.is_string() {
+                value.clone()
+            } else {
+                json!(text(value))
+            }
+        } else if NUMBER_FIELDS.contains(&field) {
+            match number(value) {
+                Some(number) => json!(number),
+                None if value.is_null() || value.as_str() == Some("") => Value::Null,
+                None => bail!("{key} must be a finite number."),
+            }
+        } else if ARRAY_FIELDS.contains(&field) {
+            if field == "tags" {
+                json!(tags(value, vocabulary)?)
+            } else if value.is_null() {
+                json!([])
+            } else {
+                json!(list(value, key)?)
+            }
+        } else if matches!(field, "archived" | "incoming") {
+            json!(truthy(value))
+        } else {
+            continue;
+        };
+        result.insert(key.clone(), cleaned);
+    }
+    Ok(result)
+}
+
+pub(super) fn merge(value: &Value, updates: Object) -> Value {
+    let mut result = value.as_object().cloned().unwrap_or_default();
+    result.extend(updates);
+    Value::Object(result)
+}
+
+pub(super) fn new_track(path: &str, values: &Value, vocabulary: &mut Vocabulary) -> Result<Value> {
+    // Imported Windows paths may be offline on this operating system.
+    let file_name = if is_windows_path(path) {
+        path.rsplit(['/', '\\']).next().unwrap_or(path)
+    } else {
+        path
+    };
+    let title = Path::new(file_name)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let base = json!({
+        "id": uuid::Uuid::new_v4().simple().to_string(), "path": path, "title": title,
+        "artist": "", "album": "", "genre": "", "bpm": null, "key": "", "duration": null,
+        "rating": null, "cues": [], "grid": [], "tags": [], "archived": false, "comment": "",
+        "year": null, "incoming": false, "addedAt": chrono::Utc::now().to_rfc3339()
+    });
+    Ok(merge(&base, track_changes(values, vocabulary)?))
+}
+
+pub(super) fn public_track(mut track: Value) -> Value {
+    let missing = track["path"].as_str().is_none_or(|name| {
+        let path = Path::new(name);
+        !path.is_absolute() || !path.is_file()
+    });
+    track["missing"] = json!(missing);
+    track
+}
+
+pub(super) fn table_preferences(raw: &Value) -> Value {
+    let mut order = Vec::new();
+    if let Some(columns) = raw["order"].as_array() {
+        for value in columns {
+            let name = text(value);
+            if let Some(&column) = COLUMNS.iter().find(|&&column| column == name)
+                && !order.contains(&column)
+            {
+                order.push(column);
+            }
+        }
+    }
+    for &column in COLUMNS {
+        if !order.contains(&column) {
+            order.push(column);
+        }
+    }
+    let requested = raw["visible"]
+        .as_array()
+        .map(|items| items.iter().map(text).collect::<HashSet<_>>());
+    let visible: Vec<_> = order
+        .iter()
+        .filter(|&&column| {
+            requested.as_ref().map_or_else(
+                || COLUMNS[..7].contains(&column),
+                |set| set.contains(column),
+            )
+        })
+        .copied()
+        .collect();
+    let density = if text(&raw["density"]).eq_ignore_ascii_case("compact") {
+        "compact"
+    } else {
+        "default"
+    };
+    json!({"visible": visible, "order": order, "density": density})
+}
+
+pub(super) const RULE_OPERATORS: &[&str] = &[
+    "contains",
+    "is",
+    "isNot",
+    "startsWith",
+    "endsWith",
+    "empty",
+    "notEmpty",
+    "lt",
+    "lte",
+    "gt",
+    "gte",
+    "between",
+];
+
+pub(super) fn matches_rule(track: &Value, rule: &Value) -> bool {
+    let Some(field) = rule["field"].as_str() else {
+        return false;
+    };
+    let (current, expected) = (&track[field], &rule["value"]);
+    let op = rule["operator"].as_str().unwrap_or_default();
+    match op {
+        "empty" => empty(current),
+        "notEmpty" => !empty(current),
+        "between" => {
+            let (Some(value), Some([low, high])) =
+                (number(current), expected.as_array().map(Vec::as_slice))
+            else {
+                return false;
+            };
+            matches!((number(low), number(high)), (Some(low), Some(high)) if low <= value && value <= high)
+        }
+        "lt" | "lte" | "gt" | "gte" => {
+            let (Some(value), Some(target)) = (number(current), number(expected)) else {
+                return false;
+            };
+            match op {
+                "lt" => value < target,
+                "lte" => value <= target,
+                "gt" => value > target,
+                _ => value >= target,
+            }
+        }
+        "is" | "isNot" => {
+            let right = fold(&text(expected));
+            let same = if let Some(items) = current.as_array() {
+                items.iter().any(|item| fold(&text(item)) == right)
+            } else if NUMBER_FIELDS.contains(&field)
+                && number(current).is_some()
+                && number(expected).is_some()
+            {
+                number(current) == number(expected)
+            } else {
+                fold(&text(current)) == right
+            };
+            same == (op == "is")
+        }
+        "contains" | "startsWith" | "endsWith" => {
+            let left = fold(&text(current));
+            let right = fold(&text(expected));
+            match op {
+                "contains" => left.contains(&right),
+                "startsWith" => left.starts_with(&right),
+                _ => left.ends_with(&right),
+            }
+        }
+        _ => false,
+    }
+}

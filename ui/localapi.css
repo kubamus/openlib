@@ -1,0 +1,22 @@
+#local-api-dialog {
+  width: min(550px, 90vw);
+  max-height: 86vh;
+}
+.local-api-body {
+  display: grid;
+  gap: 11px;
+  padding: 16px 20px 20px;
+}
+.local-api-routes {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-inline-start: 20px;
+}
+.local-api-body > code {
+  color: var(--accent);
+  font-family: var(--mono);
+  padding: 7px 11px;
+  border-radius: 9px;
+  background: rgb(0 0 0 / 0.28);
+}

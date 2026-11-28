@@ -1,0 +1,150 @@
+use super::*;
+use rusqlite::OpenFlags;
+
+impl Library {
+    pub(super) fn backup(&self, target: &Value) -> Result<Value> {
+        let destination = path(target)?;
+        ensure!(
+            !same_file(&destination, &self.db_path),
+            "Choose a backup path outside the active database."
+        );
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = self.db_path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            ensure!(
+                !same_file(&destination, Path::new(&sidecar)),
+                "Choose a different backup path."
+            );
+        }
+        let parent = destination.parent().context("Choose a backup file path.")?;
+        fs::create_dir_all(parent)?;
+        let temporary = tempfile::NamedTempFile::new_in(parent)?;
+        {
+            let db = self.connect()?;
+            let mut snapshot = Connection::open(temporary.path())?;
+            rusqlite::backup::Backup::new(&db, &mut snapshot)?.run_to_completion(
+                256,
+                Duration::from_millis(10),
+                None,
+            )?;
+            snapshot.pragma_update(None, "journal_mode", "DELETE")?;
+            snapshot.close().map_err(|(_, error)| error)?;
+        }
+        temporary.as_file().sync_all()?;
+        temporary.persist(&destination)?;
+        Ok(json!({"path": destination}))
+    }
+
+    pub(super) fn restore(&self, source: &Value) -> Result<Value> {
+        let path = path(source)?;
+        ensure!(
+            !same_file(&path, &self.db_path) && path.is_file(),
+            "Choose an existing OpenLib backup."
+        );
+        let mut snapshot = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let snapshot = snapshot.transaction()?;
+        let version: u32 = snapshot.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let integrity: String =
+            snapshot.pragma_query_value(None, "quick_check", |row| row.get(0))?;
+        ensure!(
+            version == 1 && integrity == "ok",
+            "This file is not a supported OpenLib backup."
+        );
+
+        let tracks = rows(&snapshot, Tracks)?;
+        let playlists = rows(&snapshot, Playlists)?;
+        for track in &tracks {
+            ensure!(
+                track["path"].as_str().is_some_and(valid_catalog_path),
+                "The backup contains invalid track paths."
+            );
+        }
+        let has_settings = has_table(&snapshot, "settings")?;
+        let has_waveform = has_table(&snapshot, "waveform_details")?;
+        let has_plays = has_table(&snapshot, "play_events")?;
+
+        self.transaction(true, |db| {
+            db.execute_batch("DELETE FROM tracks; DELETE FROM playlists; DELETE FROM waveform_details; DELETE FROM play_events;")?;
+            for track in &tracks {
+                save(db, Tracks, track)?;
+            }
+            for playlist in &playlists {
+                save(db, Playlists, playlist)?;
+            }
+            if has_waveform {
+                copy_waveforms(&snapshot, db)?;
+            }
+            if has_plays {
+                copy_plays(&snapshot, db)?;
+            }
+            let vocab = if has_settings { get_setting(&snapshot, TAG_VOCABULARY)? } else { None };
+            if let Some(vocab) = vocab.filter(Value::is_array) {
+                set_setting(db, TAG_VOCABULARY, &vocab)?;
+            } else {
+                db.execute("DELETE FROM settings WHERE key = ?", [TAG_VOCABULARY])?;
+            }
+            if has_settings && let Some(prefs) = get_setting(&snapshot, TABLE_PREFERENCES)?.filter(Value::is_object) {
+                set_setting(db, TABLE_PREFERENCES, &table_preferences(&prefs))?;
+            }
+            db.execute("DELETE FROM history", [])?;
+            self.analysis_generation.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })?;
+        Ok(json!({"path": path, "tracks": tracks.len(), "playlists": playlists.len()}))
+    }
+}
+
+fn has_table(db: &Connection, name: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)",
+        [name],
+        |row| row.get(0),
+    )?)
+}
+
+fn copy_waveforms(source: &Connection, target: &Connection) -> Result<()> {
+    let mut query = source.prepare(
+        "SELECT track_id, source_path, version, duration, resolution, samples
+        FROM waveform_details JOIN tracks ON tracks.id = waveform_details.track_id
+        AND tracks.path = waveform_details.source_path WHERE version = ?",
+    )?;
+    let mut rows = query.query([WAVEFORM_VERSION])?;
+    let mut insert = target.prepare("INSERT INTO waveform_details VALUES (?, ?, ?, ?, ?, ?)")?;
+    while let Some(row) = rows.next()? {
+        insert.execute(params![
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, f64>(3)?,
+            row.get::<_, i64>(4)?,
+            row.get::<_, Vec<u8>>(5)?,
+        ])?;
+    }
+    Ok(())
+}
+
+fn copy_plays(source: &Connection, target: &Connection) -> Result<()> {
+    let mut query = source.prepare("SELECT id, track_id, started_at FROM play_events")?;
+    let mut rows = query.query([])?;
+    let mut insert =
+        target.prepare("INSERT INTO play_events (id, track_id, started_at) VALUES (?, ?, ?)")?;
+    while let Some(row) = rows.next()? {
+        insert.execute(params![
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?
+        ])?;
+    }
+    Ok(())
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(unix)]
+    if let (Some(a), Some(b)) = (file_signature(a), file_signature(b)) {
+        return a[..2] == b[..2];
+    }
+    false
+}

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#16233b"/>
+      <stop offset="55%" stop-color="#0d1424"/>
+      <stop offset="100%" stop-color="#080c16"/>
+    </linearGradient>
+    <linearGradient id="wingL" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7dd3fc"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="wingR" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#a5b4fc"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#bg)"/>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="13.5" fill="none" stroke="#7dd3fc" stroke-opacity="0.22" stroke-width="1.2"/>
+  <!-- Left open-crate prism wing -->
+  <path d="M13 18.5L27.5 14v33.5L13 43V18.5Z" fill="url(#wingL)" fill-opacity="0.18" stroke="url(#wingL)" stroke-width="2.4" stroke-linejoin="round"/>
+  <!-- Right open-crate prism wing -->
+  <path d="M51 18.5L36.5 14v33.5L51 43V18.5Z" fill="url(#wingR)" fill-opacity="0.2" stroke="url(#wingR)" stroke-width="2.4" stroke-linejoin="round"/>
+  <!-- Inner record index planes -->
+  <path d="M18 23.5l9.5-2.8M18 30.5l9.5-2.8M18 37.5l9.5-2.8" stroke="#7dd3fc" stroke-width="1.8" stroke-linecap="round" stroke-opacity="0.78"/>
+  <path d="M46 23.5l-9.5-2.8M46 30.5l-9.5-2.8M46 37.5l-9.5-2.8" stroke="#a5b4fc" stroke-width="1.8" stroke-linecap="round" stroke-opacity="0.78"/>
+  <!-- Central luminous phase needle -->
+  <line x1="32" y1="10.5" x2="32" y2="51.5" stroke="#e0f2fe" stroke-width="2.8" stroke-linecap="round"/>
+  <circle cx="32" cy="10.5" r="2.3" fill="#67e8f9"/>
+  <circle cx="32" cy="51.5" r="2.3" fill="#818cf8"/>
+</svg>
