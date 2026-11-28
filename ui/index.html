@@ -28,11 +28,10 @@
       </span>
       <span class="brand-name">OpenLib</span>
     </span>
-    <div class="spacer"></div>
+    <button id="command-palette" class="plain cmd-trigger" type="button" title="Find a command or playlist (⌘K)">
+      Commands <kbd>⌘K</kbd>
+    </button>
     <nav class="appbar-actions" aria-label="Primary workflows">
-      <button id="command-palette" class="plain cmd-trigger" type="button" title="Find a command or playlist (⌘K)">
-        Commands <kbd>⌘K</kbd>
-      </button>
       <button id="undo" class="plain" type="button" title="Undo last library edit (⌘Z)" aria-label="Undo last library edit">
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M5.5 3 2 6.5 5.5 10M2 6.5h7a4 4 0 0 1 0 8"></path>
@@ -104,6 +103,7 @@
         </label>
         <select id="genre" aria-label="Filter by genre"><option value="">All genres</option></select>
         <select id="tag-filter" aria-label="Filter by tag"><option value="">All tags</option></select>
+        <button id="manage-tags" class="plain compact-btn" type="button" data-ui="manage-tags" aria-haspopup="dialog" aria-controls="dialog">Manage tags</button>
         <select id="quick-filters" aria-label="Filter by analysis or cue status">
           <option value="all">Any prep status</option>
           <option value="unanalyzed">Unanalyzed</option>
@@ -167,7 +167,7 @@
         <div class="transport">
           <button id="previous" type="button" class="icon plain" title="Play previous track and show details (⌘⌥↑)" aria-label="Play previous track and show details" aria-keyshortcuts="Meta+Alt+ArrowUp">⏮</button>
           <button id="play" class="transport-play" title="Play / Pause (Space)" aria-label="Play">▶</button>
-          <button id="next" type="button" class="transport-next plain" title="Play next track and show details (⌘⌥↓)" aria-label="Play next track and show details" aria-keyshortcuts="Meta+Alt+ArrowDown">Next <span aria-hidden="true">⏭</span></button>
+          <button id="next" type="button" class="icon plain" title="Play next track and show details (⌘⌥↓)" aria-label="Play next track and show details" aria-keyshortcuts="Meta+Alt+ArrowDown">⏭</button>
         </div>
         <div class="beat-jump" role="group" aria-label="Beat jump">
           <button type="button" class="jump-btn jump-wide" data-beat-jump="-16" title="Jump back 16 beats (⌘←)">-16</button>

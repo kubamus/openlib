@@ -22,10 +22,58 @@
       assert(document.querySelector('#dialog [data-ui=import-tags-json]'), 'The Import menu should offer JSON tags.');
       document.querySelector('#dialog [data-close]').click();
 
+      const commandTrigger = document.querySelector('#command-palette');
+      commandTrigger.focus();
+      commandTrigger.click();
+      let commandInput = document.querySelector('#cmd-input');
+      const commandOptions = [...document.querySelectorAll('#cmd-results [role=option]')];
+      const pressCommandKey = key => commandInput.dispatchEvent(new KeyboardEvent('keydown', {
+        key, bubbles: true, cancelable: true,
+      }));
+      const activeCommand = () => document.getElementById(commandInput.getAttribute('aria-activedescendant'));
+      assert(document.activeElement === commandInput && activeCommand() === commandOptions[0],
+        'Commands should focus search and highlight the first result.');
+      pressCommandKey('ArrowUp');
+      assert(activeCommand() === commandOptions.at(-1), 'Arrow Up should wrap to the last command.');
+      pressCommandKey('ArrowDown');
+      assert(activeCommand() === commandOptions[0], 'Arrow Down should wrap to the first command.');
+      commandInput.value = 'import dj library';
+      commandInput.dispatchEvent(new Event('input'));
+      assert(activeCommand().textContent.includes('Import DJ library'), 'Filtering should select the first matching command.');
+      pressCommandKey('Escape');
+      assert(!document.querySelector('#dialog').open, 'Escape should close Commands with a query entered.');
+      await until(() => document.activeElement === commandTrigger, 'Closing Commands did not restore focus');
+      commandTrigger.click();
+      commandInput = document.querySelector('#cmd-input');
+      pressCommandKey('ArrowDown');
+      pressCommandKey('ArrowDown');
+      pressCommandKey('Enter');
+      assert(document.querySelector('#dialog-title').textContent === 'Import DJ library',
+        'Enter should open the highlighted command after moving through results.');
+      document.querySelector('#dialog [data-close]').click();
+
       document.querySelector('[data-ui=demo]').click();
       await until(() => document.querySelectorAll('#tracks [data-play]').length === 10, 'Demo tracks did not render');
       const { tracks } = await openlib.run('state');
       assert(tracks.length === 10, 'The demo should contain ten persisted tracks.');
+      document.querySelector('#manage-tags').click();
+      const tagSubmit = () => document.querySelector('#dialog-actions [type=submit]').click();
+      const tagOptions = () => [...document.querySelector('#tag-filter').options].map(option => option.value);
+      document.querySelector('#new-library-tag').value = 'Smoke tag';
+      tagSubmit();
+      await until(() => document.querySelector('#library-tag')?.value === 'Smoke tag', 'New tag did not appear in the manager');
+      assert(tagOptions().includes('Smoke tag'), 'New tag should appear in the track filter.');
+      document.querySelector('#rename-library-tag').click();
+      document.querySelector('#rename-tag-name').value = 'Renamed smoke tag';
+      tagSubmit();
+      await until(() => document.querySelector('#library-tag')?.value === 'Renamed smoke tag', 'Renamed tag did not appear in the manager');
+      assert(!tagOptions().includes('Smoke tag') && tagOptions().includes('Renamed smoke tag'), 'The filter should show the renamed tag.');
+      document.querySelector('#remove-library-tag').click();
+      assert(document.querySelector('#dialog-title').textContent === 'Remove tag', 'Removal should ask for confirmation.');
+      tagSubmit();
+      await until(() => document.querySelector('#dialog-title').textContent === 'Manage tags', 'Removing the tag did not return to the manager');
+      assert(!tagOptions().includes('Renamed smoke tag'), 'Removed tag should disappear from the filter.');
+      document.querySelector('#dialog [data-close]').click();
       assert(document.querySelector('#inspector').hidden && document.querySelector('#prep-deck').classList.contains('is-idle'),
         'The list should use the available space before a track is selected.');
       assert(document.querySelectorAll('#maintenance [data-view]').length === 2,
@@ -127,6 +175,31 @@
       firstPlay.click();
       const player = document.querySelector('#audio');
       await until(() => !player.paused && player.currentTime > 0, 'The native player did not start');
+      const trackForm = () => document.querySelector('#track-form');
+      const inspector = document.querySelector('#inspector');
+      assert(!inspector.hidden && trackForm()?.dataset.trackId === track.id, 'Play should show details for the playing track.');
+      player.pause();
+      inspector.querySelector('[data-ui=hide-inspector]').click();
+      await until(() => inspector.hidden, 'Track details did not close before testing the double-click');
+      const titleButton = document.querySelector(`#tracks [data-inspect="${track.id}"]`);
+      titleButton.click();
+      assert(titleButton.isConnected, 'The first click should preserve the track title for a double-click.');
+      titleButton.click();
+      const doubleClickTitle = () => titleButton.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
+      doubleClickTitle();
+      await until(() => !player.paused && !inspector.hidden && trackForm()?.dataset.trackId === track.id,
+        'Double-clicking the title did not play the track and show its details');
+      doubleClickTitle();
+      await delay(100);
+      assert(!player.paused, 'Double-clicking the playing track should keep it playing.');
+
+      const star = number => inspector.querySelector(`[data-rating-set="${number}"]`);
+      star(4).click();
+      await until(() => star(4).getAttribute('aria-checked') === 'true', 'Four-star rating did not save');
+      assert(star(4).textContent === '★' && star(5).textContent === '☆', 'Four stars should leave an outline for the fifth star.');
+      star(5).click();
+      await until(() => star(5).getAttribute('aria-checked') === 'true', 'Five-star rating did not save');
+      assert(star(5).textContent === '★', 'Five stars should fill the fifth star.');
       player.currentTime = 7;
       await until(() => !player.seeking && player.currentTime >= 7, 'The native player did not seek');
       player.pause();
@@ -287,7 +360,6 @@
       const history = await openlib.run('playHistory');
       assert(history.length === 1, 'Playback should update the catalog history.');
 
-      const trackForm = () => document.querySelector('#track-form');
       document.querySelector('#deck-focus').click();
       await until(() => trackForm()?.dataset.trackId === track.id, 'Track details did not open');
       const nextTrack = document.querySelector('#tracks tr.playing + tr')?.dataset.id;
@@ -310,7 +382,6 @@
       stepTrackShortcut('ArrowDown', album);
       await until(() => !player.paused && trackForm()?.dataset.trackId === nextTrack && !document.querySelector('#inspector').hidden,
         'Next did not play and show the next track');
-      const inspector = document.querySelector('#inspector');
       assert(inspector.scrollWidth <= inspector.clientWidth + 1,
         'Track details should fit the inspector without horizontal scrolling.');
       const savedBeforeNext = await openlib.run('getTrack', { id: track.id });

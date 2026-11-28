@@ -54,6 +54,90 @@ fn concurrent_native_import_is_idempotent() {
 }
 
 #[test]
+fn library_tags_can_be_renamed_removed_and_restored() {
+    let temp = tempfile::tempdir().unwrap();
+    let backend = Backend::open(&temp.path().join("catalog.sqlite")).unwrap();
+    let run = |action, payload| backend.run(action, payload).unwrap();
+    run(
+        "importLibraryData",
+        json!({"tracks": [
+            {"path": temp.path().join("Active.wav"), "tags": ["Peak", "House"]},
+            {"path": temp.path().join("Archived.wav"), "tags": ["peak"], "archived": true}
+        ]}),
+    );
+    let smartlist = run(
+        "createPlaylist",
+        json!({"name": "Peak tracks", "smartRules": [{"field": "tags", "operator": "is", "value": "peak"}]}),
+    );
+    let before = run("state", json!({}));
+    let active = &before["tracks"][0]["id"];
+    assert_eq!(before["playlists"][0]["trackIds"], json!([active]));
+
+    assert!(
+        backend
+            .run("renameTag", json!({"name": "Peak", "newName": "HOUSE"}))
+            .is_err()
+    );
+    assert_eq!(
+        run("renameTag", json!({"name": "peak", "newName": " PEAK "}))["tag"],
+        "PEAK"
+    );
+    let renamed = run(
+        "renameTag",
+        json!({"name": "PEAK", "newName": "  Main   Set  "}),
+    );
+    assert_eq!(
+        renamed,
+        json!({"tag": "Main Set", "tags": ["House", "Main Set"]})
+    );
+    let state = run("state", json!({}));
+    assert_eq!(state["tracks"][0]["tags"], json!(["Main Set", "House"]));
+    assert_eq!(state["tracks"][1]["tags"], json!(["Main Set"]));
+    assert_eq!(state["playlists"][0]["id"], smartlist["id"]);
+    assert_eq!(state["playlists"][0]["smartRules"][0]["value"], "Main Set");
+    assert_eq!(state["playlists"][0]["trackIds"], json!([active]));
+    run("undo", json!({}));
+    assert_eq!(run("listTags", json!({})), json!(["House", "PEAK"]));
+    run("undo", json!({}));
+    assert_eq!(run("state", json!({})), before);
+
+    run(
+        "deleteTag",
+        json!({"name": "Peak", "removeFromTracks": true}),
+    );
+    assert_eq!(run("listTags", json!({})), json!(["House"]));
+    let state = run("state", json!({}));
+    assert_eq!(state["tracks"][0]["tags"], json!(["House"]));
+    assert_eq!(state["tracks"][1]["tags"], json!([]));
+    run("undo", json!({}));
+    assert_eq!(run("state", json!({})), before);
+
+    run("createTag", json!({"names": ["Warm-up"]}));
+    run("renameTag", json!({"name": "Warm-up", "newName": "Opener"}));
+    assert_eq!(
+        run("listTags", json!({})),
+        json!(["House", "Opener", "Peak"])
+    );
+    run(
+        "deleteTag",
+        json!({"name": "Opener", "removeFromTracks": true}),
+    );
+    assert_eq!(run("listTags", json!({})), json!(["House", "Peak"]));
+    run("undo", json!({}));
+    assert_eq!(
+        run("listTags", json!({})),
+        json!(["House", "Opener", "Peak"])
+    );
+    run("undo", json!({}));
+    assert_eq!(
+        run("listTags", json!({})),
+        json!(["House", "Peak", "Warm-up"])
+    );
+    run("undo", json!({}));
+    assert_eq!(run("listTags", json!({})), json!(["House", "Peak"]));
+}
+
+#[test]
 fn json_tag_import_merges_unique_matches_and_undoes_as_one_edit() {
     let temp = tempfile::tempdir().unwrap();
     let catalog = temp.path().join("catalog.sqlite");

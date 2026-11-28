@@ -258,6 +258,9 @@ fn apply_track_previews(
 }
 
 pub(super) fn edit_tags(db: &Connection, action: &str, payload: &Value) -> Result<Value> {
+    if action == "renameTag" {
+        return rename_tag(db, payload);
+    }
     if action == "deleteTag" {
         return delete_tag(db, payload);
     }
@@ -279,9 +282,9 @@ pub(super) fn edit_tags(db: &Connection, action: &str, payload: &Value) -> Resul
     } else {
         payload["names"].clone()
     };
+    let original_size = vocab.len();
     let added = tags(&names, &mut vocab)?;
     ensure!(!added.is_empty(), "Enter a tag name.");
-    let ordered = save_vocabulary(db, &vocab)?;
     let mut ids = Vec::new();
     if truthy(&payload["trackId"]) {
         ids.push(payload["trackId"].clone());
@@ -290,6 +293,10 @@ pub(super) fn edit_tags(db: &Connection, action: &str, payload: &Value) -> Resul
         ids.extend_from_slice(list(&payload["trackIds"], "Track IDs")?);
     }
     let mut changes = Vec::new();
+    if ids.is_empty() && vocab.len() != original_size {
+        record_tag_vocabulary(db, &mut changes)?;
+    }
+    let ordered = save_vocabulary(db, &vocab)?;
     let mut updated_tracks = Vec::new();
     for identifier in unique_ids(&ids)? {
         let old = require(db, Tracks, identifier)?;
@@ -308,35 +315,108 @@ fn delete_tag(db: &Connection, payload: &Value) -> Result<Value> {
     let target = tag_name(&payload["name"]);
     ensure!(!target.is_empty(), "Choose a tag to remove.");
     let target = fold(&target);
-    let keep = |item: &Value| fold(&tag_name(item)) != target;
-    let stored = get_setting(db, TAG_VOCABULARY)?.unwrap_or_default();
-    let remaining: Vec<_> = stored
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|item| keep(item))
-        .map(tag_name)
-        .filter(|item| !item.is_empty())
-        .collect();
-    set_setting(db, TAG_VOCABULARY, &json!(remaining))?;
-    let remove_from_tracks = truthy(&payload["removeFromTracks"]);
-    if remove_from_tracks {
-        let mut changes = Vec::new();
-        for old in rows(db, Tracks)? {
-            if let Some(tags) = old["tags"].as_array() {
-                let filtered: Vec<_> = tags.iter().filter(|item| keep(item)).collect();
-                if filtered.len() != tags.len() {
-                    let mut updated = old.clone();
-                    updated["tags"] = json!(filtered);
-                    record(db, &mut changes, Tracks, Some(&old), Some(&updated))?;
+    let mut vocab = vocabulary(db)?;
+    let mut changes = Vec::new();
+    if vocab.remove(&target).is_some() {
+        record_tag_vocabulary(db, &mut changes)?;
+        if truthy(&payload["removeFromTracks"]) {
+            rewrite_track_tag(db, &mut changes, &target, None)?;
+        }
+    }
+    let ordered = save_vocabulary(db, &vocab)?;
+    history(db, &changes)?;
+    Ok(json!({"tags": ordered}))
+}
+
+fn rename_tag(db: &Connection, payload: &Value) -> Result<Value> {
+    let target = fold(&tag_name(&payload["name"]));
+    let name = tag_name(&payload["newName"]);
+    ensure!(!target.is_empty(), "Choose a tag to rename.");
+    ensure!(!name.is_empty(), "Enter a tag name.");
+    let mut vocab = vocabulary(db)?;
+    let original = vocab.get(&target).context("That tag no longer exists.")?;
+    if original == &name {
+        return Ok(json!({"tag": name, "tags": vocab.values().collect::<Vec<_>>()}));
+    }
+    let key = fold(&name);
+    ensure!(
+        key == target || !vocab.contains_key(&key),
+        "A tag with that name already exists."
+    );
+
+    let mut changes = Vec::new();
+    record_tag_vocabulary(db, &mut changes)?;
+    rewrite_track_tag(db, &mut changes, &target, Some(&name))?;
+    for old in rows(db, Playlists)? {
+        let mut updated = old.clone();
+        if let Some(rules) = updated["smartRules"].as_array_mut() {
+            for rule in rules {
+                if rule["field"] == "tags"
+                    && matches!(rule["operator"].as_str(), Some("is" | "isNot"))
+                    && fold(&text(&rule["value"])) == target
+                {
+                    rule["value"] = json!(name);
                 }
             }
+            record(db, &mut changes, Playlists, Some(&old), Some(&updated))?;
         }
-        history(db, &changes)?;
     }
-    let mut vocab = vocabulary(db)?;
     vocab.remove(&target);
-    Ok(json!({"tags": save_vocabulary(db, &vocab)?}))
+    vocab.insert(key, name.clone());
+    let ordered = save_vocabulary(db, &vocab)?;
+    history(db, &changes)?;
+    Ok(json!({"tag": name, "tags": ordered}))
+}
+
+fn record_tag_vocabulary(db: &Connection, changes: &mut Vec<Value>) -> Result<()> {
+    changes.push(json!([
+        "settings",
+        TAG_VOCABULARY,
+        get_setting(db, TAG_VOCABULARY)?
+    ]));
+    Ok(())
+}
+
+fn rewrite_track_tag(
+    db: &Connection,
+    changes: &mut Vec<Value>,
+    target: &str,
+    replacement: Option<&str>,
+) -> Result<()> {
+    let is_target = |item: &Value| fold(&tag_name(item)) == target;
+    let mut statement = db.prepare(
+        "SELECT id, json_extract(data, '$.tags') FROM tracks
+         WHERE json_type(data, '$.tags') = 'array'",
+    )?;
+    let mut matching = Vec::new();
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let stored: String = row.get(1)?;
+        let mut found = false;
+        let mut tags: Vec<Value> = serde_json::from_str(&stored)?;
+        tags.retain_mut(|item| {
+            if !is_target(item) {
+                return true;
+            }
+            let replacement = replacement.filter(|_| !found);
+            found = true;
+            if let Some(name) = replacement {
+                *item = json!(name);
+                return true;
+            }
+            false
+        });
+        if found {
+            matching.push((row.get::<_, String>(0)?, tags));
+        }
+    }
+    for (identifier, tags) in matching {
+        let old = require(db, Tracks, &identifier)?;
+        let mut updated = old.clone();
+        updated["tags"] = json!(tags);
+        record(db, changes, Tracks, Some(&old), Some(&updated))?;
+    }
+    Ok(())
 }
 
 pub(super) fn review_incoming(db: &Connection, payload: &Value) -> Result<Value> {
@@ -368,6 +448,14 @@ pub(super) fn undo(db: &Connection) -> Result<Value> {
     };
     let changes: Vec<[Value; 3]> = serde_json::from_str(&encoded)?;
     for [table, identifier, item] in changes.iter().rev() {
+        if *table == "settings" && *identifier == TAG_VOCABULARY {
+            if item.is_null() {
+                db.execute("DELETE FROM settings WHERE key = ?", [TAG_VOCABULARY])?;
+            } else {
+                set_setting(db, TAG_VOCABULARY, item)?;
+            }
+            continue;
+        }
         let table = Table::parse(table)?;
         if item.is_null() {
             remove(db, table, id(identifier)?)?;

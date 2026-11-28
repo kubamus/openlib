@@ -271,7 +271,8 @@ h2 {
 
 /* Toolbar */
 .appbar {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 14px;
   padding: 0 14px;
@@ -281,6 +282,7 @@ h2 {
 
 .brand {
   display: inline-flex;
+  justify-self: start;
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
@@ -303,6 +305,7 @@ h2 {
 
 .appbar-actions {
   display: flex;
+  justify-self: end;
   align-items: center;
   gap: 5px;
 }
@@ -972,8 +975,12 @@ td:nth-child(3) .title-button {
 }
 
 .table-stars {
-  color: #fbbf24;
+  color: var(--muted);
   letter-spacing: 2px;
+}
+
+.table-stars-filled {
+  color: var(--warm);
 }
 
 input[type="checkbox"],
@@ -1253,15 +1260,15 @@ textarea:focus {
   min-height: 25px;
   padding: 0;
   border-radius: 4px;
-  color: var(--dim);
-  font-size: 15px;
+  color: var(--muted);
+  font-size: 17px;
   line-height: 1;
 }
 
 .star-btn.lit {
   color: var(--warm);
-  background: rgb(252 211 77 / 0.12);
-  box-shadow: inset 0 0 0 1px rgb(252 211 77 / 0.32);
+  background: var(--accent-dim);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
 }
 
 .star-btn[aria-checked="true"] {
@@ -1602,7 +1609,7 @@ textarea:focus {
 .deck-sub-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 14px;
   min-width: 0;
 }
 
@@ -1651,13 +1658,6 @@ textarea:focus {
   font-weight: 800;
 }
 
-.transport-next {
-  gap: 5px;
-  padding-inline: 8px;
-  white-space: nowrap;
-  font-size: 12px;
-}
-
 @media (hover: hover) and (pointer: fine) {
   .transport-play:hover:not(:disabled) {
     background: color-mix(in oklab, var(--accent) 82%, white);
@@ -1693,9 +1693,8 @@ textarea:focus {
 }
 
 .quantize-btn {
-  min-width: 24px;
   min-height: 24px;
-  padding: 0;
+  padding: 0 8px;
   border-radius: 4px;
   font-family: var(--mono);
   font-size: 11px;
@@ -2271,6 +2270,11 @@ textarea:focus {
   box-shadow: none;
 }
 
+.cmd-item[aria-selected="true"] {
+  background: var(--selected);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
 @media (hover: hover) and (pointer: fine) {
   .cmd-item:hover:not(:disabled) {
     background: var(--selected);
@@ -2423,6 +2427,18 @@ dialog footer {
   color: var(--muted);
   line-height: 1.5;
   margin-bottom: 10px;
+}
+
+.tag-manager {
+  display: grid;
+  gap: 16px;
+}
+
+.tag-manager-existing {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: end;
+  gap: 6px;
 }
 
 .rule-row {
