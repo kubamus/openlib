@@ -11,7 +11,7 @@ const formatLabels = {
   traktor: ['Traktor NML', 'nml'],
   virtualdj: ['VirtualDJ XML', 'xml'],
   itunes: ['Apple Music / iTunes XML', 'xml'],
-  serato: ['Serato crate', 'crate'],
+  serato: ['Legacy Serato crate', 'crate'],
   m3u: ['M3U playlist', 'm3u8'],
   csv: ['CSV track list', 'csv'],
 };
@@ -66,6 +66,9 @@ const TRACK_COLUMNS = {
 };
 const DEFAULT_TRACK_COLUMNS = ['artist', 'cueCount', 'bpm', 'key', 'genre', 'duration'];
 const COVER_CACHE_MAX = 512;
+const TRACK_WINDOW_THRESHOLD = 160;
+const TRACK_WINDOW_OVERSCAN = 12;
+const trackCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const NEUTRAL_COVER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" fill="none"><rect width="96" height="96" fill="#0f1726"/><circle cx="48" cy="48" r="28" stroke="#26354f" stroke-width="2"/><circle cx="48" cy="48" r="17" stroke="#1e2b42" stroke-width="1.5"/><circle cx="48" cy="48" r="6.5" fill="#182338" stroke="#364a6e" stroke-width="1.5"/><circle cx="48" cy="48" r="2" fill="#526585"/></svg>`;
 const NEUTRAL_COVER_URL = `data:image/svg+xml;utf8,${encodeURIComponent(NEUTRAL_COVER_SVG)}`;
 
@@ -83,6 +86,9 @@ let queue = [];
 let sort = { field: '', direction: 1 };
 let quickFilter = 'all';
 let checked = new Set();
+let tableTracks = [];
+let paintedTrackRange = [];
+let trackWindowFrame = 0;
 let missing = null;
 let duplicateGroups = null;
 let pendingSeek = null;
@@ -107,6 +113,7 @@ let lastCompactState = window.innerWidth <= COMPACT_BREAKPOINT;
 let inspectorReturnFocus = null;
 let dialogReturnFocus = null;
 const coverCache = new Map();
+const overviewRequests = new WeakSet();
 const pendingCoverIds = new Set();
 const inFlightCoverIds = new Set();
 let coverFlushTimer = null;
@@ -374,6 +381,7 @@ function observeRowCovers() {
       }
     }, { root: container || null, rootMargin: '320px 0px' });
   }
+  coverObserver?.disconnect();
   const nodes = tbody.querySelectorAll('[data-cover-track]');
   nodes.forEach((node, index) => {
     const id = node.dataset.coverTrack;
@@ -550,7 +558,7 @@ async function refreshWatchStatus() {
 
 async function refresh() {
   const [nextLibrary, nextTags] = await Promise.all([
-    api.run('state'),
+    api.run('workspaceState'),
     api.run('listTags').catch(() => []),
   ]);
   library = nextLibrary;
@@ -571,8 +579,12 @@ async function refresh() {
   scheduleAutoAnalysis();
 }
 
+function hasTrackOverview(track) {
+  return Boolean(track?.hasPeaks || track?.peaks?.length);
+}
+
 function needsWaveform(track) {
-  return Boolean(track && !track.missing && (track.waveformVersion !== WAVEFORM_VERSION || !track.peaks?.length));
+  return Boolean(track && !track.missing && (track.waveformVersion !== WAVEFORM_VERSION || !hasTrackOverview(track)));
 }
 
 function scheduleAutoAnalysis() {
@@ -631,11 +643,18 @@ function queueAnalysisRepaint(id) {
   }, 800);
 }
 
-function analyzeOne(id, manual = false) {
-  if (analysisInFlight.has(id)) return analysisInFlight.get(id);
+function analyzeOne(id, manual = false, reanalyze) {
+  const inFlight = analysisInFlight.get(id);
+  if (inFlight) {
+    return reanalyze
+      ? inFlight.catch(() => {}).then(() => analyzeOne(id, manual, reanalyze))
+      : inFlight;
+  }
   const track = tracksById.get(id);
   if (!track) return Promise.reject(new Error('Track is unavailable.'));
-  const request = api.run('analyzeTrack', { id, background: true, ...(manual ? { recordUndo: true } : {}) }).then(result => {
+  const request = api.run('analyzeTrack', {
+    id, background: true, ...(manual ? { recordUndo: true } : {}), ...(reanalyze ? { reanalyze } : {}),
+  }).then(result => {
     analysisFailures.delete(id);
     const current = tracksById.get(id);
     if (current?.path === track.path && Object.keys(result.changes || {}).length) {
@@ -676,6 +695,16 @@ function deckWaveform(track) {
     // The overview remains usable with the saved peak summary.
   });
   return null;
+}
+
+function loadDeckOverview(track) {
+  if (!track?.hasPeaks || track.peaks || overviewRequests.has(track)) return;
+  overviewRequests.add(track);
+  api.run('getTrackOverviews', { ids: [track.id] }).then(overviews => {
+    if (tracksById.get(track.id) !== track || track.peaks) return;
+    track.peaks = overviews[track.id];
+    if (playing === track.id) renderTimeline();
+  }).catch(() => {});
 }
 
 function getKnownTags() {
@@ -745,14 +774,14 @@ function collection() {
 }
 
 function matchesQuickFilter(track) {
-  if (quickFilter === 'unanalyzed') return !(track.peaks && track.peaks.length);
+  if (quickFilter === 'unanalyzed') return !hasTrackOverview(track);
   if (quickFilter === 'cues') return Array.isArray(track.cues) && track.cues.length > 0;
   if (quickFilter === 'nocues') return !Array.isArray(track.cues) || track.cues.length === 0;
   return true;
 }
 
 function visibleTracks() {
-  const search = $('search').value.trim().toLocaleLowerCase();
+  const terms = $('search').value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const genre = $('genre').value;
   const activeTag = ($('tag-filter')?.value || '').trim().toLocaleLowerCase();
   const tracks = collection().filter(track => {
@@ -761,10 +790,10 @@ function visibleTracks() {
     if (activeTag && !(track.tags || []).some(tag => normalizeTagText(tag).toLocaleLowerCase() === activeTag)) {
       return false;
     }
-    if (!search) return true;
+    if (!terms.length) return true;
     const haystack = [track.title, track.artist, track.album, track.genre, track.key, track.comment, ...(track.tags || [])]
       .join(' ').toLocaleLowerCase();
-    return search.split(/\s+/).every(word => haystack.includes(word));
+    return terms.every(word => haystack.includes(word));
   });
   return sortTracks(tracks, sort);
 }
@@ -783,7 +812,7 @@ function sortTracks(tracks, { field, direction }) {
     if (right === null || right === undefined || right === '') return -1;
     const comparison = typeof left === 'number' && typeof right === 'number'
       ? left - right
-      : String(left).localeCompare(String(right), undefined, { numeric: true, sensitivity: 'base' });
+      : trackCollator.compare(String(left), String(right));
     return comparison * direction;
   });
 }
@@ -930,6 +959,8 @@ function renderCollection() {
   const ctx = [];
   if (view === 'duplicates') {
     ctx.push('<button type="button" class="primary compact-btn" data-ui="duplicate-check">Resolve duplicates</button>');
+  } else if (view === 'missing' && tracks.length) {
+    ctx.push('<button type="button" class="primary compact-btn" data-ui="bulk-relink">Relink from folder</button>');
   } else if (view === 'incoming') {
     if (tracks.length) ctx.push('<button type="button" class="primary compact-btn" data-ui="review-all-incoming">Mark all reviewed</button>');
     ctx.push('<button type="button" class="compact-btn" data-ui="watch-folder">Watch folder settings</button>');
@@ -938,6 +969,12 @@ function renderCollection() {
   }
   $('context-actions').innerHTML = ctx.join('');
 
+  renderTrackFilters();
+  renderHealthStrip();
+  renderTable();
+}
+
+function renderTrackFilters() {
   for (const pill of $('quick-filters').querySelectorAll('[data-quick-filter]')) {
     const active = pill.dataset.quickFilter === quickFilter;
     pill.classList.toggle('active', active);
@@ -945,9 +982,6 @@ function renderCollection() {
   }
   const hasConvertibleFilter = Boolean($('search').value.trim() || $('genre').value || $('tag-filter')?.value);
   $('save-smartlist').hidden = !hasConvertibleFilter;
-
-  renderHealthStrip();
-  renderTable();
 }
 
 function renderCuePips(track) {
@@ -1206,34 +1240,65 @@ function openTrackLayout() {
 }
 
 function renderTable() {
-  const tracks = visibleTracks();
-  const columns = shownTrackColumns();
-
+  tableTracks = visibleTracks();
+  if (!playing) $('play').disabled = !tableTracks.length;
   for (const header of document.querySelectorAll('th[data-key]')) {
     if (sort.field === header.dataset.key) header.setAttribute('aria-sort', sort.direction === 1 ? 'ascending' : 'descending');
     else header.removeAttribute('aria-sort');
   }
+  $('track-table').setAttribute('aria-rowcount', tableTracks.length + 1);
+  paintTrackWindow(true);
+  updateSelection();
+  renderEmpty(tableTracks);
+}
 
-  $('tracks').innerHTML = tracks.map((track, rowIndex) => {
+function scheduleTrackWindow() {
+  if (trackWindowFrame || tableTracks.length <= TRACK_WINDOW_THRESHOLD) return;
+  trackWindowFrame = requestAnimationFrame(() => {
+    trackWindowFrame = 0;
+    paintTrackWindow();
+  });
+}
+
+function paintTrackWindow(force = false) {
+  const list = $('track-list');
+  const tbody = $('tracks');
+  const tracks = tableTracks;
+  const columns = shownTrackColumns();
+  // Includes the table's 2px row spacing.
+  const pitch = trackLayout.density === 'compact' ? 34 : 42;
+  const windowed = tracks.length > TRACK_WINDOW_THRESHOLD;
+  const visibleRows = Math.ceil(list.clientHeight / pitch);
+  const first = Math.min(Math.floor(list.scrollTop / pitch), Math.max(0, tracks.length - visibleRows));
+  const start = windowed ? Math.max(0, first - TRACK_WINDOW_OVERSCAN) : 0;
+  const end = windowed ? Math.min(tracks.length, first + visibleRows + TRACK_WINDOW_OVERSCAN) : tracks.length;
+  if (!force && start === paintedTrackRange[0] && end === paintedTrackRange[1]) return;
+  paintedTrackRange = [start, end];
+  const focus = tbody.contains(document.activeElement) ? captureFocusDescriptor(document.activeElement) : null;
+  const spacer = count => count ? `<tr class="track-spacer" aria-hidden="true"><td colspan="${columns.length + 3}"></td></tr>` : '';
+  const rows = tracks.slice(start, end).map((track, index) => {
+    const rowIndex = start + index;
     const selected = track.id === inspected;
     const isPlaying = track.id === playing;
     const id = escape(track.id);
     const rowLabel = escape(track.title || 'Untitled track');
-    const hasWave = Array.isArray(track.peaks) && track.peaks.length > 0;
-    const artHtml = renderArtHtml(track, 'row-art', { eager: rowIndex < 36 || selected || isPlaying });
+    const hasWave = hasTrackOverview(track);
+    const artHtml = renderArtHtml(track, 'row-art', { eager: index < 36 || selected || isPlaying });
     const flags = (track.missing ? '<span class="track-flag missing" title="Audio file missing">Missing</span>' : '') +
       (track.incoming ? '<span class="track-flag incoming" title="Incoming track">New</span>' : '');
-    return `<tr data-id="${id}" class="${selected ? 'selected' : ''} ${isPlaying ? 'playing' : ''}">
+    return `<tr data-id="${id}" aria-rowindex="${rowIndex + 2}" class="${selected ? 'selected' : ''} ${isPlaying ? 'playing' : ''}">
       <td><input type="checkbox" data-check="${id}" aria-label="Select ${rowLabel}" ${checked.has(track.id) ? 'checked' : ''}></td>
       <td><button class="icon plain row-play" data-play="${id}" aria-label="Play ${rowLabel}">${isPlaying && !audio.paused ? 'Ⅱ' : '▶'}</button></td>
       <td title="${rowLabel}"><div class="title-cell-wrap">${artHtml}${hasWave ? '<span class="wave-dot" title="Analyzed"></span>' : ''}<button class="plain title-button" data-inspect="${id}">${rowLabel}</button>${flags}</div></td>
       ${columns.map(key => renderTrackCell(track, key)).join('')}
     </tr>`;
   }).join('');
-  applyCustomCueColors($('tracks'));
+  tbody.innerHTML = spacer(start) + rows + spacer(tracks.length - end);
+  if (start) tbody.firstElementChild.firstElementChild.style.height = `${start * pitch - 2}px`;
+  if (end < tracks.length) tbody.lastElementChild.firstElementChild.style.height = `${(tracks.length - end) * pitch - 2}px`;
+  applyCustomCueColors(tbody);
   observeRowCovers();
-  updateSelection(tracks.length);
-  renderEmpty(tracks);
+  if (focus) restoreFocusDescriptor({ selector: focus.selector });
 }
 
 function renderEmpty(tracks) {
@@ -1387,8 +1452,8 @@ function renderInspector() {
     track.bpm ? `${Number(track.bpm).toFixed(1).replace(/\.0$/, '')} BPM` : 'No BPM',
     track.key || 'No key',
     track.duration ? clock(track.duration) : '—',
-    track.peaks?.length ? 'Analyzed' : 'Unanalyzed',
-  ].map((text, idx) => `<span class="stat-pill${idx === 3 && !track.peaks?.length ? ' muted-pill' : ''}">${escape(text)}</span>`).join('');
+    hasTrackOverview(track) ? 'Analyzed' : 'Unanalyzed',
+  ].map((text, idx) => `<span class="stat-pill${idx === 3 && !hasTrackOverview(track) ? ' muted-pill' : ''}">${escape(text)}</span>`).join('');
 
   const slotHtml = slots.map((entry, slotIndex) => {
     if (!entry) {
@@ -1512,7 +1577,7 @@ function restoreInspectorDraft(draft) {
   }
 }
 
-async function saveInspectorMetadata({ explicit = false } = {}) {
+async function saveInspectorMetadata({ explicit = false, refreshAfterSave = true } = {}) {
   for (;;) {
     if (inspectorSave) {
       await inspectorSave;
@@ -1546,8 +1611,10 @@ async function saveInspectorMetadata({ explicit = false } = {}) {
         }
         if (pendingTags && $('tag-picker-input')?.value.trim() === pendingTags) inspectorTagQuery = '';
       }
-      await refresh();
-      notify('Metadata saved');
+      if (refreshAfterSave) {
+        await refresh();
+        notify('Metadata saved');
+      }
     })();
     inspectorSave = request;
     try {
@@ -1558,6 +1625,15 @@ async function saveInspectorMetadata({ explicit = false } = {}) {
     if (explicit) return;
   }
 }
+
+window.openlibSaveDraft = async () => {
+  try {
+    await saveInspectorMetadata({ refreshAfterSave: false });
+  } catch (error) {
+    notify(error.message, true);
+    throw error;
+  }
+};
 
 async function addCustomTagToTrack(rawText, trackId = inspected) {
   const cleaned = normalizeTagText(rawText);
@@ -2513,7 +2589,7 @@ function renderPlayer() {
   $('deck-badges').innerHTML = badges.join('');
 
   const play = $('play');
-  play.disabled = !track && !visibleTracks().length;
+  play.disabled = !track && !tableTracks.length;
   play.textContent = audio.paused ? '▶' : 'Ⅱ';
   play.setAttribute('aria-label', audio.paused ? 'Play' : 'Pause');
   play.title = audio.paused ? 'Play (Space)' : 'Pause (Space)';
@@ -2531,6 +2607,7 @@ function renderPlayer() {
 
 function renderTimeline() {
   const track = tracksById.get(playing);
+  loadDeckOverview(track);
   const duration = trackDuration(track);
   const current = track ? currentDeckTime(track) : 0;
   const waveform = deckWaveform(track);
@@ -2744,6 +2821,7 @@ async function showTrackContextMenu(trackId, clientX, clientY) {
     { label: 'Add to playback queue', run: () => enqueue([trackId]) },
     'sep',
     { label: 'Analyze track', run: () => analyze([trackId]) },
+    { label: 'Re-analyze BPM, key or grid…', run: () => reanalysisDialog([trackId]) },
     { label: 'Find mixable tracks', run: () => openPrepTool('mix', trackId) },
     { label: 'Add cue or loop…', run: () => markerForm('cue', undefined, trackId) },
     'sep',
@@ -2800,41 +2878,112 @@ function showQueue() {
       <button type="button" class="icon plain" data-queue-remove="${index}" title="Remove from queue" aria-label="Remove from queue">×</button></li>`).join('')}</ol>`);
 }
 
-function chooseFormat(exporting) {
-  const direction = exporting ? 'Export' : 'Import';
-  const formatOptions = Object.entries(formatLabels).map(([value, [label]]) => `<option value="${value}">${label}</option>`).join('');
-  openDialog(`${direction} DJ library`, `<div class="dialog-fields">
-    <label class="form-field"><span class="form-label">File format</span><select name="format">${formatOptions}</select></label>
-    ${exporting && currentPlaylist() && !currentPlaylist().isFolder ? '<label><input type="checkbox" name="playlistOnly" checked> Current playlist only</label>' : ''}
-    <p class="muted">${exporting ? 'Save a portable interchange file with cues, loops, beatgrids, and playlists where supported.' : 'Choose an exported DJ library or playlist file.'}</p>
-    </div>`, async data => {
-    const format = data.get('format');
-    const [, extension] = formatLabels[format];
-    const extensions = format === 'm3u' ? ['m3u8', 'm3u'] : [extension];
+function formatNotes(warnings = []) {
+  return warnings.length
+    ? `<ul class="result-warnings">${warnings.map(warning => `<li>${escape(warning)}</li>`).join('')}</ul>`
+    : '';
+}
+
+function previewExport(format, playlists, preview) {
+  const [label, extension] = formatLabels[format];
+  const scope = playlists.length === 1 ? playlists[0].name
+    : playlists.length ? `${playlists.length} selected playlists` : 'Entire active library';
+  const playlistIds = playlists.length ? playlists.map(playlist => playlist.id) : undefined;
+  openDialog(`Export to ${label}`, `<p class="dialog-note">${escape(scope)} · ${preview.tracks} ${preview.tracks === 1 ? 'track' : 'tracks'}</p>
+    ${formatNotes(preview.warnings)}
+    <button type="button" class="plain" id="edit-export-options">Change format or scope</button>`,
+  async () => {
     const [path] = await pick({
-      mode: exporting ? 'save' : 'file', title: `${direction} DJ library`, extensions,
-      defaultPath: exporting ? `OpenLib.${extension}` : undefined,
+      mode: 'save', title: `Export to ${label}`, extensions: [extension],
+      defaultPath: `OpenLib.${extension}`,
     });
     if (!path) return false;
-    let result;
-    if (exporting) {
-      const playlistId = data.has('playlistOnly') ? currentPlaylist()?.id : undefined;
-      result = await api.run('exportLibrary', { path, format, playlistId });
-    } else {
-      view = 'tracks';
-      result = await mutate('importLibrary', { path, format });
-    }
-    const title = exporting ? 'Library exported' : 'Library imported';
-    if (result?.warnings?.length) {
-      const summary = exporting
-        ? `${result.tracks ?? 0} tracks exported`
-        : `${result.imported ?? 0} tracks imported · ${result.updated ?? 0} updated · ${result.playlists ?? 0} playlists added`;
-      openDialog(title, `<p class="dialog-note">${escape(summary)}</p><h3>Format notes</h3>
-        <ul class="result-warnings">${result.warnings.map(warning => `<li>${escape(warning)}</li>`).join('')}</ul>`);
+    const result = await api.run('exportLibrary', { path, format, playlistIds, review: preview });
+    notify(`${result.tracks} ${result.tracks === 1 ? 'track' : 'tracks'} exported`);
+  }, 'Save export');
+  $('edit-export-options').onclick = () => chooseFormat(true, { format, playlistIds: playlistIds || [] });
+}
+
+function previewImport(format, path, preview) {
+  const names = new Intl.ListFormat(undefined, { type: 'conjunction' });
+  const conflicts = preview.conflicts || [];
+  const previewSummary = `${preview.imported} tracks to add · ${preview.updated} tracks to update · ${preview.playlists} playlists to add · ${preview.playlistsUpdated} playlists to update`;
+  openDialog(`Import from ${formatLabels[format][0]}`, `<div class="dialog-fields">
+    <p class="dialog-note">${escape(previewSummary)}</p>
+    ${preview.conflictCount ? `<p class="muted">Existing values will be kept on ${preview.conflictCount} ${preview.conflictCount === 1 ? 'track with a conflict' : 'tracks with conflicts'} unless you choose to replace them.</p>
+      <ul class="result-warnings">${conflicts.map(item => `<li>${escape(item.path.split(/[\\/]/).pop())} · ${escape(names.format(item.fields))}</li>`).join('')}</ul>
+      ${preview.conflictCount > conflicts.length ? `<p class="muted">Plus ${preview.conflictCount - conflicts.length} more.</p>` : ''}
+      <label><input type="checkbox" name="overwriteConflicts"> Replace conflicting track fields with imported values</label>` : ''}
+    ${formatNotes(preview.warnings)}
+    </div>`, async data => {
+    await saveInspectorMetadata();
+    view = 'tracks';
+    const result = await mutate('importLibrary', { path, format, overwriteConflicts: data.has('overwriteConflicts') });
+    const summary = `${result.imported} tracks added · ${result.updated} tracks updated · ${result.playlists} playlists added · ${result.playlistsUpdated} playlists updated`;
+    if (result.warnings?.length) {
+      openDialog('Library imported', `<p class="dialog-note">${escape(summary)}</p>${formatNotes(result.warnings)}`);
       return false;
     }
-    notify(title);
-  }, direction);
+    notify(summary);
+  }, 'Import library');
+}
+
+function exportScopeFields(playlistIds) {
+  const byId = new Map(library.playlists.map(playlist => [playlist.id, playlist]));
+  const playlists = library.playlists.filter(item => !item.isFolder);
+  if (!playlists.length) return '<p class="muted">Scope · Entire active library</p>';
+  const selected = new Set(playlistIds ?? [currentPlaylist()?.id]);
+  const hasSelectedPlaylists = playlists.some(playlist => selected.has(playlist.id));
+  const nameWithFolders = playlist => {
+    const names = [playlist.name];
+    const seen = new Set([playlist.id]);
+    let parent = byId.get(playlist.parentId);
+    while (parent && !seen.has(parent.id)) {
+      seen.add(parent.id);
+      names.unshift(parent.name);
+      parent = byId.get(parent.parentId);
+    }
+    return names.join(' › ');
+  };
+  return `<label class="form-field"><span class="form-label">Scope</span><select id="export-scope" name="scope">
+    <option value="library">Entire active library</option>
+    <option value="playlists"${hasSelectedPlaylists ? ' selected' : ''}>Selected playlists</option>
+    </select></label>
+    <div class="export-playlist-options" id="export-playlists" role="group" aria-label="Playlists to export"${hasSelectedPlaylists ? '' : ' hidden'}>
+      ${playlists.map(playlist => `<label><input type="checkbox" name="playlistId" value="${escape(playlist.id)}"${selected.has(playlist.id) ? ' checked' : ''}> ${escape(nameWithFolders(playlist))}</label>`).join('')}
+    </div>`;
+}
+
+function chooseFormat(exporting, previous = {}) {
+  const direction = exporting ? 'Export' : 'Import';
+  const formatOptions = Object.entries(formatLabels).map(([value, [label]]) =>
+    `<option value="${value}"${value === previous.format ? ' selected' : ''}>${label}</option>`).join('');
+  openDialog(`${direction} DJ library`, `<div class="dialog-fields">
+    <label class="form-field"><span class="form-label">File format</span><select name="format">${formatOptions}</select></label>
+    ${exporting ? exportScopeFields(previous.playlistIds) : ''}
+    <p class="muted">${exporting ? 'Review what the selected format can carry before saving.' : 'Choose an exported DJ library or playlist file.'}</p>
+    </div>`, async data => {
+    const format = data.get('format');
+    if (exporting) {
+      const playlistIds = data.get('scope') === 'playlists' ? data.getAll('playlistId') : undefined;
+      if (playlistIds?.length === 0) throw new Error('Choose at least one playlist to export.');
+      await saveInspectorMetadata();
+      const wanted = new Set(playlistIds || []);
+      const playlists = library.playlists.filter(playlist => wanted.has(playlist.id));
+      const preview = await api.run('previewLibraryExport', { format, playlistIds });
+      previewExport(format, playlists, preview);
+      return false;
+    }
+    const [, extension] = formatLabels[format];
+    const extensions = format === 'm3u' ? ['m3u8', 'm3u'] : [extension];
+    const [path] = await pick({ mode: 'file', title: 'Import DJ library', extensions });
+    if (!path) return false;
+    await saveInspectorMetadata();
+    previewImport(format, path, await api.run('previewLibraryImport', { path, format }));
+    return false;
+  }, exporting ? 'Review export' : 'Choose file');
+  const scope = $('export-scope');
+  if (scope) scope.onchange = () => { $('export-playlists').hidden = scope.value !== 'playlists'; };
 }
 
 function addToPlaylist() {
@@ -2997,16 +3146,35 @@ function bulkEdit() {
   }
 }
 
-async function analyze(ids) {
+function reanalysisDialog(ids) {
+  if (!ids.length) return;
+  openDialog('Re-analyze tracks', `<div class="dialog-fields">
+    <p class="muted">Choose which existing values to replace on ${ids.length} ${ids.length === 1 ? 'track' : 'tracks'}. Check cue alignment after changing the grid.</p>
+    <label><input type="checkbox" name="fields" value="bpm" checked> BPM</label>
+    <label><input type="checkbox" name="fields" value="key" checked> Musical key</label>
+    <label><input type="checkbox" name="fields" value="grid"> Beatgrid</label>
+    </div>`, async data => {
+    const fields = data.getAll('fields');
+    if (!fields.length) throw new Error('Choose at least one field to re-analyze.');
+    await saveInspectorMetadata();
+    dialog.close();
+    await analyze(ids, fields);
+    return false;
+  }, 'Re-analyze');
+}
+
+async function analyze(ids, reanalyze) {
   if (!ids.length) return;
   let completed = 0;
+  let unresolved = 0;
   const failures = [];
   manualAnalysisCount++;
   try {
     for (const id of ids) {
       notify(`Analyzing track ${completed + failures.length + 1} of ${ids.length}`);
       try {
-        await analyzeOne(id, true);
+        const result = await analyzeOne(id, true, reanalyze);
+        if (result.unresolved?.length) unresolved++;
         completed++;
       } catch (error) {
         failures.push(error.message);
@@ -3018,6 +3186,7 @@ async function analyze(ids) {
   }
   await refresh();
   if (failures.length) notify(`${completed} analyzed · ${failures.length} failed. ${failures[0]}`, true);
+  else if (unresolved) notify(`${completed} analyzed · ${unresolved} with values that could not be estimated`);
   else notify(`${completed} ${completed === 1 ? 'track' : 'tracks'} analyzed`);
 }
 
@@ -3084,9 +3253,11 @@ async function handleAction(action) {
     });
     break;
   case 'file-tools':
+  case 'bulk-relink':
     if (dialog.open) dialog.close();
     window.openFileTools({
       call: (action, payload = {}) => api.run(action, payload),
+      pick, initialTool: action === 'bulk-relink' ? 'relink' : undefined,
       selectedIds: [...checked], selectedTrackId: inspected, tracks: library.tracks, onChanged: refresh,
     });
     break;
@@ -3177,6 +3348,7 @@ async function handleAction(action) {
       ['queue-selection', 'Add to playback queue'],
       ['bulk-edit', 'Edit metadata'],
       ['analyze-selection', 'Analyze tracks'],
+      ['reanalyze-selection', 'Re-analyze BPM, key or grid'],
       ['open-recipes', 'Run batch recipe on selection'],
       ['open-cue-gen', 'Generate cue template on selection'],
       ['archive-selection', view === 'archive' ? 'Restore to collection' : 'Archive tracks'],
@@ -3195,6 +3367,7 @@ async function handleAction(action) {
   case 'queue-selection': if (dialog.open) dialog.close(); enqueue([...checked]); break;
   case 'bulk-edit': bulkEdit(); break;
   case 'analyze-selection': if (dialog.open) dialog.close(); await analyze([...checked]); break;
+  case 'reanalyze-selection': reanalysisDialog([...checked]); break;
   case 'archive-selection':
     if (dialog.open) dialog.close();
     if (checked.has(inspected)) await saveInspectorMetadata();
@@ -3283,7 +3456,7 @@ document.addEventListener('click', event => {
   if (!api) return;
   if (dataset.quickFilter) {
     quickFilter = dataset.quickFilter;
-    renderCollection();
+    onFilterControlChanged();
     return;
   }
   if (dataset.ratingSet !== undefined) {
@@ -3324,6 +3497,7 @@ document.addEventListener('click', event => {
   if (dataset.view) { guarded(() => navigate(dataset.view), button); return; }
   if (dataset.sort) {
     sort = { field: dataset.sort, direction: sort.field === dataset.sort ? -sort.direction : 1 };
+    $('track-list').scrollTop = 0;
     renderTable();
     return;
   }
@@ -3418,7 +3592,8 @@ document.addEventListener('change', event => {
   updateSelection();
 });
 
-function updateSelection(total = visibleTracks().length) {
+function updateSelection() {
+  const total = tableTracks.length;
   const allInView = collection().length;
   const hasFilter = Boolean($('search').value.trim() || $('genre').value || $('tag-filter')?.value || quickFilter !== 'all');
   const countLabel = hasFilter && total !== allInView
@@ -3428,23 +3603,26 @@ function updateSelection(total = visibleTracks().length) {
   $('selection-bar').hidden = !checked.size;
   $('selection-actions').hidden = !checked.size;
   $('selection-actions').textContent = `More (${checked.size}) ▾`;
-  const inputs = [...$('tracks').querySelectorAll('[data-check]')];
-  const selected = inputs.filter(input => input.checked).length;
-  $('select-all').checked = !!inputs.length && selected === inputs.length;
-  $('select-all').indeterminate = selected > 0 && selected < inputs.length;
-  $('select-all').disabled = !inputs.length;
+  const selected = checked.size ? tableTracks.reduce((count, track) => count + Number(checked.has(track.id)), 0) : 0;
+  $('select-all').checked = total > 0 && selected === total;
+  $('select-all').indeterminate = selected > 0 && selected < total;
+  $('select-all').disabled = total === 0;
 }
 
 function setVisibleTrackSelection(selected) {
+  for (const track of tableTracks) {
+    if (selected) checked.add(track.id);
+    else checked.delete(track.id);
+  }
   for (const input of $('tracks').querySelectorAll('[data-check]')) {
     input.checked = selected;
-    if (selected) checked.add(input.dataset.check);
-    else checked.delete(input.dataset.check);
   }
   updateSelection();
 }
 
 $('select-all').addEventListener('change', event => setVisibleTrackSelection(event.target.checked));
+$('track-list').addEventListener('scroll', scheduleTrackWindow, { passive: true });
+new ResizeObserver(scheduleTrackWindow).observe($('track-list'));
 
 document.addEventListener('submit', event => {
   if (event.target.id === 'track-form') {
@@ -3503,8 +3681,9 @@ $('undo').onclick = event => guarded(async () => {
 }, event.currentTarget);
 
 function onFilterControlChanged() {
-  renderCollection();
   $('track-list').scrollTop = 0;
+  renderTrackFilters();
+  renderTable();
 }
 $('search').oninput = $('genre').onchange = onFilterControlChanged;
 if ($('tag-filter')) $('tag-filter').onchange = onFilterControlChanged;
@@ -3560,7 +3739,7 @@ audio.onloadedmetadata = () => {
   }
   renderPlayer();
 };
-audio.onplay = audio.onpause = () => { renderPlayer(); if (playing) renderTable(); };
+audio.onplay = audio.onpause = () => { renderPlayer(); if (playing) paintTrackWindow(true); };
 audio.onplaying = () => {
   if (!playing || playbackRecorded) return;
   playbackRecorded = true;

@@ -205,13 +205,7 @@ pub(super) fn uri(value: &str, localhost: bool) -> String {
 
 pub(super) fn track(raw: &str, base: &Path, fields: Map<String, Value>) -> Option<Value> {
     let path = local_path(raw, base)?;
-    let filename = if windows(&path) {
-        path.rsplit('\\').next().unwrap_or(&path)
-    } else {
-        &path
-    };
-    let derived = Path::new(filename).file_stem()?.to_string_lossy();
-    let mut item = json!({"path": path, "title": derived, "cues": [], "grid": []});
+    let mut item = json!({"path": path, "cues": [], "grid": []});
     for (key, value) in fields {
         if value.is_null() || value == "" {
             continue;
@@ -234,7 +228,8 @@ pub(super) fn playlist(
     folder: bool,
     ident: Option<&str>,
 ) -> Value {
-    json!({"id": ident.filter(|id| !id.is_empty()).map_or_else(id, str::to_owned),
+    let ident = ident.filter(|id| !id.is_empty());
+    json!({"id": ident.map_or_else(id, str::to_owned), "sourceId": ident,
         "name": if name.is_empty() { "Untitled" } else { name }, "paths": paths,
         "parentId": parent, "isFolder": folder})
 }
@@ -265,17 +260,6 @@ where
         .iter()
         .filter_map(|key| index.get(text(key)).copied())
         .collect()
-}
-
-fn single_list<'a>(tracks: &'a [Value], playlists: &[Value]) -> Vec<&'a Value> {
-    if playlists.len() != 1 || playlists[0]["isFolder"] == true {
-        return tracks.iter().collect();
-    }
-    let ids = tracks
-        .iter()
-        .map(|track| (text(&track["id"]), track))
-        .collect();
-    members(&playlists[0], &ids)
 }
 
 fn read_m3u(source: &str, base: &Path, name: &str) -> Documents {
@@ -395,9 +379,9 @@ fn write_csv(tracks: &[Value], playlists: &[Value]) -> Result<Vec<u8>> {
         .map_err(|error| error.into_error().into())
 }
 
-fn write_m3u(tracks: &[Value], playlists: &[Value]) -> Vec<u8> {
+fn write_m3u(tracks: &[Value]) -> Vec<u8> {
     let mut output = "#EXTM3U\n".to_owned();
-    for track in single_list(tracks, playlists) {
+    for track in tracks {
         let label = [text(&track["artist"]), text(&track["title"])]
             .into_iter()
             .filter(|value| !value.is_empty())
@@ -511,12 +495,7 @@ fn serato_record(output: &mut Vec<u8>, tag: &[u8; 4], value: &[u8]) -> Result<()
     Ok(())
 }
 
-fn write_serato(path: &Path, tracks: &[Value], playlists: &[Value]) -> Result<Vec<u8>> {
-    let playlists: Vec<_> = playlists
-        .iter()
-        .filter(|item| item["isFolder"] != true)
-        .cloned()
-        .collect();
+fn write_serato(path: &Path, tracks: &[Value]) -> Result<Vec<u8>> {
     let root = crate_root(path);
     let encode = |value: &str| {
         value
@@ -530,7 +509,7 @@ fn write_serato(path: &Path, tracks: &[Value], playlists: &[Value]) -> Result<Ve
         b"vrsn",
         &encode("1.0/Serato ScratchLive Crate"),
     )?;
-    for track in single_list(tracks, &playlists) {
+    for track in tracks {
         let source = text(&track["path"]);
         let message = "Save the Serato crate on the same drive as its audio files.";
         ensure!(
@@ -599,108 +578,324 @@ pub fn read_library(path: &Path, format: Option<&str>) -> Result<Value> {
     Ok(json!({"tracks": unique, "playlists": playlists, "warnings": warnings}))
 }
 
-pub fn write_library(
-    path: &Path,
-    format: &str,
-    tracks: &[Value],
-    playlists: &[Value],
-) -> Result<Value> {
-    let format = normalize_format(format);
-    let path = absolute(path)?;
-    let base = path.parent().context("Choose an export file.")?;
-    let mut warnings = Vec::new();
-    let normalized: Vec<_> = tracks
+const EXPORT_FIELDS: &[(&str, &str)] = &[
+    ("title", "title"),
+    ("artist", "artist"),
+    ("album", "album"),
+    ("albumArtist", "album artist"),
+    ("genre", "genre"),
+    ("bpm", "BPM"),
+    ("key", "key"),
+    ("duration", "duration"),
+    ("year", "year"),
+    ("comment", "comments"),
+    ("rating", "rating"),
+    ("composer", "composer"),
+    ("grouping", "grouping"),
+    ("trackNumber", "track number"),
+    ("remixer", "remixer"),
+    ("label", "label"),
+    ("mix", "mix"),
+    ("sampleRate", "sample rate"),
+    ("bitrate", "bitrate"),
+    ("addedAt", "date added"),
+    ("color", "track color"),
+    ("cues", "cue points and loops"),
+    ("grid", "beatgrids"),
+    ("tags", "custom tags"),
+];
+
+fn lost_fields(format: &str, tracks: &[Value]) -> Vec<&'static str> {
+    EXPORT_FIELDS
         .iter()
-        .filter_map(|original| {
-            let mut track = original.clone();
-            track["path"] = json!(local_path(text(&track["path"]), base)?);
-            Some(track)
+        .filter(|(field, _)| match format {
+            "m3u" => !matches!(*field, "title" | "artist" | "duration"),
+            "csv" => !FIELDS.contains(field),
+            _ => !structured::exports_field(format, field),
         })
-        .collect();
-    if tracks.len() != normalized.len() {
-        warnings.push("Streaming or virtual tracks without local paths were skipped.");
-    }
-    let tracks = normalized.as_slice();
-    if playlists.iter().any(|item| !item["smartRules"].is_null()) {
-        warnings.push("Smart playlists were exported as their current track lists.");
-    }
-    if matches!(format, "itunes" | "csv" | "m3u" | "serato")
-        && tracks
-            .iter()
-            .any(|track| !arr(&track["cues"]).is_empty() || !arr(&track["grid"]).is_empty())
-    {
-        warnings.push("Cue points and beatgrids are unavailable in this format.");
-    }
-    if matches!(format, "traktor" | "virtualdj")
-        && tracks.iter().any(|track| {
-            arr(&track["cues"])
-                .iter()
-                .any(|cue| !text(&cue["color"]).is_empty())
+        .filter(|(field, _)| {
+            tracks.iter().any(|track| match &track[*field] {
+                Value::Null => false,
+                Value::String(value) => !value.is_empty(),
+                Value::Array(value) => !value.is_empty(),
+                _ => true,
+            })
         })
-    {
-        warnings.push("Cue colors were omitted.");
-    }
-    if format == "traktor"
-        && tracks.iter().any(|track| {
-            let grid = arr(&track["grid"]);
-            grid.first()
-                .is_some_and(|first| grid.iter().any(|mark| n(&mark["bpm"]) != n(&first["bpm"])))
-        })
-    {
-        warnings.push(
-            "Traktor NML exports the track tempo with grid anchors. Tempo changes were flattened.",
-        );
-    }
-    if format == "virtualdj" && !playlists.is_empty() {
-        warnings.push(
-            "VirtualDJ database XML contains tracks only. Export playlists separately as M3U.",
-        );
-    }
-    if format == "m3u" && playlists.len() > 1 {
-        warnings.push(
-            "M3U holds one flat track list. Export playlists separately to retain each order.",
-        );
-    }
-    if format == "csv" && playlists.iter().any(|item| item["isFolder"] == true) {
-        warnings.push("CSV represents playlist names without folders.");
-    }
-    if format == "serato" {
-        warnings.push("Legacy Serato crate files contain only ordered track paths. Use a separate export for each crate.");
-    }
-    if format == "rekordbox"
-        && tracks
-            .iter()
-            .any(|track| !structured::rekordbox_metadata(track).is_empty())
-    {
-        warnings.push("OpenLib stores custom tags and other extended values in Rekordbox Comments. Rekordbox XML does not create My Tag assignments.");
-    }
-    let data = match format {
-        "m3u" => write_m3u(tracks, playlists),
-        "csv" => write_csv(tracks, playlists)?,
-        "serato" => write_serato(&path, tracks, playlists)?,
-        "rekordbox" | "traktor" | "virtualdj" | "itunes" => {
-            structured::write(format, tracks, playlists)?
-        }
-        _ => bail!("Unsupported format: {format}"),
-    };
-    let mut target = NamedTempFile::new_in(base)
-        .with_context(|| format!("Could not write {}", path.display()))?;
-    target.write_all(&data)?;
-    target.as_file().sync_all()?;
-    target.persist(&path)?;
-    Ok(json!({"path": path, "format": format, "tracks": tracks.len(), "warnings": warnings}))
+        .map(|(_, label)| *label)
+        .collect()
 }
 
-pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
-    let path = Path::new(
+struct ExportPlan<'a> {
+    format: &'a str,
+    tracks: Vec<Value>,
+    playlists: Vec<Value>,
+    missing: usize,
+    warnings: Vec<String>,
+}
+
+impl<'a> ExportPlan<'a> {
+    fn new(
+        format: &'a str,
+        mut tracks: Vec<Value>,
+        playlists: Vec<Value>,
+        playlist_only: bool,
+    ) -> Result<Self> {
+        let format = normalize_format(format);
+        ensure!(is_supported(format), "Unsupported format: {format}");
+        let mut warnings = Vec::new();
+        let count = tracks.len();
+        tracks.retain(|track| {
+            let source = text(&track["path"]);
+            Path::new(source).is_absolute() || windows(source)
+        });
+        if tracks.len() != count {
+            warnings
+                .push("Streaming or virtual tracks without local paths will be skipped.".into());
+        }
+        let missing = tracks
+            .iter()
+            .filter(|track| {
+                track["missing"]
+                    .as_bool()
+                    .unwrap_or_else(|| !Path::new(text(&track["path"])).is_file())
+            })
+            .count();
+        if missing != 0 {
+            warnings.push(format!(
+                "{missing} audio files could not be found. Their paths will be exported."
+            ));
+        }
+        let writes_playlists =
+            format != "virtualdj" && (playlist_only || !matches!(format, "m3u" | "serato"));
+        if writes_playlists && playlists.iter().any(|item| !item["smartRules"].is_null()) {
+            warnings.push("Smart playlists will be exported as their current track lists.".into());
+        }
+        let lost = lost_fields(format, &tracks);
+        if !lost.is_empty() {
+            warnings.push(format!("This format omits: {}.", lost.join(", ")));
+        }
+        if matches!(format, "traktor" | "virtualdj")
+            && tracks.iter().any(|track| {
+                arr(&track["cues"])
+                    .iter()
+                    .any(|cue| !text(&cue["color"]).is_empty())
+            })
+        {
+            warnings.push("Cue colors will be omitted.".into());
+        }
+        if format == "traktor"
+            && tracks.iter().any(|track| {
+                let grid = arr(&track["grid"]);
+                grid.first().is_some_and(|first| {
+                    grid.iter().any(|mark| n(&mark["bpm"]) != n(&first["bpm"]))
+                })
+            })
+        {
+            warnings.push(
+            "Traktor NML exports the track tempo with grid anchors. Tempo changes will be flattened.".into(),
+        );
+        }
+        if format == "virtualdj"
+            && tracks.iter().any(|track| {
+                n(&track["bpm"]) == 0.0
+                    && arr(&track["cues"]).iter().any(|cue| cue["type"] == "loop")
+            })
+        {
+            warnings.push(
+                "VirtualDJ loops on tracks without BPM will be exported as cue points.".into(),
+            );
+        }
+        if format == "virtualdj" && !playlists.is_empty() {
+            warnings.push(
+                "VirtualDJ database XML contains tracks only. Export playlists separately as M3U."
+                    .into(),
+            );
+        }
+        if matches!(format, "m3u" | "serato") && !playlist_only && !playlists.is_empty() {
+            warnings.push(
+            "Whole-library export makes one flat list. Export playlists separately to retain each order.".into(),
+        );
+        }
+        if format == "csv" && playlists.iter().any(|item| item["isFolder"] == true) {
+            warnings.push("CSV represents playlist names without folders.".into());
+        }
+        if format == "csv" {
+            let mut names = HashSet::new();
+            if playlists
+                .iter()
+                .any(|item| item["isFolder"] != true && !names.insert(text(&item["name"])))
+            {
+                warnings.push(
+                    "Playlists with the same name will be combined when the CSV is imported."
+                        .into(),
+                );
+            }
+        }
+        if format == "serato" {
+            warnings.push("Legacy Serato crate files contain only ordered track paths. Save the crate on the same drive as its audio files.".into());
+        }
+        if format == "rekordbox"
+            && tracks
+                .iter()
+                .any(|track| !structured::rekordbox_metadata(track).is_empty())
+        {
+            warnings.push("OpenLib stores custom tags and other extended values in Rekordbox Comments. Rekordbox XML does not create My Tag assignments.".into());
+        }
+        Ok(Self {
+            format,
+            tracks,
+            playlists,
+            missing,
+            warnings,
+        })
+    }
+
+    fn summary(&self) -> Value {
+        json!({"format": self.format, "tracks": self.tracks.len(), "missing": self.missing, "warnings": self.warnings})
+    }
+
+    fn write(&self, path: &Path) -> Result<Value> {
+        let path = absolute(path)?;
+        let base = path.parent().context("Choose an export file.")?;
+        let data = match self.format {
+            "m3u" => write_m3u(&self.tracks),
+            "csv" => write_csv(&self.tracks, &self.playlists)?,
+            "serato" => write_serato(&path, &self.tracks)?,
+            _ => structured::write(self.format, &self.tracks, &self.playlists)?,
+        };
+        let mut target = NamedTempFile::new_in(base)
+            .with_context(|| format!("Could not write {}", path.display()))?;
+        target.write_all(&data)?;
+        target.as_file().sync_all()?;
+        target.persist(&path)?;
+        let mut summary = self.summary();
+        summary["path"] = json!(path);
+        Ok(summary)
+    }
+}
+
+fn export_plan<'a>(lib: &Library, payload: &'a Value) -> Result<ExportPlan<'a>> {
+    let format = normalize_format(
+        payload["format"]
+            .as_str()
+            .context("Choose an export format.")?,
+    );
+    let mut playlist_ids = Vec::new();
+    if !payload["playlistIds"].is_null() {
+        let ids = payload["playlistIds"]
+            .as_array()
+            .context("Choose playlists to export.")?;
+        ensure!(!ids.is_empty(), "Choose at least one playlist to export.");
+        for id in ids {
+            let id = id
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .context("Choose a playlist to export.")?;
+            ensure!(
+                !playlist_ids.contains(&id),
+                "Choose each playlist only once."
+            );
+            playlist_ids.push(id);
+        }
+    } else if let Some(id) = payload["playlistId"].as_str().filter(|id| !id.is_empty()) {
+        playlist_ids.push(id);
+    }
+    let supports_multiple = matches!(format, "rekordbox" | "traktor" | "itunes" | "csv");
+    ensure!(
+        supports_multiple || playlist_ids.len() < 2,
+        "This format supports exporting only one playlist per file."
+    );
+    let mut state = lib.dispatch("workspaceState", &json!({}))?;
+    let Value::Array(mut tracks) = state["tracks"].take() else {
+        bail!("Library tracks are unavailable.");
+    };
+    let Value::Array(mut playlists) = state["playlists"].take() else {
+        bail!("Library playlists are unavailable.");
+    };
+    if playlist_ids.is_empty() {
+        tracks.retain(|track| track["archived"] != true);
+    } else {
+        (tracks, playlists) =
+            select_playlists(tracks, playlists, &playlist_ids, supports_multiple)?;
+    }
+    ExportPlan::new(format, tracks, playlists, !playlist_ids.is_empty())
+}
+
+fn select_playlists(
+    tracks: Vec<Value>,
+    playlists: Vec<Value>,
+    playlist_ids: &[&str],
+    include_folders: bool,
+) -> Result<Documents> {
+    let mut tracks_by_id: HashMap<_, _> = tracks
+        .into_iter()
+        .map(|track| (text(&track["id"]).to_owned(), track))
+        .collect();
+    let playlists_by_id: HashMap<_, _> = playlists
+        .iter()
+        .map(|playlist| (text(&playlist["id"]), playlist))
+        .collect();
+    let mut tracks = Vec::new();
+    let mut playlists = Vec::new();
+    let mut included = HashSet::new();
+    for &id in playlist_ids {
+        let playlist = playlists_by_id
+            .get(id)
+            .filter(|item| item["isFolder"] != true)
+            .context("Select a playlist to export.")?;
+        tracks.extend(
+            arr(&playlist["trackIds"])
+                .iter()
+                .filter_map(|id| tracks_by_id.remove(text(id))),
+        );
+        if include_folders {
+            let mut parents = Vec::new();
+            let mut ancestry = HashSet::new();
+            let mut parent_id = text(&playlist["parentId"]);
+            while let Some(parent) = playlists_by_id
+                .get(parent_id)
+                .filter(|item| item["isFolder"] == true)
+            {
+                if included.contains(parent_id) {
+                    break;
+                }
+                ensure!(
+                    ancestry.insert(parent_id),
+                    "Playlist folders cannot contain themselves."
+                );
+                parents.push(*parent);
+                parent_id = text(&parent["parentId"]);
+            }
+            included.extend(ancestry);
+            playlists.extend(parents.into_iter().rev().cloned());
+        }
+        playlists.push((*playlist).clone());
+    }
+    Ok((tracks, playlists))
+}
+
+fn library_path(payload: &Value) -> Result<&Path> {
+    Ok(Path::new(
         payload["path"]
             .as_str()
             .filter(|path| !path.trim().is_empty())
             .context("Choose a library file.")?,
-    );
+    ))
+}
+
+pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
     match action {
-        "importLibrary" => {
+        "importLibrary" | "previewLibraryImport" => {
+            let path = library_path(payload)?;
             let mut data = read_library(path, payload["format"].as_str())?;
+            use sha2::{Digest, Sha256};
+            let canonical = absolute(path)?.canonicalize()?;
+            data["importSource"] = json!(format!(
+                "{:x}",
+                Sha256::digest(canonical.as_os_str().as_encoded_bytes())
+            ));
+            data["preview"] = json!(action == "previewLibraryImport");
+            data["overwriteConflicts"] = json!(payload["overwriteConflicts"] == true);
             for track in data["tracks"].as_array_mut().into_iter().flatten() {
                 if let Some(track) = track.as_object_mut() {
                     for field in ["cues", "grid"] {
@@ -723,34 +918,16 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
             result["warnings"] = json!(warnings);
             Ok(result)
         }
+        "previewLibraryExport" => Ok(export_plan(lib, payload)?.summary()),
         "exportLibrary" => {
-            let state = lib.dispatch("state", &json!({}))?;
-            let mut tracks = arr(&state["tracks"]).to_vec();
-            let mut playlists = arr(&state["playlists"]).to_vec();
-            if let Some(id) = payload["playlistId"].as_str().filter(|id| !id.is_empty()) {
-                playlists.retain(|item| item["id"] == id);
+            let plan = export_plan(lib, payload)?;
+            if let Some(review) = payload.get("review") {
                 ensure!(
-                    playlists
-                        .first()
-                        .is_some_and(|item| item["isFolder"] != true),
-                    "Select a playlist to export."
+                    *review == plan.summary(),
+                    "The export details changed after review. Review the export again."
                 );
-                let members: HashSet<_> = arr(&playlists[0]["trackIds"])
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect();
-                tracks.retain(|track| members.contains(text(&track["id"])));
-            } else {
-                tracks.retain(|track| track["archived"] != true);
             }
-            write_library(
-                path,
-                payload["format"]
-                    .as_str()
-                    .context("Choose an export format.")?,
-                &tracks,
-                &playlists,
-            )
+            plan.write(library_path(payload)?)
         }
         _ => bail!("Unsupported format action: {action}"),
     }
@@ -796,7 +973,12 @@ mod tests {
             } else {
                 &playlists[..]
             };
-            let result = write_library(&path, format, &tracks, lists)?;
+            let ordered = if matches!(format, "m3u" | "serato") {
+                vec![tracks[1].clone(), tracks[0].clone()]
+            } else {
+                tracks.to_vec()
+            };
+            let result = ExportPlan::new(format, ordered, lists.to_vec(), true)?.write(&path)?;
             assert_eq!(result["tracks"], 2, "{format}");
             let data = read_library(&path, None)?;
             let playlist_items = arr(&data["playlists"]);
@@ -854,6 +1036,329 @@ mod tests {
                 fs::write(&path, &bytes[..bytes.len() - 1])?;
                 assert!(read_library(&path, None).is_err());
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn exports_the_whole_library_and_previews_actual_track_counts() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let lib = Library::open(&directory.path().join("catalog.sqlite"))?;
+        let first = directory.path().join("First.wav");
+        let second = directory.path().join("Second.wav");
+        fs::write(&first, [])?;
+        lib.dispatch(
+            "importLibraryData",
+            &json!({
+                "tracks": [{"path": first, "id": "one", "tags": ["Warmup"]}, {"path": second, "id": "two"}],
+                "playlists": [{"name": "Set", "trackIds": ["one"]}],
+            }),
+        )?;
+        let state = lib.dispatch("state", &json!({}))?;
+        let playlist = &state["playlists"][0]["id"];
+        for (format, extension) in [("m3u", "m3u8"), ("serato", "crate")] {
+            let path = directory.path().join(format!("library.{extension}"));
+            let mut request = json!({"path": path, "format": format});
+            let preview = dispatch(&lib, "previewLibraryExport", &request)?;
+            assert!(!path.exists());
+            assert_eq!(preview["tracks"], 2);
+            assert_eq!(preview["missing"], 1);
+            assert!(
+                arr(&preview["warnings"])
+                    .iter()
+                    .any(|warning| text(warning).contains("custom tags"))
+            );
+            request["review"] = preview.clone();
+            request["review"]["tracks"] = json!(1);
+            assert!(dispatch(&lib, "exportLibrary", &request).is_err());
+            assert!(!path.exists());
+            request["review"] = preview.clone();
+            let mut written = dispatch(&lib, "exportLibrary", &request)?;
+            written.as_object_mut().unwrap().remove("path");
+            assert_eq!(written, preview);
+            assert_eq!(arr(&read_library(&path, None)?["tracks"]).len(), 2);
+
+            let request = json!({"path": path, "format": format, "playlistId": playlist});
+            let preview = dispatch(&lib, "previewLibraryExport", &request)?;
+            assert_eq!(preview["tracks"], 1);
+            assert_eq!(preview["missing"], 0);
+            dispatch(&lib, "exportLibrary", &request)?;
+            assert_eq!(arr(&read_library(&path, None)?["tracks"]).len(), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn playlist_reimport_preserves_curated_titles_and_reuses_playlist() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let lib = Library::open(&directory.path().join("catalog.sqlite"))?;
+        let path = directory.path().join("Set.m3u8");
+        let track = directory.path().join("Filename.wav");
+        lib.dispatch(
+            "importLibraryData",
+            &json!({"tracks": [{"path": track, "title": "Curated title", "tags": ["Warmup"]}]}),
+        )?;
+        fs::write(&path, "Filename.wav\n")?;
+        let request = json!({"path": path});
+        let first = dispatch(&lib, "importLibrary", &request)?;
+        assert_eq!(first["updated"], 0);
+        assert_eq!(first["playlists"], 1);
+        let state = lib.dispatch("state", &json!({}))?;
+        assert_eq!(state["tracks"][0]["title"], "Curated title");
+        assert_eq!(state["tracks"][0]["tags"], json!(["Warmup"]));
+        let playlist_id = state["playlists"][0]["id"].clone();
+
+        let repeated = dispatch(&lib, "importLibrary", &request)?;
+        assert_eq!(repeated["playlists"], 0);
+        assert_eq!(repeated["playlistsUpdated"], 0);
+        assert_eq!(lib.dispatch("state", &json!({}))?, state);
+
+        fs::write(&path, "Second.wav\nFilename.wav\n")?;
+        let changed = dispatch(&lib, "importLibrary", &request)?;
+        assert_eq!(changed["playlists"], 0);
+        assert_eq!(changed["playlistsUpdated"], 1);
+        let state = lib.dispatch("state", &json!({}))?;
+        assert_eq!(arr(&state["playlists"]).len(), 1);
+        assert_eq!(state["playlists"][0]["id"], playlist_id);
+        let second = arr(&state["tracks"])
+            .iter()
+            .find(|item| item["title"] == "Second")
+            .unwrap();
+        assert_eq!(state["playlists"][0]["trackIds"][0], second["id"]);
+        lib.dispatch("undo", &json!({}))?;
+        let state = lib.dispatch("state", &json!({}))?;
+        assert_eq!(arr(&state["playlists"][0]["trackIds"]).len(), 1);
+        assert_eq!(state["playlists"][0]["id"], playlist_id);
+        Ok(())
+    }
+
+    #[test]
+    fn rekordbox_selected_playlist_preserves_preparation_and_order() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let lib = Library::open(&directory.path().join("catalog.sqlite"))?;
+        let hot =
+            json!({"time": 1.25, "name": "Mix in", "type": "cue", "slot": 2, "color": "#44bb99"});
+        let memory = json!({"time": 7.5, "name": "Break", "type": "cue"});
+        let saved_loop = json!({"time": 12.0, "name": "Mix out", "type": "loop", "end": 13.5});
+        let grid = json!([{"time": 0.25, "bpm": 120.0, "beat": 1},
+            {"time": 8.25, "bpm": 130.0, "beat": 2}]);
+        let first = directory.path().canonicalize()?.join("Chorus.wav");
+        let second = directory.path().canonicalize()?.join("Intro.wav");
+        lib.dispatch("importLibraryData", &json!({
+            "tracks": [
+                {"path": first, "id": "one", "title": "Chorus", "cues": [hot, memory, saved_loop],
+                    "grid": grid, "tags": ["Warmup"]},
+                {"path": second, "id": "two", "title": "Intro"},
+                {"path": directory.path().join("Unselected.wav")},
+            ],
+            "playlists": [
+                {"id": "sets", "name": "Sets", "isFolder": true},
+                {"name": "Set", "parentId": "sets", "trackIds": ["two", "one"]},
+                {"name": "Other", "parentId": "sets", "trackIds": ["one"]},
+            ],
+        }))?;
+        let state = lib.dispatch("state", &json!({}))?;
+        let playlist = &arr(&state["playlists"])
+            .iter()
+            .find(|item| item["name"] == "Set")
+            .unwrap()["id"];
+        let path = directory.path().join("Set.xml");
+        dispatch(
+            &lib,
+            "exportLibrary",
+            &json!({"path": path, "format": "rekordbox", "playlistId": playlist}),
+        )?;
+        let data = read_library(&path, Some("rekordbox"))?;
+        assert_eq!(arr(&data["playlists"]).len(), 2);
+        assert_eq!(data["playlists"][0]["name"], "Sets");
+        assert_eq!(data["playlists"][1]["parentId"], data["playlists"][0]["id"]);
+        assert_eq!(data["playlists"][1]["paths"], json!([second, first]));
+        assert_eq!(arr(&data["tracks"]).len(), 2);
+        assert_eq!(data["tracks"][1]["cues"], json!([hot, memory, saved_loop]));
+        assert_eq!(data["tracks"][1]["grid"], grid);
+        assert_eq!(data["tracks"][1]["tags"], json!(["Warmup"]));
+        Ok(())
+    }
+
+    #[test]
+    fn import_preview_rolls_back_and_reports_conflicts() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let lib = Library::open(&directory.path().join("catalog.sqlite"))?;
+        lib.dispatch(
+            "importLibraryData",
+            &json!({"tracks": [{"path": directory.path().join("Track.wav"), "title": "Curated",
+                "tags": ["Local"]}]}),
+        )?;
+        let source = directory.path().join("Set.xml");
+        fs::write(
+            &source,
+            concat!(
+                "<DJ_PLAYLISTS><COLLECTION>",
+                "<TRACK TrackID=\"1\" Location=\"Track.wav\" Name=\"External\" Artist=\"Performer\" ",
+                "Comments=\"OpenLib metadata v1: {&quot;tags&quot;:[&quot;External tag&quot;]}\"/>",
+                "<TRACK TrackID=\"2\" Location=\"New.wav\" Name=\"New\"/>",
+                "</COLLECTION><PLAYLISTS><NODE Type=\"1\" Name=\"Set\" KeyType=\"0\">",
+                "<TRACK Key=\"1\"/><TRACK Key=\"2\"/>",
+                "</NODE></PLAYLISTS></DJ_PLAYLISTS>",
+            ),
+        )?;
+        let request = json!({"path": source, "format": "rekordbox"});
+        let original = lib.dispatch("state", &json!({}))?;
+        let vocabulary = lib.dispatch("listTags", &json!({}))?;
+        let preview = dispatch(&lib, "previewLibraryImport", &request)?;
+        assert_eq!(preview["imported"], 1);
+        assert_eq!(preview["updated"], 1);
+        assert_eq!(preview["playlists"], 1);
+        assert_eq!(preview["conflictCount"], 1);
+        assert_eq!(preview["conflicts"][0]["fields"], json!(["tags", "title"]));
+        assert_eq!(lib.dispatch("state", &json!({}))?, original);
+        assert_eq!(lib.dispatch("listTags", &json!({}))?, vocabulary);
+
+        let imported = dispatch(&lib, "importLibrary", &request)?;
+        assert_eq!(preview, imported);
+        let state = lib.dispatch("state", &json!({}))?;
+        let local = arr(&state["tracks"])
+            .iter()
+            .find(|track| track["title"] == "Curated")
+            .unwrap();
+        assert_eq!(local["artist"], "Performer");
+        assert_eq!(local["tags"], json!(["Local"]));
+        assert_eq!(lib.dispatch("listTags", &json!({}))?, vocabulary);
+
+        let imported = dispatch(
+            &lib,
+            "importLibrary",
+            &json!({"path": source, "overwriteConflicts": true}),
+        )?;
+        assert_eq!(imported["conflictCount"], 1);
+        assert_eq!(imported["updated"], 1);
+        assert_eq!(imported["playlists"], 0);
+        let state = lib.dispatch("state", &json!({}))?;
+        let overwritten = arr(&state["tracks"])
+            .iter()
+            .find(|track| track["title"] == "External")
+            .unwrap();
+        assert_eq!(overwritten["tags"], json!(["External tag"]));
+        Ok(())
+    }
+
+    #[test]
+    fn exports_multiple_selected_playlists_with_their_own_track_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let base = dir.path().canonicalize()?;
+        let lib = Library::open(&base.join("test.sqlite"))?;
+        let first = base.join("First.wav");
+        let second = base.join("Second.wav");
+        lib.dispatch(
+            "importLibraryData",
+            &json!({
+                "tracks": [{"path": first, "id": "one"}, {"path": second, "id": "two"},
+                    {"path": base.join("Unselected.wav")}],
+                "playlists": [
+                    {"id": "sets", "name": "Sets", "isFolder": true},
+                    {"name": "Opener", "parentId": "sets", "trackIds": ["one", "two"]},
+                    {"name": "Closer", "parentId": "sets", "trackIds": ["two", "one"]},
+                ],
+            }),
+        )?;
+        let state = lib.dispatch("state", &json!({}))?;
+        let playlists = arr(&state["playlists"]);
+        let selected = ["Closer", "Opener"].map(|name| {
+            &playlists
+                .iter()
+                .find(|playlist| playlist["name"] == name)
+                .unwrap()["id"]
+        });
+        for format in ["rekordbox", "traktor", "itunes", "csv"] {
+            let path = base.join("output");
+            let request = json!({"format": format, "path": path, "playlistIds": selected});
+            dispatch(&lib, "exportLibrary", &request)?;
+            let parsed = read_library(&path, Some(format))?;
+            assert_eq!(arr(&parsed["tracks"]).len(), 2, "{format}");
+            let playlists = arr(&parsed["playlists"]);
+            let start = usize::from(format != "csv");
+            assert_eq!(playlists.len(), 2 + start, "{format}");
+            if format != "csv" {
+                assert_eq!(playlists[0]["name"], "Sets");
+                assert_eq!(playlists[1]["parentId"], playlists[0]["id"]);
+                assert_eq!(playlists[2]["parentId"], playlists[0]["id"]);
+            }
+            assert_eq!(playlists[start]["name"], "Closer");
+            assert_eq!(playlists[start]["paths"], json!([second, first]));
+            assert_eq!(playlists[start + 1]["name"], "Opener");
+            assert_eq!(playlists[start + 1]["paths"], json!([first, second]));
+        }
+        for format in ["m3u", "serato", "virtualdj"] {
+            let request = json!({"format": format, "playlistIds": selected});
+            assert!(dispatch(&lib, "previewLibraryExport", &request).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn structured_reexports_reuse_playlist_folders_and_membership() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("First.wav");
+        let second = directory.path().join("Second.wav");
+        let producer = Library::open(&directory.path().join("producer.sqlite"))?;
+        producer.dispatch(
+            "importLibraryData",
+            &json!({
+                "tracks": [{"path": first, "id": "one"}, {"path": second, "id": "two"}],
+                "playlists": [
+                    {"id": "sets", "name": "Sets", "isFolder": true},
+                    {"name": "Set", "parentId": "sets", "trackIds": ["one"]},
+                ],
+            }),
+        )?;
+        let state = producer.dispatch("state", &json!({}))?;
+        let second = arr(&state["tracks"])
+            .iter()
+            .find(|track| track["title"] == "Second")
+            .unwrap()["id"]
+            .clone();
+        let set = arr(&state["playlists"])
+            .iter()
+            .find(|playlist| playlist["name"] == "Set")
+            .unwrap();
+        let initial_members = &set["trackIds"];
+        for (format, extension) in [("rekordbox", "xml"), ("traktor", "nml"), ("itunes", "xml")] {
+            let path = directory.path().join(format!("{format}.{extension}"));
+            let request = json!({"path": path, "format": format});
+            let library = Library::open(&directory.path().join(format!("{format}.sqlite")))?;
+
+            producer.dispatch(
+                "updatePlaylist",
+                &json!({"id": set["id"], "trackIds": initial_members}),
+            )?;
+            dispatch(&producer, "exportLibrary", &request)?;
+            let first = dispatch(&library, "importLibrary", &request)?;
+            assert_eq!(first["playlists"], 2, "{format}");
+            let original = library.dispatch("state", &json!({}))?;
+
+            producer.dispatch(
+                "updatePlaylist",
+                &json!({"id": set["id"], "trackIds": [second, initial_members[0]]}),
+            )?;
+            dispatch(&producer, "exportLibrary", &request)?;
+            let repeated = dispatch(&library, "importLibrary", &request)?;
+            assert_eq!(repeated["playlists"], 0, "{format}");
+            assert_eq!(repeated["playlistsUpdated"], 1, "{format}");
+            let updated = library.dispatch("state", &json!({}))?;
+            assert_eq!(arr(&updated["playlists"]).len(), 2, "{format}");
+            assert_eq!(
+                updated["playlists"][0], original["playlists"][0],
+                "{format}"
+            );
+            assert_eq!(
+                updated["playlists"][1]["id"], original["playlists"][1]["id"],
+                "{format}"
+            );
+            assert_eq!(
+                arr(&updated["playlists"][1]["trackIds"]).len(),
+                2,
+                "{format}"
+            );
         }
         Ok(())
     }

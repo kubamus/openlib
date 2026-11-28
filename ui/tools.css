@@ -89,3 +89,18 @@
   align-items: end;
   gap: 8px;
 }
+.tools-cue-waveform {
+  display: block;
+  width: 100%;
+  height: 34px;
+  margin-top: 6px;
+  background: rgb(255 255 255 / 0.05);
+  border-radius: 4px;
+}
+.tools-cue-pages {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}

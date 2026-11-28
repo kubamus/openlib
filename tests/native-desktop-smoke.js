@@ -79,6 +79,11 @@
         const track = tracks.find(track => track.peaks?.length > 0);
         if (!track) return false;
         assert(!Object.hasOwn(track, 'energy'), 'Analysis should not add an energy score.');
+        const workspace = await openlib.run('workspaceState');
+        const summary = workspace.tracks.find(item => item.id === track.id);
+        const overviews = await openlib.run('getTrackOverviews', { ids: [track.id] });
+        assert(summary.hasPeaks && !Object.hasOwn(summary, 'peaks') && overviews[track.id].length === track.peaks.length,
+          'The workspace should load track overviews on demand.');
         const detail = await openlib.run('getWaveform', {id: track.id});
         return detail.binsPerSecond === 100 && atob(detail.samples).length > 400;
       }, 'Background analysis did not produce a waveform');
@@ -281,6 +286,33 @@
       stepTrackShortcut('ArrowUp', document.body);
       await until(() => !player.paused && trackForm()?.dataset.trackId === track.id && !document.querySelector('#inspector').hidden,
         'The Previous shortcut did not play the previous track and reopen details');
+
+      trackForm().elements.comment.value = 'Saved on quit';
+      await window.openlibSaveDraft();
+      assert((await openlib.run('getTrack', { id: track.id })).comment === 'Saved on quit',
+        'The quit handler should store the active draft.');
+
+      await openlib.run('importLibraryData', { tracks: Array.from({ length: 220 }, (_, index) => ({
+        path: `${track.path}.window-test-${index}.wav`, title: `Window track ${index + 1}`,
+      })) });
+      document.querySelector('#sidebar [data-view="tracks"]').click();
+      const list = document.querySelector('#track-list');
+      const table = document.querySelector('#track-table');
+      await until(() => table.getAttribute('aria-rowcount') === '231', 'Large collection did not render');
+      assert(table.querySelectorAll('tr[data-id]').length < 100, 'The table should only build rows near the viewport.');
+      selectAll.click();
+      list.scrollTop = list.scrollHeight;
+      await until(() => table.querySelector('[aria-rowindex="231"]'), 'Scrolling did not render the last track');
+      assert(table.querySelector('[aria-rowindex="231"] input').checked && selectAll.checked,
+        'Select All should include tracks outside the viewport.');
+      selectAll.click();
+
+      document.querySelector('#quick-export').click();
+      document.querySelector('#dialog-actions [type=submit]').click();
+      await until(() => document.querySelector('#dialog-title').textContent === 'Export to Rekordbox XML',
+        'Rekordbox export preview did not open');
+      assert(document.querySelector('#dialog-body').textContent.includes('220 audio files could not be found'),
+        'The export preview should report missing audio before the file picker opens.');
 
       window.ipc.postMessage(JSON.stringify({kind: 'smokeReport'}));
     } catch (error) {

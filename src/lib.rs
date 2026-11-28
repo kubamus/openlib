@@ -46,14 +46,14 @@ impl Backend {
         ensure!(payload.is_object(), "A payload object is required.");
         let lib = &self.inner.library;
         match action {
-            "previewTagWrite" | "applyTagWrite" | "previewOrganize" | "applyOrganize" => {
-                filetools::dispatch(lib, action, &payload)
-            }
+            "previewTagWrite" | "applyTagWrite" | "previewOrganize" | "applyOrganize"
+            | "previewRelink" | "applyRelink" => filetools::dispatch(lib, action, &payload),
             "reconcileDuplicates" => duplicates::dispatch(lib, action, &payload),
-            "importLibrary" | "exportLibrary" => formats::dispatch(lib, action, &payload),
-            "analyzeTrack" | "loadDemo" | "generateCues" | "trackCover" | "trackCovers" => {
-                audio::dispatch(lib, action, &payload)
+            "importLibrary" | "previewLibraryImport" | "exportLibrary" | "previewLibraryExport" => {
+                formats::dispatch(lib, action, &payload)
             }
+            "analyzeTrack" | "loadDemo" | "generateCues" | "previewCues" | "applyCuePreview"
+            | "trackCover" | "trackCovers" => audio::dispatch(lib, action, &payload),
             action if history::ACTIONS.contains(&action) => {
                 history::dispatch(lib, action, &payload)
             }

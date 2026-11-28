@@ -115,7 +115,7 @@ fn tags(track: &Value, kind: TagType) -> Value {
     values.into()
 }
 
-fn stamp(path: &Path) -> Result<Value> {
+pub(crate) fn stamp(path: &Path) -> Result<Value> {
     let metadata = fs::symlink_metadata(path)?;
     ensure!(
         metadata.file_type().is_file(),
@@ -513,6 +513,168 @@ fn apply(lib: &Library, payload: &Value, options: Option<(&Path, &[&str])>) -> R
     Ok(json!({"completed": completed, "errors": errors}))
 }
 
+fn relink_root(payload: &Value) -> Result<PathBuf> {
+    let root = crate::library::path(&payload["root"])?.canonicalize()?;
+    ensure!(root.is_dir(), "Choose the new music folder.");
+    Ok(root)
+}
+
+fn path_parts(path: &str, windows: bool) -> Vec<String> {
+    path.split(|character| character == '/' || windows && character == '\\')
+        .filter(|part| !part.is_empty())
+        .map(|part| part.nfc().case_fold().collect())
+        .collect()
+}
+
+fn catalog_parts(path: &str) -> Vec<String> {
+    path_parts(path, !path.starts_with('/'))
+}
+
+fn preview_relink(lib: &Library, payload: &Value, root: &Path) -> Result<Value> {
+    let ids = payload["ids"]
+        .as_array()
+        .filter(|ids| !ids.is_empty() && ids.iter().all(Value::is_string))
+        .context("Select one or more missing tracks.")?;
+    let ids: HashSet<_> = ids.iter().filter_map(Value::as_str).collect();
+    let tracks = lib.dispatch("listTracks", &json!({}))?;
+    let tracks = tracks
+        .as_array()
+        .context("The library could not be read.")?;
+    let indexed: HashSet<_> = tracks
+        .iter()
+        .filter_map(|track| track["path"].as_str())
+        .map(|path| normalized(Path::new(path)))
+        .collect();
+    let sources: Vec<_> = tracks
+        .iter()
+        .filter(|track| track["id"].as_str().is_some_and(|id| ids.contains(id)))
+        .collect();
+    let mut entries = Vec::new();
+    let mut skipped = Vec::new();
+    let missing_names: HashSet<_> = sources
+        .iter()
+        .filter(|track| track["missing"] == true)
+        .filter_map(|track| catalog_parts(track["path"].as_str()?).pop())
+        .collect();
+    let mut files = HashMap::<_, Vec<_>>::new();
+    if !missing_names.is_empty() {
+        for entry in walkdir::WalkDir::new(root).min_depth(1) {
+            let entry = entry.with_context(|| format!("Could not scan {}.", root.display()))?;
+            if !entry.file_type().is_file() || !crate::library::is_audio(entry.path()) {
+                continue;
+            }
+            let Some(file_name) = entry.file_name().to_str() else {
+                continue;
+            };
+            let name: String = file_name.nfc().case_fold().collect();
+            if missing_names.contains(&name)
+                && let Some(path) = entry.path().to_str()
+            {
+                let relative = entry
+                    .path()
+                    .strip_prefix(root)?
+                    .to_str()
+                    .unwrap_or_default();
+                files
+                    .entry(name)
+                    .or_default()
+                    .push((path.to_owned(), path_parts(relative, cfg!(windows))));
+            }
+        }
+    }
+    for track in sources {
+        let source = string(&track["path"]);
+        let parts = catalog_parts(&source);
+        let skip = |reason| json!({"id": track["id"], "title": track["title"], "reason": reason});
+        if track["missing"] != true {
+            skipped.push(skip("The current audio file is available."));
+            continue;
+        }
+        let Some(candidates) = parts.last().and_then(|name| files.get(name)) else {
+            skipped.push(skip("No matching filename in the selected folder."));
+            continue;
+        };
+        let matches = |candidate: &[String]| {
+            parts
+                .iter()
+                .rev()
+                .zip(candidate.iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count()
+        };
+        let mut ranked = candidates
+            .iter()
+            .map(|(path, parts)| (matches(parts), path))
+            .collect::<Vec<_>>();
+        ranked.sort_unstable_by_key(|candidate| std::cmp::Reverse(candidate.0));
+        let (best, destination) = ranked[0];
+        if ranked.get(1).is_some_and(|(score, _)| *score == best) {
+            skipped.push(skip(
+                "Multiple files share this filename and folder layout.",
+            ));
+            continue;
+        }
+        if indexed.contains(&normalized(Path::new(destination))) {
+            skipped.push(skip(
+                "The replacement file already belongs to another track.",
+            ));
+            continue;
+        }
+        let Ok(signature) = stamp(Path::new(destination)) else {
+            skipped.push(skip("The replacement file could not be inspected."));
+            continue;
+        };
+        entries.push(
+            json!({"id": track["id"], "title": track["title"], "path": source,
+            "destination": destination, "stamp": signature}),
+        );
+    }
+    let mut destinations = HashMap::new();
+    for entry in &entries {
+        *destinations
+            .entry(normalized(Path::new(
+                entry["destination"].as_str().unwrap_or_default(),
+            )))
+            .or_insert(0) += 1;
+    }
+    entries.retain(|entry| {
+        let destination = normalized(Path::new(entry["destination"].as_str().unwrap_or_default()));
+        if destinations[&destination] == 1 {
+            return true;
+        }
+        skipped.push(json!({"id": entry["id"], "title": entry["title"],
+            "reason": "Several missing tracks point to the same replacement."}));
+        false
+    });
+    Ok(json!({"entries": entries, "skipped": skipped}))
+}
+
+fn apply_relink(lib: &Library, payload: &Value, root: &Path) -> Result<Value> {
+    ensure!(
+        payload["confirmed"] == true,
+        "Confirm the paths before relinking."
+    );
+    let chosen = payload["entries"]
+        .as_array()
+        .filter(|items| !items.is_empty())
+        .context("Preview and select tracks before relinking.")?;
+    let fresh = preview_relink(lib, payload, root)?;
+    let current: HashMap<_, _> = fresh["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some((entry["id"].as_str()?, entry)))
+        .collect();
+    let mut seen = HashSet::new();
+    ensure!(
+        chosen.iter().all(|entry| entry["id"].as_str().is_some_and(
+            |id| seen.insert(id) && current.get(id).is_some_and(|fresh| *fresh == entry)
+        )),
+        "The missing tracks or replacement files have changed. Refresh the preview."
+    );
+    lib.commit_relinks(chosen, root)
+}
+
 pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
     match action {
         "previewTagWrite" => preview(lib, payload, None),
@@ -526,6 +688,8 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
                 apply(lib, payload, options)
             }
         }
+        "previewRelink" => preview_relink(lib, payload, &relink_root(payload)?),
+        "applyRelink" => apply_relink(lib, payload, &relink_root(payload)?),
         _ => bail!("Unknown file tool: {action}"),
     }
 }

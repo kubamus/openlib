@@ -32,6 +32,9 @@ const REQUEST_LIMIT: usize = 128;
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Request {
+    CloseReady {
+        saved: bool,
+    },
     #[cfg(debug_assertions)]
     SmokeReport {
         error: Option<String>,
@@ -57,6 +60,7 @@ struct PickOptions {
 }
 
 enum DesktopEvent {
+    CloseReady(bool),
     LibraryDrained,
     SelectAll,
     #[cfg(debug_assertions)]
@@ -127,10 +131,12 @@ fn run() -> Result<()> {
         proxy.clone(),
         REQUEST_LIMIT,
     )?;
-    let (analysis, _) = start_worker("openlib-analysis", backend, proxy.clone(), 8)?;
+    let (analysis, _) = start_worker("openlib-analysis", backend.clone(), proxy.clone(), 8)?;
+    let (scans, _) = start_worker("openlib-scans", backend, proxy.clone(), 4)?;
     let actions = Rc::new(RefCell::new(Some(actions)));
     let requests = Rc::clone(&actions);
     let mut regular_worker = Some(regular_worker);
+    let mut close_pending = false;
     let quit = proxy.clone();
 
     let window = WindowBuilder::new()
@@ -185,6 +191,9 @@ fn run() -> Result<()> {
                 return;
             }
             match serde_json::from_str(request.body()) {
+                Ok(Request::CloseReady { saved }) => {
+                    let _ = messages.send_event(DesktopEvent::CloseReady(saved));
+                }
                 #[cfg(debug_assertions)]
                 Ok(Request::SmokeReport { error }) => {
                     if smoke {
@@ -201,10 +210,11 @@ fn run() -> Result<()> {
                         respond(&messages, id, Err(anyhow::anyhow!("OpenLib is closing.")));
                         return;
                     };
-                    let worker = if action == "analyzeTrack" && payload["background"] == true {
-                        &analysis
-                    } else {
-                        regular
+                    let worker = match action.as_str() {
+                        "analyzeTrack" if payload["background"] == true => &analysis,
+                        "duplicateGroups" if payload["audio"] == true => &scans,
+                        "previewRelink" => &scans,
+                        _ => regular,
                     };
                     enqueue(
                         worker,
@@ -252,6 +262,13 @@ fn run() -> Result<()> {
         let _keep_media_alive = &media;
         let _keep_menu_actions_alive = &menu_actions;
         *control = ControlFlow::Wait;
+        let preparing_close = matches!(
+            &event,
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            }
+        );
         let script = match event {
             #[cfg(debug_assertions)]
             Event::UserEvent(DesktopEvent::SmokeFinished(error)) if smoke => {
@@ -272,6 +289,17 @@ fn run() -> Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                if close_pending || regular_worker.is_none() {
+                    return;
+                }
+                close_pending = true;
+                "window.dispatchEvent(new Event('openlib:prepare-close'))".into()
+            }
+            Event::UserEvent(DesktopEvent::CloseReady(saved)) if close_pending => {
+                close_pending = false;
+                if !saved {
+                    return;
+                }
                 if let Some(worker) = regular_worker.take() {
                     // The regular worker finishes every accepted action before quitting.
                     // Analysis has its own worker and never holds the event loop open.
@@ -314,6 +342,9 @@ fn run() -> Result<()> {
             _ => return,
         };
         if let Err(error) = webview.evaluate_script(&script) {
+            if preparing_close {
+                close_pending = false;
+            }
             eprintln!("Could not deliver an OpenLib desktop event: {error}");
         }
     });

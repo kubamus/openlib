@@ -3,7 +3,10 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::collections::HashSet;
 
-pub(crate) fn merge_metadata(keeper: &Value, discarded: &[Value]) -> Value {
+mod fingerprint;
+pub(crate) use fingerprint::groups as fingerprint_groups;
+
+pub(crate) fn merge_metadata(keeper: &Value, discarded: &[Value], copy_timing: bool) -> Value {
     let mut result = keeper.clone();
     let mut tags = keeper["tags"].as_array().cloned().unwrap_or_default();
     for tag in discarded
@@ -16,14 +19,16 @@ pub(crate) fn merge_metadata(keeper: &Value, discarded: &[Value]) -> Value {
         }
     }
     result["tags"] = Value::Array(tags);
-    for field in ["cues", "grid"] {
-        if result[field].as_array().is_none_or(Vec::is_empty)
-            && let Some(value) = discarded
-                .iter()
-                .map(|track| &track[field])
-                .find(|value| value.as_array().is_some_and(|items| !items.is_empty()))
-        {
-            result[field] = value.clone();
+    if copy_timing {
+        for field in ["cues", "grid"] {
+            if result[field].as_array().is_none_or(Vec::is_empty)
+                && let Some(value) = discarded
+                    .iter()
+                    .map(|track| &track[field])
+                    .find(|value| value.as_array().is_some_and(|items| !items.is_empty()))
+            {
+                result[field] = value.clone();
+            }
         }
     }
     result
@@ -80,5 +85,11 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
         !distinct.contains(keeper) && distinct.len() == duplicates.len(),
         "Choose a distinct keeper and duplicate tracks."
     );
-    lib.reconcile_duplicates(keeper, &duplicates, payload["copyMetadata"] == true)
+    lib.reconcile_duplicate_review(
+        keeper,
+        &duplicates,
+        payload["copyMetadata"] == true,
+        payload["audio"] == true,
+        payload["copyTiming"] != false,
+    )
 }

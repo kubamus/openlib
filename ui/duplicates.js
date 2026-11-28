@@ -19,9 +19,12 @@
     const title = node("h2", { id: "duplicates-heading", textContent: "Review duplicates" });
     dialog.setAttribute("aria-labelledby", title.id);
     const close = node("button", { type: "button", textContent: "Close" });
+    const scanAudio = node("button", { type: "button", textContent: "Scan audio signatures" });
     const status = node("p", { className: "muted", role: "status", textContent: "Scanning duplicate tracks…" });
     const view = node("div", { className: "tools-body" });
-    dialog.append(node("header", {}, [title, close]), node("div", { className: "tools-body" }, [status, view]));
+    dialog.append(node("header", {}, [title, close]), node("div", { className: "tools-body" }, [
+      node("div", { className: "action-row" }, [scanAudio]), status, view,
+    ]));
     document.body.append(dialog);
     let busy = false;
     close.addEventListener("click", () => dialog.close());
@@ -46,7 +49,8 @@
 
       function renderGroup() {
         groupBody.replaceChildren();
-        const groupsTracks = groups[Number(groupSelect.value)].tracks;
+        const group = groups[Number(groupSelect.value)];
+        const groupsTracks = group.tracks;
         const preferred = groupsTracks.find(track => !track.missing) || groupsTracks[0];
         const choices = node("ul", { className: "tools-results" });
         for (const track of groupsTracks) {
@@ -66,21 +70,26 @@
           textContent: "Keep selected track and archive duplicates" });
         confirm.addEventListener("change", () => { merge.disabled = !confirm.checked; });
         const controls = node("div", { className: "action-row" }, [merge]);
-        groupBody.append(node("p", { className: "muted", textContent: "Choose the track to keep. Static playlists will point to it." }),
-          choices, node("label", { className: "tools-check" }, [metadata, "Copy tags and fill empty cue and beatgrid fields"]),
+        const matchDetail = group.method === "file"
+          ? "These files are identical. Static playlists will point to the track you keep."
+          : "Compare these versions before merging. Static playlists will point to the track you keep, and cue and beatgrid timing stays with its original version.";
+        const copyLabel = group.method === "file" ? "Copy tags and fill empty cue and beatgrid fields" : "Copy tags";
+        groupBody.append(node("p", { className: "muted", textContent: matchDetail }),
+          choices, node("label", { className: "tools-check" }, [metadata, copyLabel]),
           node("label", { className: "tools-check" }, [confirm, "Archive the other catalog entries and keep their files"]), controls);
         merge.addEventListener("click", async () => {
           if (busy || !confirm.checked) return;
           const keeperId = choices.querySelector("input:checked")?.value;
           if (!keeperId) return;
           const duplicateIds = groupsTracks.map(track => track.id).filter(id => id !== keeperId);
-          const inputs = [groupSelect, close, merge, ...groupBody.querySelectorAll("input")];
+          const inputs = [groupSelect, close, scanAudio, merge, ...groupBody.querySelectorAll("input")];
           busy = true;
           inputs.forEach(input => { input.disabled = true; });
           status.textContent = "Reconciling duplicates…";
           try {
             const result = await call("reconcileDuplicates", {
-              keeperId, duplicateIds, copyMetadata: metadata.checked, confirmed: true,
+              keeperId, duplicateIds, copyMetadata: metadata.checked, copyTiming: group.method === "file",
+              audio: group.method === "audio", confirmed: true,
             });
             const reviewed = new Set(duplicateIds);
             const remaining = groups.map(group => ({
@@ -102,10 +111,23 @@
       renderGroup();
     }
 
-    Promise.resolve().then(() => call("duplicateGroups", {})).then(groups => {
-      if (dialog.open) render(groups);
-    }).catch(error => {
-      if (dialog.open) status.textContent = error.message || String(error);
-    });
+    async function scan(audio = false) {
+      if (busy) return;
+      busy = true;
+      scanAudio.disabled = true;
+      view.replaceChildren();
+      status.textContent = audio ? "Scanning audio signatures. Large libraries can take a while." : "Scanning duplicate tracks…";
+      try {
+        const groups = await call("duplicateGroups", { audio });
+        if (dialog.open) render(groups);
+      } catch (error) {
+        if (dialog.open) status.textContent = error.message || String(error);
+      } finally {
+        busy = false;
+        scanAudio.disabled = false;
+      }
+    }
+    scanAudio.addEventListener("click", () => scan(true));
+    void scan();
   };
 })();

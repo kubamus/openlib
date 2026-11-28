@@ -425,11 +425,65 @@ pub(super) fn commit_file_move(db: &Connection, payload: &Value) -> Result<Value
 }
 
 impl Library {
+    pub(crate) fn commit_relinks(&self, entries: &[Value], root: &Path) -> Result<Value> {
+        self.transaction(true, |db| {
+            let mut changes = Vec::new();
+            let mut completed = Vec::new();
+            for entry in entries {
+                let identifier = id(&entry["id"])?;
+                let old = require(db, Tracks, identifier)?;
+                let source = Path::new(
+                    old["path"]
+                        .as_str()
+                        .context("The audio location is missing.")?,
+                );
+                let destination = Path::new(
+                    entry["destination"]
+                        .as_str()
+                        .context("The replacement location is missing.")?,
+                );
+                ensure!(
+                    old["path"] == entry["path"]
+                        && !source.is_file()
+                        && destination.starts_with(root)
+                        && destination
+                            .canonicalize()
+                            .as_deref()
+                            .is_ok_and(|path| path == destination)
+                        && crate::filetools::stamp(destination)
+                            .is_ok_and(|stamp| stamp == entry["stamp"]),
+                    "A source or replacement has changed. Refresh the preview."
+                );
+                let new_path = path_string(destination)?;
+                ensure!(
+                    by_path(db, &new_path)?.is_none(),
+                    "A replacement file already belongs to another track. Refresh the preview."
+                );
+                let updated = merge(&old, Object::from_iter([("path".into(), json!(new_path))]));
+                record(db, &mut changes, Tracks, Some(&old), Some(&updated))?;
+                completed.push(json!({"id": identifier, "title": old["title"], "path": new_path}));
+            }
+            history(db, &changes)?;
+            Ok(json!({"completed": completed, "errors": []}))
+        })
+    }
+
     pub fn reconcile_duplicates(
         &self,
         keeper: &str,
         duplicates: &[&str],
         copy_metadata: bool,
+    ) -> Result<Value> {
+        self.reconcile_duplicate_review(keeper, duplicates, copy_metadata, false, true)
+    }
+
+    pub(crate) fn reconcile_duplicate_review(
+        &self,
+        keeper: &str,
+        duplicates: &[&str],
+        copy_metadata: bool,
+        match_audio: bool,
+        copy_timing: bool,
     ) -> Result<Value> {
         let selected = self.transaction(false, |db| {
             std::iter::once(keeper)
@@ -441,27 +495,34 @@ impl Library {
             !selected.iter().any(|track| truthy(&track["archived"])),
             "An entry has already been archived. Scan for duplicates again."
         );
-        ensure!(
-            duplicate_groups(&selected).iter().any(|group| {
+        let signatures: Vec<_> = selected
+            .iter()
+            .map(|track| track["path"].as_str().and_then(file_signature))
+            .collect();
+        let matches = duplicate_groups(&selected, match_audio);
+        let matched = matches
+            .iter()
+            .find(|group| {
                 group["tracks"]
                     .as_array()
                     .is_some_and(|tracks| tracks.len() == selected.len())
-            }),
-            "The chosen tracks are no longer in the same duplicate group."
-        );
+            })
+            .context("The chosen tracks are no longer in the same duplicate group.")?;
+        let copy_timing = copy_timing && matched["method"] == "file";
 
         self.transaction(true, |db| {
-            for old in &selected {
+            for (old, signature) in selected.iter().zip(signatures) {
                 let current = require(db, Tracks, id(&old["id"])?)?;
                 ensure!(
-                    equal(old, &current),
+                    equal(old, &current)
+                        && current["path"].as_str().and_then(file_signature) == signature,
                     "The tracks changed during review. Scan for duplicates again."
                 );
             }
             let mut changes = Vec::new();
             let archived = &selected[1..];
             if copy_metadata {
-                let merged = crate::duplicates::merge_metadata(&selected[0], archived);
+                let merged = crate::duplicates::merge_metadata(&selected[0], archived, copy_timing);
                 record(db, &mut changes, Tracks, Some(&selected[0]), Some(&merged))?;
             }
             for track in archived {

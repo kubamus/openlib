@@ -21,7 +21,7 @@
 
   const toolDefinitions = [
     ["recipes", "Clean up tags", "Preview tag changes before you apply them."],
-    ["cues", "Cue generator", "Use a template to put hot cues and loops on the beat."],
+    ["cues", "Cue generator", "Preview where a template places hot cues and loops."],
     ["mix", "Mixable tracks", "Find tracks with compatible keys and similar BPM."],
     ["setlist", "Set list matcher", "Paste a set list or CSV to find tracks in your library."],
   ];
@@ -59,6 +59,42 @@
 
   function trackName(track) {
     return [track.artist, track.title].filter(Boolean).join(" · ");
+  }
+
+  function cueTime(seconds) {
+    const milliseconds = Math.round(seconds * 1000);
+    const remainder = (milliseconds % 60000 / 1000).toFixed(3).padStart(6, "0");
+    return `${Math.floor(milliseconds / 60000)}:${remainder}`;
+  }
+
+  function cueWaveform(peaks, duration, markers) {
+    const canvas = element("canvas", { className: "tools-cue-waveform", width: 864, height: 72 });
+    canvas.setAttribute("aria-hidden", "true");
+    const context = canvas.getContext("2d");
+    if (!context) return canvas;
+    const { width, height } = canvas;
+    const middle = height / 2;
+    context.fillStyle = "rgba(190, 200, 215, 0.55)";
+    if (peaks?.length) {
+      const step = width / peaks.length;
+      peaks.forEach((peak, index) => {
+        const half = Math.max(1, Math.min(1, peak) * (middle - 3));
+        context.fillRect(index * step, middle - half, Math.max(1, step - 0.5), half * 2);
+      });
+    } else {
+      context.fillRect(0, middle, width, 1);
+    }
+    const position = time => Math.min(width - 2, Math.max(0, time / duration * width));
+    for (const marker of markers) {
+      const start = position(marker.time);
+      if (marker.end != null) {
+        context.fillStyle = "rgba(239, 179, 91, 0.26)";
+        context.fillRect(start, 0, position(marker.end) - start, height);
+      }
+      context.fillStyle = "#efb35b";
+      context.fillRect(start, 0, 2, height);
+    }
+    return canvas;
   }
 
   window.openLibraryTools = function openLibraryTools({
@@ -221,25 +257,37 @@
 
     function cueForm() {
       const eligible = tracks.filter(track => !track.archived);
+      const byId = new Map(tracks.map(track => [track.id, track]));
       const scope = options([
         ...(selectedIds.length ? [["selection", `Selected tracks (${selectedIds.length})`]] : []),
         ["library", `All active tracks (${eligible.length})`],
       ]);
       const units = options([["beats", "Beats"], ["seconds", "Seconds"]]);
+      const anchor = options([
+        ["start", "Track start / first beat"], ["end", "Track end (use negative offsets)"], ["cue", "Named cue"],
+      ]);
+      const anchorName = element("input", { type: "text", placeholder: "Cue name" });
+      const anchorNameField = field("Existing cue name", anchorName);
+      anchorNameField.hidden = true;
+      anchor.addEventListener("change", () => {
+        anchorNameField.hidden = anchor.value !== "cue";
+        invalidateResults();
+      });
       const overwrite = element("input", { type: "checkbox" });
       const template = element("div", { className: "tools-body" });
       const rows = [];
       const add = button("Add marker", () => addMarker("", rows.length * 16));
       function addMarker(nameValue, offsetValue) {
         const name = element("input", { type: "text", value: nameValue });
-        const offset = element("input", { type: "number", value: String(offsetValue), step: "any" });
+        const offset = element("input", { type: "number", value: String(offsetValue), step: "any", required: true });
         const length = element("input", { type: "number", min: "0", step: "any", placeholder: "None" });
         const entry = { name, offset, length };
         const remove = button("Remove", () => {
           rows.splice(rows.indexOf(entry), 1);
           row.remove();
           add.disabled = false;
-          generate.disabled = !rows.length || !eligible.length;
+          preview.disabled = !rows.length || !eligible.length;
+          invalidateResults();
         });
         const row = element("div", { className: "tools-cue-row" }, [
           field("Name", name), field("Offset", offset), field("Loop length", length), remove,
@@ -247,31 +295,105 @@
         rows.push(entry);
         template.append(row);
         add.disabled = rows.length >= 8;
-        generate.disabled = !eligible.length;
+        preview.disabled = !eligible.length;
+        invalidateResults();
       }
-      const generate = button("Generate cues", () => {
+      for (const input of [scope, units, anchorName, overwrite, template]) {
+        input.addEventListener("input", invalidateResults);
+      }
+      const preview = button("Preview cues", () => {
+        if (anchor.value === "cue" && !anchorName.value.trim()) {
+          status.textContent = "Enter the cue name to use as an anchor.";
+          anchorName.focus();
+          return;
+        }
+        if (rows.some(({ offset, length }) => !offset.reportValidity() || !length.reportValidity())) return;
         const markers = rows.map(({ name, offset, length }, slot) => ({
           name: name.value.trim() || `Cue ${slot + 1}`, offset: Number(offset.value),
           units: units.value, slot, ...(length.value && { length: Number(length.value) }),
         }));
         resetResults();
-        run("generateCues", {
+        const request = {
           ids: scope.value === "selection" ? selectedIds : eligible.map(track => track.id),
-          template: markers, overwrite: overwrite.checked,
-        }, async result => {
-          status.textContent = `${result.generated} cues generated across ${result.updated} tracks`;
-          for (const item of result.skipped || []) {
-            const track = tracks.find(track => track.id === item.id);
-            results.append(line(track ? trackName(track) : "Skipped track", item.reason, null));
+          template: markers, overwrite: overwrite.checked, anchor: anchor.value,
+          anchorName: anchorName.value.trim(),
+        };
+        run("previewCues", request, result => {
+          const { entries, skipped, stamp } = result;
+          const selected = new Set(entries.map(item => item.id));
+          const cueCount = entries.reduce((count, item) => count + item.markers.length, 0);
+          status.textContent = `${cueCount} proposed cues across ${entries.length} tracks · ${skipped.length} skipped`;
+          const apply = entries.length ? resultButton("Apply cues to checked tracks", () =>
+            run("applyCuePreview", { ...request, stamp, selectedIds: [...selected] }, async applied => {
+              resetResults();
+              status.textContent = `${applied.generated} cues added across ${applied.updated} tracks. Undo is available in the library.`;
+              if (applied.updated) await onChanged();
+            }, apply)) : null;
+          const items = [...entries, ...skipped];
+          const pageSize = 25;
+          let page = 0;
+          function drawPage() {
+            results.replaceChildren();
+            const pendingOverviews = new Map();
+            for (const item of items.slice(page * pageSize, (page + 1) * pageSize)) {
+              const track = byId.get(item.id);
+              const title = track ? trackName(track) : "Unavailable track";
+              if (item.reason) {
+                results.append(line(title, item.reason, null));
+                continue;
+              }
+              const include = element("input", { type: "checkbox", checked: selected.has(item.id) });
+              include.setAttribute("aria-label", `Apply cues to ${title}`);
+              include.addEventListener("change", () => {
+                if (include.checked) selected.add(item.id);
+                else selected.delete(item.id);
+                apply.disabled = !selected.size;
+              });
+              const details = item.markers.map(marker => marker.end == null
+                ? `${marker.name} at ${cueTime(marker.time)}`
+                : `${marker.name} from ${cueTime(marker.time)} to ${cueTime(marker.end)}`);
+              if (item.replaced) details.unshift(`Replaces ${item.replaced} existing cues or loops`);
+              const row = line(title, details.join(" · "), include);
+              if (item.duration > 0) {
+                const canvas = cueWaveform(track?.peaks, item.duration, item.markers);
+                row.firstElementChild.append(canvas);
+                if (track?.hasPeaks && !track.peaks) pendingOverviews.set(item.id, { canvas, item });
+              }
+              results.append(row);
+            }
+            if (pendingOverviews.size) {
+              call("getTrackOverviews", { ids: [...pendingOverviews.keys()] }).then(overviews => {
+                for (const [id, { canvas, item }] of pendingOverviews) {
+                  if (canvas.isConnected && overviews[id]) {
+                    canvas.replaceWith(cueWaveform(overviews[id], item.duration, item.markers));
+                  }
+                }
+              }).catch(() => {});
+            }
+            if (items.length > pageSize) {
+              previous.disabled = page === 0;
+              next.disabled = (page + 1) * pageSize >= items.length;
+              pageLabel.textContent = `${page * pageSize + 1}–${Math.min((page + 1) * pageSize, items.length)} of ${items.length}`;
+            }
+            results.scrollTop = 0;
           }
-          if (result.updated) await onChanged();
-        }, generate);
+          const changePage = delta => { page += delta; drawPage(); };
+          const previous = button("Previous page", () => changePage(-1));
+          const next = button("Next page", () => changePage(1));
+          const pageLabel = element("span", { className: "muted", role: "status" });
+          if (items.length > pageSize) {
+            const pagination = element("div", { className: "tools-cue-pages" }, [previous, pageLabel, next]);
+            pagination.dataset.resultAction = "true";
+            controls.prepend(pagination);
+          }
+          drawPage();
+        }, preview);
       }, true);
       addMarker("Start", 0);
       addMarker("Mix in", 16);
-      content.append(field("Apply to", scope), field("Offset units", units), template,
+      content.append(field("Apply to", scope), field("Anchor", anchor), anchorNameField, field("Offset units", units), template,
         element("label", { className: "tools-check" }, [overwrite, "Replace existing cue points"]));
-      controls.append(add, generate);
+      controls.append(add, preview);
     }
 
     function setListForm() {

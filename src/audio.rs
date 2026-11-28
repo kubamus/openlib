@@ -12,6 +12,7 @@ use lofty::{
 };
 use rustfft::{FftPlanner, num_complex::Complex32};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashSet, VecDeque},
     f64::consts::TAU,
@@ -278,6 +279,12 @@ impl Waveform {
 
 pub(crate) fn decode_first_audio(path: &Path) -> Result<()> {
     decode(path, true).map(|_| ())
+}
+
+pub(crate) fn fingerprint_samples(path: &Path) -> Result<(Vec<f32>, f64, f64)> {
+    let waveform = decode(path, false)?;
+    let duration = waveform.duration();
+    Ok((waveform.metadata, waveform.rate, duration))
 }
 
 fn decode(path: &Path, first_packet: bool) -> Result<Waveform> {
@@ -596,6 +603,24 @@ fn musical_key(samples: &[f32], rate: f64) -> Option<(String, f64)> {
 }
 
 fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
+    let fields = payload
+        .get("reanalyze")
+        .map(|fields| {
+            let fields = fields
+                .as_array()
+                .filter(|fields| !fields.is_empty())
+                .context("Select BPM, key or beatgrid for re-analysis.")?;
+            fields
+                .iter()
+                .map(|field| {
+                    field
+                        .as_str()
+                        .filter(|field| matches!(*field, "bpm" | "key" | "grid"))
+                        .context("Re-analysis supports BPM, key and beatgrid.")
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()?;
     let generation = lib.analysis_generation();
     let id = payload["id"].as_str().context("Track ID is required.")?;
     let track = lib.dispatch("getTrack", &json!({"id": id}))?;
@@ -611,30 +636,43 @@ fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
     let waveform = decode(path, false)
         .with_context(|| format!("Could not decode {} for audio analysis.", path.display()))?;
     let existing_bpm = number(&track["bpm"]).unwrap_or(0.0);
-    let grid_empty = array(&track["grid"]).is_empty();
+    let wants = |field, default| {
+        fields
+            .as_ref()
+            .map_or(default, |fields| fields.contains(&field))
+    };
+    let bpm_wanted = wants("bpm", existing_bpm == 0.0);
+    let grid_wanted = wants("grid", array(&track["grid"]).is_empty());
+    let key_wanted = wants("key", track["key"].as_str().unwrap_or_default().is_empty());
     let mut changes = json!({"peaks": waveform.overview()});
-    if (existing_bpm == 0.0 || grid_empty)
-        && let Some((bpm, anchor)) = tempo(&waveform.metadata, waveform.rate, existing_bpm)
+    let hint = if bpm_wanted { 0.0 } else { existing_bpm };
+    if (bpm_wanted || grid_wanted)
+        && let Some((bpm, anchor)) = tempo(&waveform.metadata, waveform.rate, hint)
     {
-        if existing_bpm == 0.0 {
+        if bpm_wanted {
             changes["bpm"] = json!(bpm);
         }
-        if grid_empty {
-            changes["grid"] = json!([{"time": anchor, "bpm": if existing_bpm == 0.0 { bpm } else { existing_bpm }, "beat": 1}]);
+        if grid_wanted {
+            changes["grid"] =
+                json!([{"time": anchor, "bpm": if hint > 0.0 { hint } else { bpm }, "beat": 1}]);
         }
     }
     if number(&track["duration"]).unwrap_or(0.0) == 0.0 {
         changes["duration"] = json!(waveform.duration());
     }
     let mut confidence = None;
-    if track["key"].as_str().unwrap_or_default().is_empty()
-        && let Some((key, score)) = musical_key(&waveform.metadata, waveform.rate)
-    {
+    if key_wanted && let Some((key, score)) = musical_key(&waveform.metadata, waveform.rate) {
         changes["key"] = json!(key);
         confidence = Some(score);
     }
-    let background = payload["background"] == true && payload["recordUndo"] != true;
-    let (saved, committed) = lib.save_analysis(
+    let unresolved: Vec<_> = fields
+        .iter()
+        .flatten()
+        .filter(|&&field| changes.get(field).is_none())
+        .collect();
+    let background =
+        fields.is_none() && payload["background"] == true && payload["recordUndo"] != true;
+    let (saved, committed) = lib.save_analysis_with_replacements(
         id,
         location,
         signature,
@@ -644,10 +682,11 @@ fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
         RESOLUTION,
         &waveform.bins,
         background,
+        fields.as_deref().map(|fields| (fields, &track)),
     )?;
     Ok(
         json!({"peaks": saved["peaks"], "bpm": saved["bpm"], "grid": saved["grid"], "duration": saved["duration"],
-        "key": saved["key"], "keyConfidence": confidence, "changes": committed}),
+        "key": saved["key"], "keyConfidence": confidence, "changes": committed, "unresolved": unresolved}),
     )
 }
 
@@ -769,6 +808,19 @@ struct CueRow<'a> {
     row: &'a Value,
 }
 
+fn beat_at_time(grid: &[(f64, f64)], time: f64) -> f64 {
+    let mut beat = 0.0;
+    for pair in grid.windows(2) {
+        let [current, following] = [pair[0], pair[1]];
+        if time < following.0 {
+            return beat + (time - current.0) * current.1 / 60.0;
+        }
+        beat += (following.0 - current.0) * current.1 / 60.0;
+    }
+    let (end, bpm) = grid[grid.len() - 1];
+    beat + (time - end) * bpm / 60.0
+}
+
 fn beat_position(grid: &[(f64, f64)], mut beat: f64) -> f64 {
     for pair in grid.windows(2) {
         let [current, following] = [pair[0], pair[1]];
@@ -782,14 +834,14 @@ fn beat_position(grid: &[(f64, f64)], mut beat: f64) -> f64 {
     time + beat * 60.0 / bpm
 }
 
-fn generate_cues(lib: &Library, payload: &Value) -> Result<Value> {
+fn generate_cues(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
     let rows = array(&payload["template"]);
     ensure!(
         (1..=32).contains(&rows.len()),
         "Provide between 1 and 32 cue template rows."
     );
     let mut template = Vec::with_capacity(rows.len());
-    let timing = "Cue offsets and loop lengths must be finite and nonnegative.";
+    let timing = "Use finite cue offsets and finite, nonnegative loop lengths.";
     for row in rows {
         let offset = number(&row["offset"]).context(timing)?;
         let length = if row["length"].is_null() || row["length"] == "" {
@@ -797,10 +849,7 @@ fn generate_cues(lib: &Library, payload: &Value) -> Result<Value> {
         } else {
             number(&row["length"]).context(timing)?
         };
-        ensure!(
-            offset >= 0.0 && length >= 0.0 && (offset + length).is_finite(),
-            "{timing}"
-        );
+        ensure!(length >= 0.0 && (offset + length).is_finite(), "{timing}");
         let beats = match row["units"].as_str().unwrap_or("beats") {
             "beats" => true,
             "seconds" => false,
@@ -829,6 +878,12 @@ fn generate_cues(lib: &Library, payload: &Value) -> Result<Value> {
         !ids.is_empty() && ids.iter().all(Value::is_string),
         "Select tracks for cue generation."
     );
+    let anchor = payload["anchor"].as_str().unwrap_or("start");
+    let cue_name = payload["anchorName"].as_str().unwrap_or("").trim();
+    ensure!(
+        matches!(anchor, "start" | "end" | "cue") && (anchor != "cue" || !cue_name.is_empty()),
+        "Choose a cue anchor. Enter its name when anchoring to an existing cue."
+    );
     let state = lib.dispatch("listTracks", &json!({}))?;
     let tracks: std::collections::HashMap<_, _> = array(&state)
         .iter()
@@ -836,7 +891,7 @@ fn generate_cues(lib: &Library, payload: &Value) -> Result<Value> {
         .collect();
     let mut skipped = Vec::new();
     let mut updates = Vec::new();
-    let mut generated = 0;
+    let mut entries = Vec::new();
     let mut seen = HashSet::new();
     for id in ids
         .iter()
@@ -847,6 +902,10 @@ fn generate_cues(lib: &Library, payload: &Value) -> Result<Value> {
             skipped.push(json!({"id": id, "reason": "Track could not be found."}));
             continue;
         };
+        if action != "generateCues" && track["archived"] == true {
+            skipped.push(json!({"id": id, "reason": "Track is archived."}));
+            continue;
+        }
         let existing = array(&track["cues"]);
         let mut cues = if payload["overwrite"] == true {
             Vec::new()
@@ -867,7 +926,29 @@ fn generate_cues(lib: &Library, payload: &Value) -> Result<Value> {
             grid.push((0.0, bpm));
         }
         let duration = number(&track["duration"]).unwrap_or(0.0);
-        let mut additions = 0;
+        let anchor_time = match anchor {
+            "end" if duration > 0.0 => Some(duration),
+            "cue" => existing
+                .iter()
+                .filter(|cue| {
+                    cue["name"]
+                        .as_str()
+                        .is_some_and(|name| name.trim() == cue_name)
+                })
+                .filter_map(|cue| number(&cue["time"]))
+                .min_by(f64::total_cmp),
+            _ => None,
+        };
+        if anchor != "start" && anchor_time.is_none() {
+            let reason = if anchor == "end" {
+                "Track duration is unknown."
+            } else {
+                "Named anchor cue was not found."
+            };
+            skipped.push(json!({"id": id, "reason": reason}));
+            continue;
+        }
+        let first_addition = cues.len();
         for CueRow {
             offset,
             length,
@@ -876,18 +957,23 @@ fn generate_cues(lib: &Library, payload: &Value) -> Result<Value> {
             row,
         } in &template
         {
-            let mut start = *offset;
-            let mut end = offset + length;
+            let mut start = anchor_time.unwrap_or(0.0) + offset;
+            let mut end = start + length;
             if *beats {
                 if grid.is_empty() {
                     continue;
                 }
-                start = beat_position(&grid, start);
-                end = beat_position(&grid, end);
+                let anchor_beat = anchor_time.map_or(0.0, |time| beat_at_time(&grid, time));
+                start = beat_position(&grid, anchor_beat + offset);
+                end = beat_position(&grid, anchor_beat + offset + length);
             }
+            let start = round(start, 10000.0);
+            let end = round(end, 10000.0);
             if !start.is_finite()
                 || !end.is_finite()
+                || start < 0.0
                 || duration > 0.0 && (start >= duration || end > duration)
+                || *length > 0.0 && end <= start
             {
                 continue;
             }
@@ -897,7 +983,7 @@ fn generate_cues(lib: &Library, payload: &Value) -> Result<Value> {
             }) {
                 continue;
             }
-            let mut cue = json!({"name": row["name"].as_str().unwrap_or_default(), "time": round(start, 10000.0), "type": "cue"});
+            let mut cue = json!({"name": row["name"].as_str().unwrap_or_default(), "time": start, "type": "cue"});
             if let Some(slot) = slot {
                 cue["slot"] = json!(slot);
             }
@@ -906,15 +992,22 @@ fn generate_cues(lib: &Library, payload: &Value) -> Result<Value> {
             }
             if *length > 0.0 {
                 cue["type"] = json!("loop");
-                cue["end"] = json!(round(end, 10000.0));
+                cue["end"] = json!(end);
             }
             cues.push(cue);
-            additions += 1;
         }
-        if additions > 0 && cues != existing {
-            updates
-                .push(json!({"id": id, "before": {"cues": existing}, "changes": {"cues": cues}}));
-            generated += additions;
+        if cues.len() > first_addition && cues != existing {
+            let before = ["path", "archived", "cues", "grid", "bpm", "duration"]
+                .into_iter()
+                .map(|field| (field.to_owned(), track[field].clone()))
+                .collect::<serde_json::Map<_, _>>();
+            entries.push(json!({
+                "id": id,
+                "duration": duration,
+                "markers": &cues[first_addition..],
+                "replaced": existing.len() - first_addition,
+            }));
+            updates.push(json!({"id": id, "before": before, "changes": {"cues": cues}}));
         } else {
             let reason = if grid.is_empty() && template.iter().all(|row| row.beats) {
                 "No usable beatgrid or tempo."
@@ -924,10 +1017,49 @@ fn generate_cues(lib: &Library, payload: &Value) -> Result<Value> {
             skipped.push(json!({"id": id, "reason": reason}));
         }
     }
-    if !updates.is_empty() {
-        lib.dispatch("updateTrackChanges", &json!({"updates": updates}))?;
+    let stamp = || -> Result<String> {
+        let mut hasher = Sha256::new();
+        serde_json::to_writer(&mut hasher, &updates)?;
+        serde_json::to_writer(&mut hasher, &skipped)?;
+        Ok(format!("{:x}", hasher.finalize()))
+    };
+    if action == "previewCues" {
+        return Ok(json!({"entries": entries, "skipped": skipped, "stamp": stamp()?}));
     }
-    Ok(json!({"updated": updates.len(), "generated": generated, "skipped": skipped}))
+    let selected = if action == "applyCuePreview" {
+        ensure!(
+            payload["stamp"].as_str() == Some(stamp()?.as_str()),
+            "A track changed since this preview. Refresh the preview and try again."
+        );
+        let selected = payload["selectedIds"]
+            .as_array()
+            .context("Select tracks from the cue preview.")?;
+        let selection: HashSet<_> = selected.iter().filter_map(Value::as_str).collect();
+        ensure!(
+            !selection.is_empty() && selection.len() == selected.len(),
+            "Select tracks from the cue preview."
+        );
+        updates.retain(|item| item["id"].as_str().is_some_and(|id| selection.contains(id)));
+        entries.retain(|item| item["id"].as_str().is_some_and(|id| selection.contains(id)));
+        ensure!(
+            updates.len() == selection.len(),
+            "Select tracks from the cue preview."
+        );
+        updates
+    } else {
+        updates
+    };
+    let generated: usize = entries
+        .iter()
+        .map(|entry| array(&entry["markers"]).len())
+        .sum();
+    let updated = if selected.is_empty() {
+        0
+    } else {
+        let result = lib.dispatch("updateTrackChanges", &json!({"updates": selected}))?;
+        array(&result).len()
+    };
+    Ok(json!({"updated": updated, "generated": generated, "skipped": skipped}))
 }
 
 fn image_mime(data: &[u8]) -> Option<&'static str> {
@@ -1040,7 +1172,7 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
     match action {
         "analyzeTrack" => analyze(lib, payload),
         "loadDemo" => load_demo(lib, payload),
-        "generateCues" => generate_cues(lib, payload),
+        "generateCues" | "previewCues" | "applyCuePreview" => generate_cues(lib, action, payload),
         "trackCover" => {
             let id = payload["id"]
                 .as_str()
@@ -1070,5 +1202,117 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
             Ok(result.into())
         }
         _ => bail!("Unsupported audio action: {action}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_reanalysis_replaces_only_requested_fields() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("Pulse.wav");
+        write_demo(&path, 118, 43, 0)?;
+        let lib = Library::open(&directory.path().join("catalog.sqlite"))?;
+        let grid = json!([{"time": 1.25, "bpm": 86, "beat": 1}]);
+        lib.dispatch(
+            "importLibraryData",
+            &json!({"tracks": [{"path": path, "bpm": 86, "grid": grid, "key": "8A"}]}),
+        )?;
+        let state = lib.dispatch("state", &json!({}))?;
+        let id = &state["tracks"][0]["id"];
+        let normal = dispatch(&lib, "analyzeTrack", &json!({"id": id}))?;
+        assert_eq!(normal["bpm"].as_f64(), Some(86.0));
+        assert_eq!(normal["grid"], grid);
+
+        let bpm_only = dispatch(
+            &lib,
+            "analyzeTrack",
+            &json!({"id": id, "reanalyze": ["bpm"]}),
+        )?;
+        let detected = bpm_only["bpm"]
+            .as_f64()
+            .context("Expected a detected tempo.")?;
+        assert!((detected - 118.0).abs() < 2.0);
+        assert_eq!(bpm_only["grid"], grid);
+        assert_eq!(bpm_only["key"], "8A");
+
+        let replaced = dispatch(
+            &lib,
+            "analyzeTrack",
+            &json!({"id": id, "reanalyze": ["grid", "bpm"]}),
+        )?;
+        assert_eq!(replaced["unresolved"], json!([]));
+        assert_ne!(replaced["grid"], grid);
+        assert_eq!(replaced["grid"][0]["bpm"].as_f64(), Some(detected));
+        assert_eq!(replaced["key"], "8A");
+        lib.dispatch("undo", &json!({}))?;
+        assert_eq!(lib.dispatch("getTrack", &json!({"id": id}))?["grid"], grid);
+        Ok(())
+    }
+
+    #[test]
+    fn cue_preview_uses_named_anchors_and_rejects_stale_grids() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let lib = Library::open(&directory.path().join("catalog.sqlite"))?;
+        let drop = json!({"name": "Drop", "time": 8.0, "slot": 0, "type": "cue"});
+        let tracks: Vec<_> = ["First.wav", "Second.wav"]
+            .into_iter()
+            .map(|name| {
+                json!({
+                    "path": directory.path().join(name), "duration": 20.0,
+                    "cues": [drop], "grid": [{"time": 0, "bpm": 120}, {"time": 6, "bpm": 60}]
+                })
+            })
+            .collect();
+        lib.dispatch("importLibraryData", &json!({"tracks": tracks}))?;
+        let state = lib.dispatch("state", &json!({}))?;
+        let ids: Vec<_> = array(&state["tracks"])
+            .iter()
+            .map(|track| &track["id"])
+            .collect();
+        let mut request = json!({
+            "ids": ids, "anchor": "cue", "anchorName": "Drop",
+            "template": [{"name": "Mix in", "offset": -4, "length": 3, "slot": 1}]
+        });
+        let preview = dispatch(&lib, "previewCues", &request)?;
+        assert_eq!(array(&preview["entries"]).len(), 2);
+        assert_eq!(preview["entries"][0]["markers"][0]["time"], 5.0);
+        assert_eq!(preview["entries"][0]["markers"][0]["end"], 7.0);
+        assert_eq!(
+            lib.dispatch("getTrack", &json!({"id": ids[0]}))?["cues"],
+            json!([drop])
+        );
+
+        request["stamp"] = preview["stamp"].clone();
+        request["selectedIds"] = json!([ids[0]]);
+        lib.dispatch(
+            "updateTrack",
+            &json!({"id": ids[0], "changes": {"grid": [{"time": 0, "bpm": 90}]}}),
+        )?;
+        assert!(dispatch(&lib, "applyCuePreview", &request).is_err());
+        assert_eq!(
+            lib.dispatch("getTrack", &json!({"id": ids[0]}))?["cues"],
+            json!([drop])
+        );
+
+        request["stamp"] = dispatch(&lib, "previewCues", &request)?["stamp"].clone();
+        let result = dispatch(&lib, "applyCuePreview", &request)?;
+        assert_eq!(result["updated"], 1);
+        assert_eq!(
+            array(&lib.dispatch("getTrack", &json!({"id": ids[0]}))?["cues"]).len(),
+            2
+        );
+        assert_eq!(
+            lib.dispatch("getTrack", &json!({"id": ids[1]}))?["cues"],
+            json!([drop])
+        );
+        lib.dispatch("undo", &json!({}))?;
+        assert_eq!(
+            lib.dispatch("getTrack", &json!({"id": ids[0]}))?["cues"],
+            json!([drop])
+        );
+        Ok(())
     }
 }

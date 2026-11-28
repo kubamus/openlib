@@ -31,7 +31,7 @@ The smoke test exercises the macOS window with a disposable library and generate
 
 ## Supported interchange
 
-OpenLib reads and writes Rekordbox XML, Traktor NML, VirtualDJ database XML, Apple Music/iTunes XML, M3U/M3U8, CSV and legacy Serato crate files. Serato crates carry ordered file references. VirtualDJ XML carries track data, and M3U carries playlist order. The export result describes fields a target format cannot carry. For direct device use, validate the exported file with a copy of your destination library first.
+OpenLib reads and writes Rekordbox XML, Traktor NML, VirtualDJ database XML, Apple Music/iTunes XML, M3U/M3U8, CSV and legacy Serato crate files. Serato crates carry ordered file references. VirtualDJ XML carries track data, and M3U carries playlist order. Review the track count, unavailable audio paths and format limitations before saving an export. The import preview shows changes and conflicting fields. Existing field values are kept by default, and importing the same source file updates previously imported playlists.
 
 Rekordbox XML carries supported track fields, cues and beatgrids in their standard XML fields. OpenLib adds custom tags and other extended metadata after your existing text in the Rekordbox **Comments** column. Keep the `OpenLib metadata v1` line intact if you plan to import that XML back into OpenLib.
 
@@ -42,12 +42,12 @@ Run `./scripts/package-macos.sh` on macOS to create `dist/OpenLib.app` for the h
 ## Library workflows
 
 - Browse, search, filter and bulk-edit tracks. Build manual or rule-based playlists, organize folders and favorites, compare playlists and save a revised order.
-- Click **Next** in the deck or press **⌘⌥↓** to play the next track and open its details. Press **⌘⌥↑** for the previous track. OpenLib saves changed metadata when you close details or switch tracks.
+- Click **Next** in the deck or press **⌘⌥↓** to play the next track and open its details. Press **⌘⌥↑** for the previous track. OpenLib saves changed metadata when you close details, switch tracks or quit.
 - Choose **Import → Import tags from JSON** to add tags to tracks already in your library. The file must contain an array of entries like `[{"filename":"Artist - Track.flac","tags":["Peak","Singalong"]}]`. OpenLib matches the full filename, merges the tags, and lists filenames with zero or multiple matches. Use **Undo** to revert the track changes in one step.
 - Click **Show waveform** below the deck timeline. Use **Full track** to seek and **Detail** to scrub under the playhead. Amber marks bars and blue-gray marks beats. Use the arrow keys for 10 ms steps or hold Shift for 1 ms steps. Select a hot cue pad to preview where it will be set or moved. Turn on **Snap to beat** to use the grid.
 - OpenLib analyzes local files in the background to estimate BPM and key and draw waveforms. Open **Options** to choose an RGB, 3-band, or single-color waveform. The same palette applies to the deck overview. Use **Set beat 1** to align the grid or **Edit grid** to edit tempo markers.
-- Use preparation tools to preview metadata fixes, generate cue templates, find harmonically compatible tracks, and match a requested set list against your music.
-- Monitor a folder for new tracks, review incoming files, locate duplicate and missing entries, and relink moved audio. File tools offer a preview before renaming, moving, or writing supported tags.
+- Use preparation tools to preview metadata fixes and cue templates, find harmonically compatible tracks, and match a requested set list against your music. Cue templates can start at the first grid marker, the end of the track, or a named cue. Right-click a track to re-analyze existing BPM, key or beatgrid values.
+- Monitor a folder for new tracks, review incoming files, and scan duplicate candidates by tags, file content or audio signature. In **Missing files**, choose **Relink from folder** to review and apply several path changes together. File tools also offer a preview before renaming, moving, or writing supported tags.
 
 File interchange support is tested with synthetic fixtures. Compatibility with destination applications and hardware varies by format.
 

@@ -11,6 +11,7 @@ use serde::{
     de::{MapAccess, Visitor},
 };
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     io::Cursor,
@@ -230,9 +231,6 @@ fn rekordbox_track(node: Element<'_, '_>, base: &Path) -> Option<Value> {
     fields.insert("comment".into(), json!(notes));
     let mut item = track(attr(node, "Location"), base, fields)?;
     let data = item.as_object_mut()?;
-    if attr(node, "Name").is_empty() {
-        data.remove("title");
-    }
     for (field, attribute) in RB.iter().copied().skip(10) {
         let value = attr(node, attribute);
         let result = match field {
@@ -401,12 +399,15 @@ fn traktor_lists(
             output.push(item);
             traktor_lists(subnodes, ids, Some(&id), depth + 1, output)?;
         } else {
-            let paths = child(node, "PLAYLIST")
+            let source = child(node, "PLAYLIST");
+            let paths = source
                 .into_iter()
                 .flat_map(|node| children(node, "ENTRY"))
                 .filter_map(|node| ids.get(attr(child(node, "PRIMARYKEY")?, "KEY")).cloned())
                 .collect();
-            output.push(playlist(name, paths, parent, false, None));
+            let mut item = playlist(name, paths, parent, false, None);
+            item["sourceId"] = json!(source.and_then(|list| list.attribute("UUID")));
+            output.push(item);
         }
     }
     Ok(())
@@ -1087,7 +1088,7 @@ fn write_traktor_list(
                 &[
                     ("ENTRIES", members.len().to_string()),
                     ("TYPE", "LIST".into()),
-                    ("UUID", id()),
+                    ("UUID", playlist_export_id(text(&item["id"]))[..32].into()),
                 ],
             );
             for member in members {
@@ -1184,6 +1185,10 @@ fn permanent_id() -> String {
     id()[..16].to_ascii_uppercase()
 }
 
+fn playlist_export_id(id: &str) -> String {
+    format!("{:x}", Sha256::digest(id))
+}
+
 fn write_itunes(tracks: &[Value], playlists: &[Value]) -> Result<Vec<u8>> {
     let mut ids = HashMap::new();
     let mut entries = Dictionary::new();
@@ -1218,7 +1223,10 @@ fn write_itunes(tracks: &[Value], playlists: &[Value]) -> Result<Vec<u8>> {
     }
     let playlist_ids: HashMap<_, _> = playlists
         .iter()
-        .map(|item| (text(&item["id"]), permanent_id()))
+        .map(|item| {
+            let id = text(&item["id"]);
+            (id, playlist_export_id(id)[..16].to_ascii_uppercase())
+        })
         .collect();
     let mut lists = Vec::new();
     for (index, playlist) in playlists.iter().enumerate() {
@@ -1255,6 +1263,36 @@ fn write_itunes(tracks: &[Value], playlists: &[Value]) -> Result<Vec<u8>> {
     let mut output = Vec::new();
     value.to_writer_xml(&mut output)?;
     Ok(output)
+}
+
+pub(super) fn exports_field(format: &str, field: &str) -> bool {
+    match format {
+        "rekordbox" => {
+            RB.iter().any(|(key, _)| *key == field)
+                || matches!(field, "albumArtist" | "tags" | "cues" | "grid")
+        }
+        "traktor" => matches!(
+            field,
+            "title"
+                | "artist"
+                | "album"
+                | "genre"
+                | "comment"
+                | "duration"
+                | "rating"
+                | "key"
+                | "year"
+                | "bpm"
+                | "cues"
+                | "grid"
+        ),
+        "virtualdj" => {
+            VDJ.iter().any(|(key, _)| *key == field)
+                || matches!(field, "duration" | "bpm" | "key" | "cues" | "grid")
+        }
+        "itunes" => ITUNES.iter().any(|(key, _)| *key == field),
+        _ => false,
+    }
 }
 
 pub(super) fn write(format: &str, tracks: &[Value], playlists: &[Value]) -> Result<Vec<u8>> {

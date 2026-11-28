@@ -115,11 +115,21 @@ impl Library {
     pub(super) fn import_library(&self, payload: &Value) -> Result<Value> {
         let imported_tracks = optional_list(payload.get("tracks"), "Tracks")?;
         let playlists = optional_list(payload.get("playlists"), "Playlists")?;
+        let import_source = payload["importSource"]
+            .as_str()
+            .filter(|source| !source.is_empty());
+        let preview = import_source.is_some() && payload["preview"] == true;
+        let preserve_conflicts = import_source.is_some() && payload["overwriteConflicts"] != true;
         let tracks = imported_tracks
             .iter()
             .map(|item| Ok((catalog_path(&item["path"])?, item)))
             .collect::<Result<Vec<_>>>()?;
         self.transaction(true, |db| {
+            // Resolve and validate the same rows as a real import. Undo
+            // every catalog change before committing a preview.
+            if preview {
+                db.execute_batch("SAVEPOINT preview_import")?;
+            }
             let mut changes = Vec::new();
             let mut vocab = if tracks.iter().any(|(_, item)| item.get("tags").is_some()) {
                 vocabulary(db)?
@@ -129,10 +139,23 @@ impl Library {
             let initial_size = vocab.len();
             let (mut inserted, mut updated) = (0, 0);
             let mut track_ids = HashMap::new();
+            let mut conflict_count = 0;
+            let mut conflicts = Vec::new();
             for (path, values) in tracks {
                 let old = by_path(db, &path)?;
                 let track = if let Some(old) = &old {
-                    merge(old, track_changes(values, &mut vocab)?)
+                    let (updates, fields) = if import_source.is_some() {
+                        interchange_track_changes(old, values, &mut vocab, preserve_conflicts)?
+                    } else {
+                        (track_changes(values, &mut vocab)?, Vec::new())
+                    };
+                    if !fields.is_empty() {
+                        conflict_count += 1;
+                        if conflicts.len() < 25 {
+                            conflicts.push(json!({"path": path, "fields": fields}));
+                        }
+                    }
+                    merge(old, updates)
                 } else {
                     new_track(&path, values, &mut vocab)?
                 };
@@ -146,9 +169,18 @@ impl Library {
             if vocab.len() != initial_size {
                 save_vocabulary(db, &vocab)?;
             }
-            let (playlist_count, warnings) = import_playlists(db, playlists, &track_ids, &mut changes)?;
-            history(db, &changes)?;
-            Ok(json!({"imported": inserted, "updated": updated, "playlists": playlist_count, "warnings": warnings}))
+            let playlists =
+                import_playlists(db, playlists, &track_ids, import_source, &mut changes)?;
+            if preview {
+                db.execute_batch("ROLLBACK TO preview_import; RELEASE preview_import")?;
+            } else {
+                history(db, &changes)?;
+            }
+            Ok(
+                json!({"imported": inserted, "updated": updated, "playlists": playlists.added,
+                "playlistsUpdated": playlists.updated, "warnings": playlists.warnings,
+                "conflictCount": conflict_count, "conflicts": conflicts}),
+            )
         })
     }
 
@@ -231,6 +263,40 @@ impl Library {
     }
 }
 
+fn interchange_track_changes(
+    old: &Value,
+    incoming: &Value,
+    vocabulary: &mut Vocabulary,
+    preserve_conflicts: bool,
+) -> Result<(Object, Vec<String>)> {
+    let mut changes =
+        if preserve_conflicts && !empty(&old["tags"]) && incoming.get("tags").is_some() {
+            // Validate conflicting tags without adding them to the global vocabulary.
+            let mut metadata = incoming.clone();
+            let source_tags = metadata["tags"].take();
+            let mut changes = track_changes(&metadata, vocabulary)?;
+            let mut existing_tags = Vocabulary::new();
+            tags(&old["tags"], &mut existing_tags)?;
+            changes.insert(
+                "tags".into(),
+                json!(tags(&source_tags, &mut existing_tags)?),
+            );
+            changes
+        } else {
+            track_changes(incoming, vocabulary)?
+        };
+    changes.retain(|_, value| !empty(value));
+    let mut conflicts = Vec::new();
+    changes.retain(|field, value| {
+        if empty(&old[field]) || equal(&old[field], value) {
+            return true;
+        }
+        conflicts.push(field.clone());
+        !preserve_conflicts
+    });
+    Ok((changes, conflicts))
+}
+
 fn filename_key(name: &str) -> String {
     fold(&name.nfc().collect::<String>())
 }
@@ -287,16 +353,38 @@ fn file_sources(inputs: &[Value]) -> (BTreeSet<String>, usize, Vec<Value>) {
     (seen, skipped, errors)
 }
 
+#[derive(Default)]
+struct PlaylistImportResult {
+    added: usize,
+    updated: usize,
+    warnings: Vec<String>,
+}
+
+fn import_digest(value: Value) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(value.to_string()))
+}
+
 fn import_playlists(
     db: &Connection,
     playlists: &[Value],
     track_ids: &HashMap<String, String>,
+    source: Option<&str>,
     changes: &mut Vec<Value>,
-) -> Result<(usize, Vec<String>)> {
+) -> Result<PlaylistImportResult> {
     let mut remaining: Vec<_> = playlists.iter().collect();
-    let mut imported = HashMap::<String, Value>::new();
-    let mut warnings = Vec::new();
-    let mut count = 0;
+    let mut imported = HashMap::<String, (Value, Value)>::new();
+    let mut occurrences = HashMap::<String, usize>::new();
+    let mut result = PlaylistImportResult::default();
+    let existing: HashMap<_, _> = if let Some(source) = source.filter(|_| !playlists.is_empty()) {
+        rows(db, Playlists)?
+            .into_iter()
+            .filter(|item| item["playlistImport"]["source"] == source)
+            .filter_map(|item| Some((item["playlistImport"]["key"].as_str()?.to_owned(), item)))
+            .collect()
+    } else {
+        HashMap::new()
+    };
     let mut ignore_parents = false;
     while !remaining.is_empty() {
         let pending = remaining.len();
@@ -304,10 +392,11 @@ fn import_playlists(
         for values in remaining {
             ensure!(values.is_object(), "Playlist changes must be an object.");
             let reference = &values["parentId"];
-            let parent = if ignore_parents || reference.is_null() {
-                Value::Null
-            } else if let Some(parent) = imported.get(&text(reference)) {
+            let reference = text(reference);
+            let (parent, parent_key) = if let Some(parent) = imported.get(&reference) {
                 parent.clone()
+            } else if ignore_parents || reference.is_empty() {
+                (Value::Null, Value::Null)
             } else {
                 next.push(values);
                 continue;
@@ -321,7 +410,7 @@ fn import_playlists(
                 if let Some(track) = by_path(db, &catalog_path(path)?)? {
                     members.push(id(&track["id"])?.to_owned());
                 } else {
-                    warnings.push(format!(
+                    result.warnings.push(format!(
                         "Playlist reference is missing from the catalog: {}",
                         text(path)
                     ));
@@ -330,20 +419,56 @@ fn import_playlists(
             let mut entry = values.clone();
             entry["trackIds"] = json!(members);
             entry["parentId"] = parent;
-            let item = edits::playlist(db, &entry, None)?;
-            record(db, changes, Playlists, None, Some(&item))?;
+            let item = if let Some(source) = source {
+                // Interchange files without persistent IDs are matched by folder and
+                // name. An occurrence distinguishes same-named siblings.
+                let identity = match values["sourceId"].as_str().filter(|id| !id.is_empty()) {
+                    Some(id) => json!(["id", id]),
+                    None => json!(["name", parent_key, values["isFolder"], values["name"]]),
+                };
+                let occurrence = occurrences.entry(identity.to_string()).or_default();
+                let key = import_digest(json!([identity, *occurrence]));
+                *occurrence += 1;
+                let signature = import_digest(json!([
+                    entry["name"],
+                    entry["isFolder"],
+                    entry["parentId"],
+                    entry["trackIds"]
+                ]));
+                let old = existing.get(&key);
+                if let Some(old) = old.filter(|old| old["playlistImport"]["signature"] == signature)
+                {
+                    // An unchanged source should also leave any local edits alone.
+                    old.clone()
+                } else {
+                    let mut item = edits::playlist(db, &entry, old)?;
+                    item["playlistImport"] =
+                        json!({"source": source, "key": key, "signature": signature});
+                    record(db, changes, Playlists, old, Some(&item))?;
+                    result.added += usize::from(old.is_none());
+                    result.updated += usize::from(old.is_some());
+                    item
+                }
+            } else {
+                let item = edits::playlist(db, &entry, None)?;
+                record(db, changes, Playlists, None, Some(&item))?;
+                result.added += 1;
+                item
+            };
             if !values["id"].is_null() {
-                imported.insert(text(&values["id"]), item["id"].clone());
+                imported.insert(
+                    text(&values["id"]),
+                    (item["id"].clone(), item["playlistImport"]["key"].clone()),
+                );
             }
-            count += 1;
         }
         if next.len() == pending {
-            warnings.push(
+            result.warnings.push(
                 "Some playlist folders have missing or circular parent references.".to_owned(),
             );
             ignore_parents = true;
         }
         remaining = next;
     }
-    Ok((count, warnings))
+    Ok(result)
 }

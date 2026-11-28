@@ -22,6 +22,15 @@ window.addEventListener('openlib:response', event => {
   if (error) request.reject(new Error(error));
   else request.resolve(value);
 });
+window.addEventListener('openlib:prepare-close', async () => {
+  let saved = true;
+  try {
+    await window.openlibSaveDraft?.();
+  } catch {
+    saved = false;
+  }
+  window.ipc.postMessage(JSON.stringify({ kind: 'closeReady', saved }));
+});
 Object.defineProperty(window, 'openlib', {
   value: Object.freeze({
     run: (action, payload = {}) => call('run', { action, payload }),

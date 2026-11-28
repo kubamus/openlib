@@ -146,6 +146,34 @@ impl Library {
         samples: &[u8],
         background: bool,
     ) -> Result<(Value, Value)> {
+        self.save_analysis_with_replacements(
+            track_id,
+            path,
+            signature,
+            generation,
+            suggested,
+            duration,
+            bins_per_second,
+            samples,
+            background,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn save_analysis_with_replacements(
+        &self,
+        track_id: &str,
+        path: &str,
+        signature: Option<FileSignature>,
+        generation: u64,
+        suggested: &Value,
+        duration: f64,
+        bins_per_second: u32,
+        samples: &[u8],
+        background: bool,
+        replacements: Option<(&[&str], &Value)>,
+    ) -> Result<(Value, Value)> {
         let suggested = suggested.as_object().context("Invalid analysis data.")?;
         self.transaction(true, |db| {
             let current = require(db, Tracks, track_id)?;
@@ -157,21 +185,36 @@ impl Library {
                 "Track source changed during analysis. Try again."
             );
             let mut updates = Object::new();
+            if let Some((_, before)) = replacements {
+                ensure!(
+                    ["bpm", "key", "grid"]
+                        .into_iter()
+                        .all(|field| equal(&current[field], &before[field])),
+                    "Track timing or key changed during analysis. Try again."
+                );
+            }
             for (key, value) in suggested {
                 if !matches!(key.as_str(), "peaks" | "bpm" | "grid" | "duration" | "key") {
                     continue;
                 }
-                if (key == "peaks" && !equal(value, &current[key]))
-                    || (key != "peaks" && empty(&current[key]))
-                {
+                let allowed = key == "peaks"
+                    || replacements.map_or_else(
+                        || empty(&current[key]),
+                        |(fields, _)| fields.contains(&key.as_str()),
+                    );
+                if allowed && !equal(value, &current[key]) {
                     updates.insert(key.clone(), value.clone());
                 }
             }
-            if truthy(&current["bpm"])
+            if let Some(tempo) = updates
+                .get("bpm")
+                .cloned()
+                .or_else(|| current.get("bpm").cloned())
+                .filter(truthy)
                 && let Some(grid) = updates.get_mut("grid")
                 && let Some(marker) = grid.get_mut(0).and_then(Value::as_object_mut)
             {
-                marker.insert("bpm".into(), current["bpm"].clone());
+                marker.insert("bpm".into(), tempo);
             }
             let updated = merge(&current, updates.clone());
             if !updates.is_empty() {
@@ -270,14 +313,19 @@ impl Library {
             "backup" => self.backup(&payload["path"]),
             "restore" => self.restore(&payload["path"]),
             "getWaveform" => self.waveform(id(&payload["id"])?),
-            "state" => self.transaction(false, state),
+            "state" | "workspaceState" => {
+                self.transaction(false, |db| state(db, action == "state"))
+            }
+            "getTrackOverviews" => track_overviews(&self.connect()?, payload),
             "getTrack" => public_tracks(&self.connect()?, Some(id(&payload["id"])?))?
                 .pop()
                 .context("Track no longer exists."),
             "listTracks" | "search" | "missingTracks" | "duplicateGroups" => {
                 let mut tracks = public_tracks(&self.connect()?, None)?;
                 match action {
-                    "duplicateGroups" => return Ok(json!(duplicate_groups(&tracks))),
+                    "duplicateGroups" => {
+                        return Ok(json!(duplicate_groups(&tracks, payload["audio"] == true)));
+                    }
                     "missingTracks" => {
                         tracks.retain(|item| truthy(&item["missing"]) && !truthy(&item["archived"]))
                     }
@@ -565,13 +613,29 @@ fn save_vocabulary(db: &Connection, vocabulary: &Vocabulary) -> Result<Value> {
 }
 
 fn public_tracks(db: &Connection, track_id: Option<&str>) -> Result<Vec<Value>> {
-    const QUERY: &str = "SELECT tracks.data, waveform_details.version FROM tracks
-        LEFT JOIN waveform_details ON waveform_details.track_id = tracks.id
-        AND waveform_details.source_path = tracks.path AND waveform_details.version = ?1";
-    let query = if track_id.is_some() {
-        format!("{QUERY} WHERE tracks.id = ?2")
+    load_tracks(db, track_id, true)
+}
+
+fn load_tracks(
+    db: &Connection,
+    track_id: Option<&str>,
+    include_overview: bool,
+) -> Result<Vec<Value>> {
+    let columns = if include_overview {
+        "tracks.data, waveform_details.version, NULL"
     } else {
-        format!("{QUERY} ORDER BY tracks.rowid")
+        "json_remove(tracks.data, '$.peaks', '$.waveform'), waveform_details.version,
+         COALESCE(json_array_length(tracks.data, '$.peaks'), 0) > 0"
+    };
+    let query = format!(
+        "SELECT {columns} FROM tracks
+        LEFT JOIN waveform_details ON waveform_details.track_id = tracks.id
+        AND waveform_details.source_path = tracks.path AND waveform_details.version = ?1"
+    );
+    let query = if track_id.is_some() {
+        format!("{query} WHERE tracks.id = ?2")
+    } else {
+        format!("{query} ORDER BY tracks.rowid")
     };
     let mut statement = db.prepare(&query)?;
     let mut rows = match track_id {
@@ -584,9 +648,14 @@ fn public_tracks(db: &Connection, track_id: Option<&str>) -> Result<Vec<Value>> 
         let version: Option<i64> = row.get(1)?;
         let mut track: Value = serde_json::from_str(&data)?;
         ensure!(track.is_object(), "Invalid track record.");
-        if let Some(version) = version
-            && !empty(&track["peaks"])
-        {
+        let has_peaks = if include_overview {
+            !empty(&track["peaks"])
+        } else {
+            let present: bool = row.get(2)?;
+            track["hasPeaks"] = json!(present);
+            present
+        };
+        if let Some(version) = version.filter(|_| has_peaks) {
             track["waveformVersion"] = json!(version);
         }
         result.push(track);
@@ -598,8 +667,26 @@ fn public_tracks(db: &Connection, track_id: Option<&str>) -> Result<Vec<Value>> 
     }
 }
 
-fn state(db: &Connection) -> Result<Value> {
-    let tracks = public_tracks(db, None)?;
+fn track_overviews(db: &Connection, payload: &Value) -> Result<Value> {
+    let ids = list(&payload["ids"], "Track IDs")?;
+    ensure!(ids.len() <= 40, "Request at most 40 track overviews.");
+    let mut query = db.prepare("SELECT json_extract(data, '$.peaks') FROM tracks WHERE id = ?")?;
+    let mut result = serde_json::Map::new();
+    for value in ids {
+        let identifier = id(value)?;
+        let peaks: Option<String> = query
+            .query_row([identifier], |row| row.get(0))
+            .optional()?
+            .flatten();
+        if let Some(peaks) = peaks {
+            result.insert(identifier.to_owned(), serde_json::from_str(&peaks)?);
+        }
+    }
+    Ok(Value::Object(result))
+}
+
+fn state(db: &Connection, include_overview: bool) -> Result<Value> {
+    let tracks = load_tracks(db, None, include_overview)?;
     let mut playlists = rows(db, Playlists)?;
     for playlist in &mut playlists {
         if let Some(rules) = playlist["smartRules"].as_array() {
@@ -627,7 +714,7 @@ fn state(db: &Connection) -> Result<Value> {
 }
 
 // Preserve first-seen group order and only hash files whose sizes collide.
-fn duplicate_groups(tracks: &[Value]) -> Vec<Value> {
+fn duplicate_groups(tracks: &[Value], audio: bool) -> Vec<Value> {
     use sha2::{Digest, Sha256};
     let mut fields = HashMap::<_, Vec<_>>::new();
     let mut sizes = HashMap::<_, Vec<_>>::new();
@@ -674,14 +761,30 @@ fn duplicate_groups(tracks: &[Value]) -> Vec<Value> {
         .filter(|group| group.len() > 1 && !exact_sets.contains(group))
         .collect();
     approximate.sort_unstable_by_key(|group| group[0]);
-    let groups = |bucket: &Vec<usize>, reason| json!({"reason": reason, "tracks": bucket.iter().map(|&i| &tracks[i]).collect::<Vec<_>>()});
+    let mut audio_groups = if audio {
+        crate::duplicates::fingerprint_groups(tracks)
+    } else {
+        Vec::new()
+    };
+    audio_groups.retain(|group| !exact_sets.contains(group));
+    let audio_sets: HashSet<_> = audio_groups.iter().collect();
+    approximate.retain(|group| !audio_sets.contains(group));
+    let groups = |bucket: &Vec<usize>, reason, method| {
+        json!({"reason": reason, "method": method,
+        "tracks": bucket.iter().map(|&i| &tracks[i]).collect::<Vec<_>>()})
+    };
     exact
         .iter()
-        .map(|bucket| groups(bucket, "Identical file"))
+        .map(|bucket| groups(bucket, "Identical file", "file"))
+        .chain(
+            audio_groups
+                .iter()
+                .map(|bucket| groups(bucket, "Matching audio signature", "audio")),
+        )
         .chain(
             approximate
                 .iter()
-                .map(|bucket| groups(bucket, "Same artist and title")),
+                .map(|bucket| groups(bucket, "Same artist and title", "tags")),
         )
         .collect()
 }
