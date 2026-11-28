@@ -175,7 +175,7 @@
   }
 
   window.createPrecisionDeck = function ({
-    seek, cueColor, cuePlacementTime, setDownbeat, editGrid, setCue, editCue, togglePlayback, onColorChange, readTime,
+    seek, cueColor, cuePlacementTime, setDownbeat, editGrid, pausePlayback, resumePlayback, togglePlayback, onColorChange, readTime,
   }) {
     const panel = byId('editor');
     const open = document.getElementById('open-precision');
@@ -183,18 +183,11 @@
     const overview = byId('overview');
     const zoom = byId('zoom');
     const color = byId('color');
-    const snap = byId('snap');
     const seconds = byId('seconds');
     const position = byId('position');
-    const target = byId('target');
-    const cueInfo = byId('cue-info');
-    const jump = byId('jump');
-    const editCueButton = byId('edit-cue');
-    const place = byId('set');
     const downbeat = byId('downbeat');
     const editGridButton = byId('edit-grid');
     const status = byId('status');
-    const play = byId('play');
     const follow = byId('follow');
     const grid = byId('grid');
     const gridLegend = byId('grid-legend');
@@ -213,24 +206,9 @@
     let busy = false;
     let frame;
     let lastPositionUpdate = -Infinity;
-    let lastCues;
     let lastGrid;
-    let selectedSlot = 0;
     const waveCache = new WeakMap();
     const canvasSizes = new WeakMap();
-    const pads = Array.from({ length: 8 }, (_, slot) => {
-      const pad = document.createElement('button');
-      pad.type = 'button';
-      pad.textContent = slot + 1;
-      pad.onclick = () => {
-        selectedSlot = slot;
-        setStatus('');
-        updateCueControls();
-        scheduleDraw();
-      };
-      return pad;
-    });
-    byId('slots').append(...pads);
 
     function deckTime() {
       const time = readTime?.();
@@ -245,56 +223,10 @@
       left = span() < state.duration ? time - span() / 2 : 0;
     }
 
-    function updatePads(track) {
-      for (const [slot, pad] of pads.entries()) {
-        const cue = track.cues?.find(cue => cue.slot === slot);
-        const description = cue ? `${cue.name || 'Cue'} · ${timestamp(Number(cue.time))}` : 'Empty';
-        pad.title = description;
-        pad.setAttribute('aria-label', `Hot cue ${slot + 1} · ${description}`);
-        pad.style.setProperty('--pad-color', cue ? cueColor(cue, slot) : '');
-      }
-    }
-
-    function selectedCueIndex() {
-      return (state.track?.cues || []).findIndex(cue => cue.slot === selectedSlot);
-    }
-
-    function exactPlacement() {
-      return !snap.checked || snap.disabled;
-    }
-
-    function placementTime(current = deckTime()) {
-      const time = dirtyTime ? seconds.valueAsNumber : current;
-      if (!Number.isFinite(time) || (dirtyTime && !seconds.validity.valid)) return null;
-      return time;
-    }
-
-    function getTarget(current) {
-      const time = placementTime(current);
-      return state.duration && time !== null ? cuePlacementTime(state.track, time, exactPlacement()) : null;
-    }
-
-    function showTarget(candidate = getTarget()) {
-      const label = candidate === null ? '—' : timestamp(candidate);
-      if (target.textContent !== label) target.textContent = label;
-    }
-
-    function updateCueControls() {
-      const cue = state.track?.cues?.[selectedCueIndex()];
-      snap.disabled = !segments.length;
-      jump.disabled = !cue || !state.duration || busy;
-      editCueButton.hidden = !editCue || !cue;
-      editCueButton.disabled = busy;
-      place.disabled = !state.duration || busy;
-      place.textContent = cue ? `Move cue ${selectedSlot + 1}` : `Set cue ${selectedSlot + 1}`;
-      cueInfo.textContent = cue
-        ? `${cue.name || 'Cue'} · ${timestamp(Number(cue.time))}`
-        : `Cue ${selectedSlot + 1} is empty`;
-      for (const [slot, pad] of pads.entries()) {
-        pad.setAttribute('aria-pressed', String(slot === selectedSlot));
-        pad.disabled = busy;
-      }
-      showTarget();
+    function getTarget(time) {
+      return state.quantize && segments.length && !drag
+        ? cuePlacementTime(state.track, time, false)
+        : null;
     }
 
     function paintWave(canvas, ctx, from, size, current, middle, amplitude, detailed, scale) {
@@ -392,7 +324,7 @@
 
       const startX = clamp(xAt(0), 0, width);
       const endX = clamp(xAt(duration), 0, width);
-      ctx.fillStyle = '#0e1822';
+      ctx.fillStyle = '#1b1c1e';
       ctx.fillRect(startX, detailed ? 22 : 0, endX - startX, height);
       if (detailed) {
         paintRuler(ctx, width, from, size, duration);
@@ -415,7 +347,7 @@
       if (!detailed) {
         const windowStart = clamp(xAt(left), 0, width);
         const windowEnd = clamp(xAt(left + span()), 0, width);
-        ctx.fillStyle = '#060c1580';
+        ctx.fillStyle = '#14141480';
         ctx.fillRect(0, 0, windowStart, height);
         ctx.fillRect(windowEnd, 0, width - windowEnd, height);
         ctx.fillStyle = '#63cde319';
@@ -428,18 +360,18 @@
         if (!Number.isFinite(time) || time < from || time > right) continue;
         const x = clamp(Math.round(xAt(time)), 0, width - 1);
         ctx.fillStyle = cueColor(cue, index);
-        const active = cue.slot === selectedSlot;
+        const active = Math.abs(Number(cue.time) - current) < .015;
         ctx.fillRect(x, detailed ? 22 : 0, active ? 2 : 1, height);
         if (!detailed) continue;
         const tagX = clamp(x, 0, width - 20);
         ctx.fillRect(tagX, height - 19, 20, 17);
-        ctx.fillStyle = '#080d16';
+        ctx.fillStyle = '#161719';
         ctx.font = 'bold 11px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(Number.isInteger(cue.slot) ? cue.slot + 1 : 'M', tagX + 10, height - 10);
       }
-      if (detailed && candidate !== null && (dirtyTime || !exactPlacement())) {
+      if (detailed && candidate !== null && Math.abs(candidate - current) > .001) {
         const x = Math.round(xAt(candidate));
         if (x >= 0 && x < width && Math.abs(x - xAt(current)) >= 5) {
           ctx.strokeStyle = '#fbbf70';
@@ -472,7 +404,7 @@
       if (follow.checked || (preview !== undefined && drag.overview)) center(current);
       const candidate = getTarget(current);
       if (!state.isPlaying || drag || now - lastPositionUpdate >= 80) {
-        updatePosition(current, candidate);
+        updatePosition(current);
         lastPositionUpdate = now;
       }
       paint(detail, left, span(), true, current, candidate);
@@ -483,6 +415,10 @@
       if (panel.hidden || frame !== undefined) return;
       frame = requestAnimationFrame(now => {
         frame = undefined;
+        if (drag && !drag.overview && drag.preview !== undefined && drag.preview !== drag.applied) {
+          drag.applied = drag.preview;
+          seek(drag.preview);
+        }
         draw(now);
         if (state.isPlaying && readTime && state.duration) scheduleDraw();
       });
@@ -502,7 +438,7 @@
       seek(value);
     }
 
-    function updatePosition(current, candidate = getTarget(current)) {
+    function updatePosition(current) {
       const label = timestamp(current);
       const time = roundTime(current).toFixed(3);
       if (position.textContent !== label) {
@@ -518,7 +454,6 @@
       }
       back.disabled = !state.duration || span() >= state.duration || left <= -span() / 2;
       forward.disabled = !state.duration || span() >= state.duration || left >= state.duration - span() / 2;
-      showTarget(candidate);
     }
 
     function render(next, refresh = false) {
@@ -528,7 +463,7 @@
       const controlsChanged = refresh || state.track !== next.track || durationChanged || gridChanged ||
         state.waveform !== next.waveform || state.isPlaying !== next.isPlaying;
       state = next;
-      if (changed || durationChanged) drag = null;
+      if (changed) drag = null;
       open.disabled = !next.track;
       if (gridChanged) {
         lastGrid = next.track?.grid;
@@ -543,25 +478,18 @@
       if (changed || durationChanged) center(next.current);
       if (changed) dirtyTime = false;
       if (controlsChanged) {
-        byId('track').textContent = [next.track.title || 'Untitled track', next.track.artist].filter(Boolean).join(' · ');
-        if (changed || lastCues !== next.track.cues || !pads[0].title) {
-          lastCues = next.track.cues;
-          updatePads(next.track);
-        }
         byId('duration').textContent = timestamp(next.duration, 0);
         seconds.max = String(Math.floor(next.duration * 1000) / 1000);
         for (const canvas of [detail, overview]) {
           canvas.setAttribute('aria-valuemax', String(roundTime(next.duration)));
           canvas.setAttribute('aria-disabled', String(!next.duration));
         }
-        play.textContent = next.isPlaying ? 'Pause' : 'Play';
         downbeat.disabled = !next.duration || !setDownbeat || !segments.length && !(Number(next.track.bpm) > 0) || busy;
         editGridButton.disabled = busy;
         let analysis = segments.length ? '' : 'No beatgrid';
         if (!binCount(next.waveform)) analysis = next.track.peaks?.length ? 'Overview data only' : 'Waveform not analyzed';
         byId('analysis').textContent = analysis;
         gridLegend.hidden = !grid.checked || !segments.length;
-        updateCueControls();
         updatePosition(next.current);
       }
       scheduleDraw();
@@ -573,14 +501,12 @@
         return;
       }
       if (!state.track) return;
-      snap.checked = Boolean(state.quantize);
       follow.checked = true;
       dirtyTime = false;
       setStatus('');
       center(deckTime());
       panel.hidden = false;
       open.setAttribute('aria-expanded', 'true');
-      open.textContent = 'Hide waveform';
       render(state, true);
       detail.focus({ preventScroll: true });
     };
@@ -588,8 +514,7 @@
     function closePanel() {
       panel.hidden = true;
       open.setAttribute('aria-expanded', 'false');
-      open.textContent = 'Show waveform';
-      drag = null;
+      if (drag) finishScrub(drag.preview ?? drag.time);
       settings.open = false;
       cancelAnimationFrame(frame);
       frame = undefined;
@@ -610,7 +535,6 @@
         setStatus(error.message, true);
       }
     };
-    play.onclick = toggle;
     editGridButton.onclick = () => editGrid?.(state.track);
     zoom.onchange = () => { center(deckTime()); scheduleDraw(); };
     grid.onchange = () => {
@@ -637,7 +561,6 @@
 
     seconds.oninput = () => {
       dirtyTime = true;
-      showTarget();
       scheduleDraw();
     };
     function enteredTime() {
@@ -664,18 +587,6 @@
       button.onclick = () => seekTo(deckTime() + Number(button.dataset.precisionNudge));
     }
 
-    snap.onchange = () => {
-      updateCueControls();
-      scheduleDraw();
-    };
-    jump.onclick = () => {
-      const cue = state.track?.cues?.[selectedCueIndex()];
-      if (cue) seekTo(Number(cue.time), true);
-    };
-    editCueButton.onclick = () => {
-      const index = selectedCueIndex();
-      if (index >= 0) editCue?.(state.track, selectedSlot, index);
-    };
     const save = async (action, confirmation) => {
       if (busy) return;
       busy = true;
@@ -690,18 +601,6 @@
         busy = false;
         render(state, true);
       }
-    };
-    place.onclick = () => {
-      const index = selectedCueIndex();
-      const slot = selectedSlot;
-      const time = dirtyTime ? enteredTime() : deckTime();
-      if (time === null) return;
-      return save(() => setCue(state.track, slot, index < 0 ? null : index, time, {
-        exact: exactPlacement(),
-      }), () => {
-        const cue = state.track?.cues?.find(item => item.slot === slot);
-        return cue ? `Cue ${slot + 1} saved at ${timestamp(cue.time)}` : `Cue ${slot + 1} saved`;
-      });
     };
     downbeat.onclick = () => {
       const time = dirtyTime ? enteredTime() : deckTime();
@@ -728,6 +627,14 @@
       drag.preview = clamp(roundTime(time), 0, state.duration);
       scheduleDraw();
     }
+
+    function finishScrub(time, recenter = false) {
+      const { resume, trackId } = drag;
+      drag = null;
+      seekTo(time, recenter);
+      if (resume) resumePlayback(trackId).catch(error => setStatus(error.message, true));
+    }
+
     for (const canvas of [detail, overview]) {
       canvas.addEventListener('pointerdown', event => {
         if (!state.duration || event.button !== 0 || drag) return;
@@ -743,25 +650,26 @@
           span: detailed ? span() : state.duration,
           pointerX: event.clientX,
           time: deckTime(),
+          trackId: state.track.id,
           relative: detailed && follow.checked && span() < state.duration,
           moved: false,
         };
         canvas.setPointerCapture(event.pointerId);
+        if (detailed) drag.resume = pausePlayback();
         if (!detailed) previewScrub(event);
       });
       canvas.addEventListener('pointermove', previewScrub);
       canvas.addEventListener('pointerup', event => {
         if (drag?.id !== event.pointerId) return;
-        const time = scrubTime(event, true);
-        drag = null;
-        seekTo(time, canvas === overview);
+        finishScrub(scrubTime(event, true), canvas === overview);
       });
-      canvas.addEventListener('lostpointercapture', event => {
+      const cancelScrub = event => {
         if (drag?.id !== event.pointerId) return;
         left = drag.originalLeft;
-        drag = null;
-        scheduleDraw();
-      });
+        finishScrub(drag.time);
+      };
+      canvas.addEventListener('pointercancel', cancelScrub);
+      canvas.addEventListener('lostpointercapture', cancelScrub);
     }
     panel.addEventListener('keydown', event => {
       if (event.key === 'Escape') {

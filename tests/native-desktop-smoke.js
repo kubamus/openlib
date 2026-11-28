@@ -26,6 +26,17 @@
       await until(() => document.querySelectorAll('#tracks [data-play]').length === 10, 'Demo tracks did not render');
       const { tracks } = await openlib.run('state');
       assert(tracks.length === 10, 'The demo should contain ten persisted tracks.');
+      assert(document.querySelector('#inspector').hidden && document.querySelector('#prep-deck').classList.contains('is-idle'),
+        'The list should use the available space before a track is selected.');
+      assert(document.querySelectorAll('#maintenance [data-view]').length === 2,
+        'The maintenance section should only list library health views.');
+      const prepFilter = document.querySelector('#quick-filters');
+      prepFilter.value = 'nocues';
+      prepFilter.dispatchEvent(new Event('change'));
+      assert(document.querySelectorAll('#tracks tr[data-id]').length === tracks.filter(track => !track.cues?.length).length,
+        'The prep status selector should filter the track list.');
+      prepFilter.value = 'all';
+      prepFilter.dispatchEvent(new Event('change'));
       const selectAll = document.querySelector('#select-all');
       const collection = document.querySelector('#main-canvas');
       const selectAllKey = () => new KeyboardEvent('keydown', { key: 'a', metaKey: true, bubbles: true, cancelable: true });
@@ -119,13 +130,22 @@
       player.currentTime = 7;
       await until(() => !player.seeking && player.currentTime >= 7, 'The native player did not seek');
       player.pause();
+      const deck = document.querySelector('#prep-deck').getBoundingClientRect();
+      const waveformRect = document.querySelector('#waveform-wrap').getBoundingClientRect();
+      assert(waveformRect.width > deck.width * 0.9 && waveformRect.height >= 42,
+        'The waveform should span the deck on a dedicated row.');
+      assert(document.querySelector('.deck-cues').getBoundingClientRect().bottom <= deck.bottom,
+        'The cue bank should fit within the main deck.');
       const editor = name => document.querySelector(`#precision-${name}`);
       const openEditor = document.querySelector('#open-precision');
       const panel = editor('editor');
       const cueBank = document.querySelector('.deck-cues');
       openEditor.click();
       assert(!panel.hidden && openEditor.getAttribute('aria-expanded') === 'true', 'The waveform editor did not expand.');
-      assert(openEditor.textContent === 'Hide waveform', 'The expanded waveform button should say Hide waveform.');
+      assert(!document.querySelector('#waveform-wrap').getBoundingClientRect().width,
+        'The editor should replace the deck overview.');
+      assert(document.querySelectorAll('#prep-deck [role="group"][aria-label="Hot cue slots 1 to 8"]').length === 1,
+        'The editor should share one hot cue bank with the deck.');
       assert(panel.previousElementSibling === cueBank, 'The editor should sit below the deck cue controls.');
       assert(!document.querySelector('dialog[open]'), 'Opening the waveform editor should keep the deck interactive.');
       const detail = editor('detail');
@@ -156,7 +176,7 @@
       document.querySelector('#play').click();
       await until(() => !player.paused && player.currentTime > start + .1, 'Playback failed with the editor expanded');
       player.pause();
-      await until(() => editor('play').textContent === 'Play', 'The deck did not pause');
+      await until(() => player.paused, 'The deck did not pause');
 
       await until(() => !editor('analysis').textContent, 'The selected track did not load its detailed waveform');
       const palette = editor('color');
@@ -194,14 +214,15 @@
           const time = player.currentTime;
           const position = editor('position').textContent;
           send('pointerdown', fractions[0]);
+          if (canvas === detail) assert(player.paused, 'The detail drag should pause playback.');
           for (const fraction of fractions.slice(1, -1)) send('pointermove', fraction);
+          await until(() => editor('position').textContent !== position, 'The waveform did not preview the scrub');
           if (canvas === overview) {
-            await until(() => editor('position').textContent !== position, 'The waveform did not preview the scrub');
-            assert(player.currentTime === time && !player.seeking, 'Dragging should defer the media seek until release.');
+            assert(player.currentTime === time && !player.seeking, 'The overview should seek on release.');
+          } else {
+            await until(() => player.currentTime < time - .1, 'Detail scrubbing should move the media position before release');
           }
-          const retainedPad = cueBank.querySelector('[data-cue-pad]');
           send('pointerup', fractions.at(-1));
-          assert(retainedPad === cueBank.querySelector('[data-cue-pad]'), 'Seeking should reuse the existing deck pads.');
         } finally {
           canvas.setPointerCapture = capture;
         }
@@ -212,6 +233,12 @@
       await until(() => at(midpoint), 'The overview did not seek to the final pointer position');
       await seekWithPointer(detail, .5, .55, .625);
       await until(() => at(midpoint - .5), 'The zoomed waveform did not scrub under the playhead');
+      assert(player.paused, 'Scrubbing an already-paused track should keep it paused.');
+      await player.play();
+      await seekWithPointer(detail, .5, .55, .625);
+      await until(() => !player.paused, 'The deck did not resume after scrubbing');
+      player.pause();
+
 
       editor('seconds').value = '7.123';
       editor('seconds').dispatchEvent(new Event('input'));
@@ -223,31 +250,24 @@
         const { tracks } = await openlib.run('state');
         return tracks.find(item => item.id === track.id).cues.find(cue => cue.slot === 1);
       };
-      const snap = editor('snap');
-      const toggleSnap = checked => {
-        snap.checked = checked;
-        snap.dispatchEvent(new Event('change'));
-      };
-      editor('slots').children[1].click();
-      toggleSnap(false);
-      assert(editor('target').textContent === '0:07.124', 'The exact cue preview did not match the playhead.');
-      editor('set').click();
-      await until(() => editor('set').textContent === 'Move cue 2' && !editor('set').disabled, 'The cue pad did not update');
-      assert((await savedCue()).time === 7.124, 'The exact cue did not persist.');
+      const snap = document.querySelector('#quantize');
+      const cuePad = () => cueBank.querySelector('[data-cue-pad="1"]');
+      if (snap.getAttribute('aria-pressed') === 'true') snap.click();
+      cuePad().click();
+      await until(async () => (await savedCue())?.time === 7.124, 'The shared pad did not save an exact cue.');
 
-      toggleSnap(true);
+      snap.click();
       editor('seconds').value = '8.201';
       editor('seconds').dispatchEvent(new Event('input'));
+      editor('go').click();
+      await until(() => at(8.201), 'The seek did not move the playhead before editing the cue');
       const beat = 60 / track.bpm;
       const snapped = Math.round(Math.round(8.201 / beat) * beat * 1000) / 1000;
-      assert(editor('target').textContent === `0:0${snapped.toFixed(3)}`, 'The preview did not show the snapped cue time.');
-      editor('set').click();
-      await until(async () => (await savedCue()).time === snapped && !editor('jump').disabled, 'The snapped cue did not persist');
-      editor('jump').click();
-      await until(() => at(snapped), 'Jump to cue failed');
+      cuePad().dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+      await until(async () => (await savedCue()).time === snapped, 'The shared pad did not move the cue to the snapped time');
       editor('close').click();
       assert(panel.hidden && openEditor.getAttribute('aria-expanded') === 'false', 'The waveform editor did not collapse.');
-      assert(openEditor.textContent === 'Show waveform', 'The collapsed waveform button should say Show waveform.');
+      assert(openEditor.textContent === 'Edit cues & grid', 'The deck should expose a cue and grid editing action.');
 
       const history = await openlib.run('playHistory');
       assert(history.length === 1, 'Playback should update the catalog history.');
@@ -275,6 +295,9 @@
       stepTrackShortcut('ArrowDown', album);
       await until(() => !player.paused && trackForm()?.dataset.trackId === nextTrack && !document.querySelector('#inspector').hidden,
         'Next did not play and show the next track');
+      const inspector = document.querySelector('#inspector');
+      assert(inspector.scrollWidth <= inspector.clientWidth + 1,
+        'Track details should fit the inspector without horizontal scrolling.');
       const savedBeforeNext = await openlib.run('getTrack', { id: track.id });
       assert(savedBeforeNext.album === 'Saved on Next', 'Next should save changed metadata before leaving.');
 

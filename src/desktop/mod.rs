@@ -177,7 +177,7 @@ fn run() -> Result<()> {
     };
 
     let webview = WebViewBuilder::new()
-        .with_background_color((11, 15, 23, 255))
+        .with_background_color((27, 28, 30, 255))
         .with_autoplay(true)
         .with_url(WORKSPACE_URL)
         .with_custom_protocol("openlib".into(), move |_, request| {

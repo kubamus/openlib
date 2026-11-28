@@ -4,33 +4,27 @@ body:has(#precision-editor:not([hidden])) {
 
 #precision-editor {
   min-width: 0;
-  border-top: 1px solid #263544;
-  padding-block: 7px 2px;
+  border-top: 1px solid var(--border);
+  padding-block: 8px 2px;
+}
+
+.player:has(#precision-editor:not([hidden])) .deck-top {
+  grid-template-areas: "track transport utilities";
+  grid-template-rows: 34px;
+}
+
+.player:has(#precision-editor:not([hidden])) .timeline {
+  display: none;
 }
 
 #precision-title {
   margin: 0 4px 0 0;
   font-size: 13px;
-  font-weight: 700;
-}
-
-.precision-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(276px, min(35%, 346px));
-  align-items: start;
-  gap: 12px;
-}
-
-.precision-tools {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
+  font-weight: 650;
 }
 
 .precision-toolbar,
-.precision-controls,
-.precision-cue-actions,
-.precision-cue-meta {
+.precision-controls {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -39,7 +33,7 @@ body:has(#precision-editor:not([hidden])) {
 
 .precision-toolbar {
   justify-content: space-between;
-  margin-bottom: 7px;
+  margin-bottom: 8px;
 }
 
 #precision-editor label {
@@ -66,20 +60,11 @@ body:has(#precision-editor:not([hidden])) {
   padding-inline: 8px;
 }
 
-#precision-play {
-  min-width: 52px;
-}
-
-#precision-position,
-#precision-target {
+#precision-position {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.04em;
-  color: #e8f8ff;
-}
-
-#precision-position {
-  font-size: 18px;
+  color: var(--text);
+  font-size: 15px;
 }
 
 .precision-settings {
@@ -91,8 +76,8 @@ body:has(#precision-editor:not([hidden])) {
   align-items: center;
   gap: 6px;
   padding: 0 8px;
-  border: 1px solid rgb(148 163 184 / 0.24);
-  border-radius: 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
   font-size: 12px;
   cursor: pointer;
 }
@@ -115,9 +100,9 @@ body:has(#precision-editor:not([hidden])) {
   gap: 8px;
   min-width: 168px;
   padding: 10px;
-  border-radius: 8px;
-  background: #17212d;
-  box-shadow: var(--lift-3);
+  border: 1px solid var(--border-hi);
+  border-radius: 4px;
+  background: var(--over);
 }
 
 .precision-settings:not([open]) .precision-settings-panel {
@@ -128,14 +113,14 @@ body:has(#precision-editor:not([hidden])) {
   display: grid;
   gap: 1px;
   overflow: hidden;
-  border: 1px solid #263544;
-  border-radius: 9px;
-  background: #263544;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--border);
 }
 
 .precision-lane {
   min-width: 0;
-  background: #0a1018;
+  background: var(--base);
 }
 
 .precision-lane-heading {
@@ -178,7 +163,7 @@ body:has(#precision-editor:not([hidden])) {
 #precision-overview {
   display: block;
   width: 100%;
-  background: #0a1018;
+  background: var(--base);
   touch-action: none;
 }
 
@@ -207,119 +192,37 @@ body:has(#precision-editor:not([hidden])) {
   padding: 0;
   border-radius: 0;
   border-width: 0 1px;
-  background: #111a24;
+  background: var(--panel);
   font-size: 20px;
 }
 
 #precision-seconds {
   width: 6em;
   padding-inline: 5px;
-  border: 1px solid rgb(148 163 184 / 0.24);
-  border-radius: 6px;
-  background: #0a1018;
-}
-
-.precision-help,
-.precision-cue-meta {
-  margin: 0;
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.precision-help {
-  margin-top: 4px;
-}
-
-.precision-cues {
-  display: grid;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid #263544;
-  border-radius: 9px;
-  background: #141d27;
-}
-
-.precision-cue-bank {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
-}
-
-.precision-cue-label {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 650;
-}
-
-.precision-slots {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 3px;
-}
-
-.precision-slots button {
-  padding: 0;
-  border-color: #324151;
-  border-top: 2px solid var(--pad-color, #324151);
-  color: var(--pad-color, var(--muted));
-  background: #101821;
-  font-family: var(--mono);
-  font-weight: 650;
-}
-
-.precision-slots button[aria-pressed="true"] {
-  border-color: var(--pad-color, var(--focus));
-  box-shadow: inset 0 0 0 1px var(--pad-color, var(--focus));
-  background: #243341;
-  color: var(--text);
-}
-
-.precision-cue-save {
-  width: 100%;
-  justify-content: flex-end;
-}
-
-#precision-target {
-  font-size: 14px;
-}
-
-#precision-set {
-  min-width: 95px;
-}
-
-.precision-cue-meta {
-  justify-content: space-between;
-  row-gap: 3px;
-  overflow-wrap: anywhere;
-}
-
-#precision-status {
-  color: var(--focus);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--base);
 }
 
 #precision-status.has-error {
-  color: #fca5a5;
+  position: static;
+  width: auto;
+  height: auto;
+  clip-path: none;
+  white-space: normal;
+  color: var(--danger);
 }
 
 #open-precision {
-  flex: 0 0 auto;
+  grid-column: 3;
+  padding-inline: 6px;
+  border: 1px solid var(--border);
+  color: var(--text);
 }
 
-#open-precision[aria-expanded="true"] {
-  background: var(--surface-hi);
-  color: var(--focus);
-}
-
-@media (max-height: 540px) {
+@media (max-height: 670px) {
   #precision-editor {
-    max-height: 45dvh;
+    max-height: 42dvh;
     overflow: auto;
-  }
-}
-
-@media (max-width: 860px) {
-  #cue-status-readout {
-    display: none;
   }
 }

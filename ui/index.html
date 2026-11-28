@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="tone-house">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -16,14 +16,6 @@
   <script src="app.js" defer></script>
 </head>
 <body>
-  <div class="field" aria-hidden="true">
-    <div class="exposure" id="field-exposure">
-      <div class="exposure-art" id="field-art"></div>
-      <div class="exposure-light"></div>
-    </div>
-    <div class="field-grain" id="field-grain"></div>
-  </div>
-
   <header class="appbar">
     <span class="brand">
       <span class="openlib-mark" aria-hidden="true">
@@ -34,43 +26,26 @@
           <path class="mark-needle" d="M14 1.5v21" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
         </svg>
       </span>
-      <span class="brand-name">OPENLIB</span>
+      <span class="brand-name">OpenLib</span>
     </span>
-    <button id="command-palette" class="cmd-trigger" type="button" title="Find a command or playlist (⌘K)" aria-label="Find a command or playlist">
-      <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-        <circle cx="7" cy="7" r="4.5"></circle>
-        <path d="M10.5 10.5L14 14" stroke-linecap="round"></path>
-      </svg>
-      <span class="cmd-label-full">Find a command or playlist…</span>
-      <span class="cmd-label-short">Quick actions</span>
-      <kbd>⌘K</kbd>
-    </button>
     <div class="spacer"></div>
     <nav class="appbar-actions" aria-label="Primary workflows">
-      <button id="quick-analyze" class="appbar-btn" type="button" title="Analyze BPM, key and waveform">
-        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-          <path d="M2 9.5v-3M5 12V4M8 13.5v-11M11 11V5M14 9.5v-3" stroke-linecap="round"></path>
-        </svg>
-        <span>Analyze</span>
-        <span id="unanalyzed-badge" class="pill-badge" hidden></span>
+      <button id="command-palette" class="plain cmd-trigger" type="button" title="Find a command or playlist (⌘K)">
+        Commands <kbd>⌘K</kbd>
       </button>
-      <button id="quick-prep" class="appbar-btn" type="button" title="Edit tracks, generate cues, or match a set list">
-        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-          <path d="M3 4h10M3 8h7M3 12h5M12.5 9.5v4M10.5 11.5h4" stroke-linecap="round"></path>
+      <button id="undo" class="plain" type="button" title="Undo last library edit (⌘Z)" aria-label="Undo last library edit">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5.5 3 2 6.5 5.5 10M2 6.5h7a4 4 0 0 1 0 8"></path>
         </svg>
-        <span class="label-full">Prep &amp; Clean</span>
-        <span class="label-short">Prep</span>
       </button>
+      <button id="tools" class="plain appbar-btn" type="button" title="Library tools">Tools</button>
       <button id="quick-export" class="appbar-btn" type="button" title="Export library or playlist to Rekordbox, Traktor, VirtualDJ, Serato, M3U or CSV">
         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
           <path d="M8 2.5v7.5M5 5.5L8 2.5l3 3M3 10.5v2a1 1 0 001 1h8a1 1 0 001-1v-2" stroke-linecap="round" stroke-linejoin="round"></path>
         </svg>
         <span>Export</span>
       </button>
-      <span class="appbar-sep" aria-hidden="true"></span>
-      <button id="undo" class="plain" type="button" title="Undo last library edit (⌘Z)">↶ <span>Undo</span></button>
-      <button id="tools" class="appbar-btn" type="button" title="Library tools">Tools ▾</button>
-      <button id="import" class="primary" type="button">＋ Import</button>
+      <button id="import" class="primary" type="button">Import</button>
     </nav>
   </header>
 
@@ -80,10 +55,6 @@
         <div class="sidebar-group">
           <h2>Library</h2>
           <nav id="sections"></nav>
-        </div>
-        <div class="sidebar-group">
-          <div class="section-heading"><h2>Prep &amp; health</h2></div>
-          <nav id="maintenance"></nav>
         </div>
         <div id="favorites-section" class="sidebar-group" hidden>
           <div class="section-heading"><h2>Favorites</h2></div>
@@ -96,19 +67,21 @@
           </div>
           <nav id="playlists"></nav>
         </div>
+        <div class="sidebar-group">
+          <h2>Maintenance</h2>
+          <nav id="maintenance"></nav>
+        </div>
       </div>
       <div class="sidebar-footer">
         <button type="button" class="sidebar-utility watch-utility" data-ui="watch-folder" title="Choose a folder to import from automatically">
           <span class="utility-dot" id="watch-dot" aria-hidden="true"></span>
           <span id="watch-pill-label">Watch folder</span>
         </button>
-        <button type="button" class="sidebar-utility backup-utility" data-ui="backup" title="Create a local SQLite library backup">Backup</button>
       </div>
     </aside>
 
     <main id="main-canvas" class="canvas">
       <div class="collection-header" id="collection-header">
-        <div id="collection-visual" class="collection-visual" aria-hidden="true"></div>
         <div class="collection-head-copy">
           <div class="collection-title-group">
             <h1 id="collection-title">All tracks</h1>
@@ -121,34 +94,26 @@
         </div>
       </div>
 
-      <div id="health-strip" class="health-strip" hidden></div>
-
       <div class="table-toolbar" id="table-toolbar">
         <label class="search">
           <svg class="search-icon" viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
             <circle cx="7" cy="7" r="4.5"></circle>
             <path d="M10.5 10.5L14 14" stroke-linecap="round"></path>
           </svg>
-          <input id="search" type="search" placeholder="Search title, artist, key…" aria-label="Search this collection">
-          <kbd>⌘F</kbd>
+          <input id="search" type="search" placeholder="Search tracks" aria-label="Search this collection" title="Search this collection (⌘F)">
         </label>
         <select id="genre" aria-label="Filter by genre"><option value="">All genres</option></select>
         <select id="tag-filter" aria-label="Filter by tag"><option value="">All tags</option></select>
-        <div id="quick-filters" class="filter-pills" role="group" aria-label="Analysis and cue filters">
-          <button type="button" class="filter-pill active" data-quick-filter="all" aria-pressed="true">All</button>
-          <button type="button" class="filter-pill" data-quick-filter="unanalyzed" aria-pressed="false">Unanalyzed</button>
-          <button type="button" class="filter-pill" data-quick-filter="cues" aria-pressed="false">Has cues</button>
-          <button type="button" class="filter-pill" data-quick-filter="nocues" aria-pressed="false">No cues</button>
-        </div>
-        <button id="save-smartlist" class="plain compact-btn" type="button" hidden title="Save current search and genre filter as a smart playlist">＋ Smartlist</button>
+        <select id="quick-filters" aria-label="Filter by analysis or cue status">
+          <option value="all">Any prep status</option>
+          <option value="unanalyzed">Unanalyzed</option>
+          <option value="cues">Has cues</option>
+          <option value="nocues">No cues</option>
+        </select>
+        <button id="save-smartlist" class="plain compact-btn" type="button" hidden title="Save search, genre, and tag filters as a smart playlist">Save as smartlist</button>
         <span class="spacer"></span>
-        <div id="selection-bar" class="selection-bar" hidden>
-          <button type="button" class="compact-btn" data-ui="add-to-playlist">＋ Playlist</button>
-          <button type="button" class="compact-btn" data-ui="analyze-selection">Analyze</button>
-          <button type="button" class="compact-btn" data-ui="bulk-edit">Edit tags</button>
-        </div>
-        <button id="selection-actions" hidden>Actions ▾</button>
-        <button id="table-columns-btn" class="compact-btn columns-toggle" type="button" title="Choose and reorder columns (or right-click the table header)" aria-label="Customize columns" aria-haspopup="dialog" aria-controls="dialog">
+        <button id="selection-actions" class="compact-btn" hidden>Actions</button>
+        <button id="table-columns-btn" class="plain compact-btn columns-toggle" type="button" title="Choose and reorder columns (or right-click the table header)" aria-label="Customize columns" aria-haspopup="dialog" aria-controls="dialog">
           <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
             <rect x="2" y="2.5" width="3.2" height="11" rx="0.8"></rect>
             <rect x="6.4" y="2.5" width="3.2" height="11" rx="0.8"></rect>
@@ -156,9 +121,11 @@
           </svg>
           <span>Columns</span>
         </button>
-        <button id="toggle-inspector" class="compact-btn inspector-toggle" type="button" title="Show or hide track details (⌘I)" aria-label="Track details" aria-controls="inspector" aria-expanded="true" aria-pressed="true">
-          <span class="inspector-toggle-icon" aria-hidden="true">◫</span>
-          <span id="toggle-inspector-label">Track details</span>
+        <button id="toggle-inspector" class="plain compact-btn inspector-toggle" type="button" title="Show or hide track details (⌘I)" aria-label="Track details" aria-controls="inspector" aria-expanded="true" aria-pressed="true">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <rect x="2" y="3" width="12" height="10" rx="1"></rect><path d="M10 3v10"></path>
+          </svg>
+          <span id="toggle-inspector-label">Details</span>
         </button>
       </div>
 
@@ -176,7 +143,6 @@
 
       <footer class="collection-footer">
         <span id="footer-count"></span>
-        <span class="footer-status"><span id="footer-tip" class="footer-tip">Double-click to play · Right-click row or header · 1–8 hot cues</span><span id="footer-sep" class="footer-sep" aria-hidden="true">·</span>Local catalog <span class="status-dot"></span></span>
       </footer>
     </main>
 
@@ -184,7 +150,7 @@
     <aside id="inspector" class="inspector" aria-label="Track inspector"></aside>
   </div>
 
-  <footer class="player" id="prep-deck" aria-label="Track preparation deck">
+  <footer class="player is-idle" id="prep-deck" aria-label="Track preparation deck">
     <div class="deck-top">
       <div class="now-playing">
         <button id="deck-focus" type="button" class="play-art dock-sleeve" title="Inspect loaded track" aria-label="Inspect loaded track"></button>
@@ -209,7 +175,7 @@
           <button type="button" class="jump-btn" data-beat-jump="4" title="Jump forward 4 beats (⌥→)">+4</button>
           <button type="button" class="jump-btn jump-wide" data-beat-jump="16" title="Jump forward 16 beats (⌘→)">+16</button>
         </div>
-        <button id="quantize" type="button" class="quantize-btn active" aria-pressed="true" title="Snap new and moved cues to beatgrid (Q)">Q</button>
+        <button id="quantize" type="button" class="quantize-btn active" aria-pressed="true" title="Snap cues to the beatgrid (Q)">Snap</button>
         <button id="loop-indicator" type="button" class="loop-pill" hidden title="Active loop · Click to exit loop">↻ LOOP</button>
       </div>
 
@@ -223,17 +189,24 @@
         <div class="time">
           <span id="elapsed">0:00.0</span>
           <span id="cue-status-readout" class="cue-status-readout"></span>
-          <button id="open-precision" type="button" class="cue-strip-btn" aria-expanded="false" aria-controls="precision-editor" disabled>Show waveform</button>
+          <button id="open-precision" type="button" class="cue-strip-btn" aria-expanded="false" aria-controls="precision-editor" disabled>Edit cues &amp; grid</button>
           <span id="duration">0:00</span>
         </div>
       </div>
 
       <div class="player-right">
         <label class="volume" title="Preview volume">
-          <span class="vol-icon" aria-hidden="true">♫</span>
+          <svg class="vol-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+            <path d="M2.5 6h2L8 3.5v9L4.5 10h-2zM10.5 6a3 3 0 0 1 0 4M12.5 4a6 6 0 0 1 0 8"></path>
+          </svg>
           <input id="volume" class="transport-slider" type="range" min="0" max="1" step=".01" value=".75" aria-label="Volume">
         </label>
-        <button id="queue" class="plain" title="Playback queue">☷ <span>Queue</span></button>
+        <button id="queue" class="plain" title="Playback queue">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+            <path d="M2.5 4h11m-11 4h11m-11 4H9"></path>
+          </svg>
+          <span id="queue-label">Queue</span>
+        </button>
       </div>
     </div>
 
@@ -246,16 +219,23 @@
         </div>
       </div>
       <div id="cue-pads" class="cue-pad-bank" role="group" aria-label="Hot cue slots 1 to 8"></div>
-      <span class="cue-shortcut-hint" aria-hidden="true">1–8 set/jump · ⇧ move · ✎ edit · × clear</span>
     </div>
 
     <section id="precision-editor" aria-labelledby="precision-title" hidden>
       <div class="precision-toolbar">
         <div class="precision-controls">
-          <h2 id="precision-title">Waveform editor</h2>
-          <p id="precision-track" class="sr-only"></p>
-          <button id="precision-play" type="button">Play</button>
+          <h2 id="precision-title">Cues &amp; beatgrid</h2>
           <output id="precision-position" aria-label="Current position" aria-live="off">0:00.000</output>
+        </div>
+        <div class="precision-controls">
+          <button type="button" data-precision-nudge="-0.01" aria-label="Nudge backward 10 milliseconds">−10 ms</button>
+          <button type="button" data-precision-nudge="0.01" aria-label="Nudge forward 10 milliseconds">+10 ms</button>
+          <label>
+            <span class="sr-only">Position in seconds</span>
+            <input id="precision-seconds" type="number" min="0" step=".001" inputmode="decimal">
+            <span aria-hidden="true">s</span>
+          </label>
+          <button id="precision-go" type="button">Seek</button>
         </div>
         <div class="precision-controls">
           <label>Zoom
@@ -269,7 +249,6 @@
               <option value="1">1 s</option>
             </select>
           </label>
-          <label><input id="precision-follow" type="checkbox" checked> Follow playhead</label>
           <details class="precision-settings">
             <summary>Options</summary>
             <div class="precision-settings-panel">
@@ -289,6 +268,7 @@
                   </optgroup>
                 </select>
               </label>
+              <label><input id="precision-follow" type="checkbox" checked> Follow playhead</label>
               <label><input id="precision-grid" type="checkbox" checked> Beatgrid</label>
               <button id="precision-downbeat" type="button" title="Set the first beat of the bar at the current position">Set beat 1</button>
               <button id="precision-edit-grid" type="button" hidden>Edit grid</button>
@@ -305,6 +285,7 @@
               <span id="precision-analysis"></span>
               <span id="precision-grid-legend" hidden><span>Bar</span><span>Beat</span></span>
             </div>
+            <span id="precision-wave-help" class="sr-only">Arrow keys move 10 milliseconds. Hold Shift for 1 millisecond.</span>
             <canvas id="precision-detail" tabindex="0" role="slider" aria-label="Detailed waveform position" aria-describedby="precision-wave-help" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></canvas>
           </div>
           <div class="precision-lane">
@@ -320,43 +301,8 @@
             <span id="precision-overview-help" class="sr-only">Click or drag to seek. The highlight marks the section shown in Detail.</span>
           </div>
         </div>
-        <div class="precision-tools">
-          <div class="precision-timing">
-            <div class="precision-controls">
-              <button type="button" data-precision-nudge="-0.01" aria-label="Nudge backward 10 milliseconds">−10 ms</button>
-              <button type="button" data-precision-nudge="0.01" aria-label="Nudge forward 10 milliseconds">+10 ms</button>
-              <label>
-                <span class="sr-only">Position in seconds</span>
-                <input id="precision-seconds" type="number" min="0" step=".001" inputmode="decimal">
-                <span aria-hidden="true">s</span>
-              </label>
-              <button id="precision-go" type="button">Seek</button>
-            </div>
-            <p id="precision-wave-help" class="precision-help">Click to seek · Drag to scrub · ←/→ 10 ms · Shift + ←/→ 1 ms</p>
-          </div>
-          <section class="precision-cues" aria-label="Hot cues">
-            <div class="precision-cue-bank">
-              <span class="precision-cue-label" id="precision-cue-label">Hot cues</span>
-              <div id="precision-slots" class="precision-slots" role="group" aria-labelledby="precision-cue-label"></div>
-            </div>
-            <div class="precision-cue-actions">
-              <div class="precision-controls">
-                <button id="precision-jump" type="button">Jump to cue</button>
-                <button id="precision-edit-cue" type="button" hidden>Edit cue</button>
-                <label><input id="precision-snap" type="checkbox"> Snap to beat</label>
-              </div>
-              <div class="precision-controls precision-cue-save">
-                <output id="precision-target" aria-label="Cue placement position" aria-live="off">0:00.000</output>
-                <button id="precision-set" type="button" class="primary">Set cue</button>
-              </div>
-            </div>
-            <div class="precision-cue-meta">
-              <span id="precision-cue-info"></span>
-              <span id="precision-status" role="status"></span>
-            </div>
-          </section>
-        </div>
       </div>
+      <span id="precision-status" class="sr-only" role="status"></span>
     </section>
 
     <audio id="audio" preload="metadata"></audio>

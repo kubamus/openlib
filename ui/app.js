@@ -17,23 +17,28 @@ const formatLabels = {
 };
 const audioExtensions = ['mp3', 'wav', 'flac', 'aif', 'aiff', 'm4a', 'aac', 'ogg', 'opus', 'mp4', 'webm'];
 const librarySections = [
-  ['tracks', '◉', 'All tracks'],
-  ['incoming', '↓', 'Incoming'],
-  ['history', '↶', 'History'],
-  ['archive', '□', 'Archive'],
+  ['tracks', 'All tracks'],
+  ['incoming', 'Incoming'],
+  ['history', 'History'],
+  ['archive', 'Archive'],
 ];
 const healthSections = [
-  ['missing', '◇', 'Missing files'],
-  ['duplicates', '≈', 'Duplicates'],
+  ['missing', 'Missing files'],
+  ['duplicates', 'Duplicates'],
 ];
-const sidebarTools = [
-  ['open-recipes', '✦', 'Batch recipes'],
-  ['open-cue-gen', '⊞', 'Cue generator'],
-  ['open-mixable', '♬', 'Mixable tracks'],
-  ['open-setlist', '☰', 'Set list matcher'],
-  ['file-tools', '⌸', 'File & tag tools'],
-];
-const allSectionLabels = new Map([...librarySections, ...healthSections].map(([k, , label]) => [k, label]));
+const navIconPaths = {
+  tracks: '<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.4"/>',
+  incoming: '<path d="M8 2.5v7m-2.5-2.5L8 9.5l2.5-2.5M3 10v3h10v-3"/>',
+  history: '<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2 1.1"/>',
+  archive: '<path d="M3 6.5h10v6.5H3zM2.5 3.5h11v3h-11zm4 5.5h3"/>',
+  missing: '<path d="M8 2.5 14 13H2L8 2.5zm0 4v2.5m0 2v.1"/>',
+  duplicates: '<rect x="3" y="5.5" width="7.5" height="7.5" rx="1"/><path d="M5.5 5.5V4a1 1 0 0 1 1-1H12a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1h-1.5"/>',
+  folder: '<path d="M2.5 5a1 1 0 0 1 1-1H7l1.5 1.5h4a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"/>',
+  favorite: '<path d="m8 2.5 1.65 3.35 3.7.55-2.68 2.6.63 3.7L8 10.95l-3.3 1.75.63-3.7-2.68-2.6 3.7-.55z"/>',
+  smartlist: '<path d="M3 4h5M3 8h3m-3 4h3m5-8.5-3 5h3l-1 4 3-5h-3z"/>',
+  playlist: '<path d="M3 4.5h10M3 8h10m-10 3.5h6"/>',
+};
+const allSectionLabels = new Map([...librarySections, ...healthSections]);
 const CUE_PALETTE = [
   '#22d3ee', '#818cf8', '#34d399', '#fbbf24',
   '#ff6b6b', '#c084fc', '#38bdf8', '#a3e635',
@@ -69,7 +74,7 @@ const COVER_CACHE_MAX = 512;
 const TRACK_WINDOW_THRESHOLD = 160;
 const TRACK_WINDOW_OVERSCAN = 12;
 const trackCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-const NEUTRAL_COVER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" fill="none"><rect width="96" height="96" fill="#0f1726"/><circle cx="48" cy="48" r="28" stroke="#26354f" stroke-width="2"/><circle cx="48" cy="48" r="17" stroke="#1e2b42" stroke-width="1.5"/><circle cx="48" cy="48" r="6.5" fill="#182338" stroke="#364a6e" stroke-width="1.5"/><circle cx="48" cy="48" r="2" fill="#526585"/></svg>`;
+const NEUTRAL_COVER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" fill="none"><rect width="96" height="96" fill="#242526"/><circle cx="48" cy="48" r="28" stroke="#666664" stroke-width="2"/><circle cx="48" cy="48" r="17" stroke="#464746" stroke-width="1.5"/><circle cx="48" cy="48" r="6.5" fill="#343536" stroke="#868582" stroke-width="1.5"/><circle cx="48" cy="48" r="2" fill="#a3a19d"/></svg>`;
 const NEUTRAL_COVER_URL = `data:image/svg+xml;utf8,${encodeURIComponent(NEUTRAL_COVER_SVG)}`;
 
 let library = { tracks: [], playlists: [], canUndo: false };
@@ -97,7 +102,6 @@ let activeLoop = null;
 let playbackRecorded = false;
 let playHistory = [];
 let quantizeEnabled = true;
-let healthDismissed = false;
 let watchState = null;
 let toastTimer;
 let toastRemaining = 3500;
@@ -286,22 +290,17 @@ async function flushCoverLookups() {
   if (!batch.length) return;
   try {
     const results = await api.run('trackCovers', { ids: batch });
-    let anyEmbeddedResolved = false;
     for (const id of batch) {
       inFlightCoverIds.delete(id);
       const track = tracksById.get(id);
       if (!track) continue;
       const entry = setCachedCoverEntry(track, results?.[id]);
       if (!entry) continue;
-      if (entry.status === 'embedded') anyEmbeddedResolved = true;
       for (const node of document.querySelectorAll(`[data-cover-track="${CSS.escape(id)}"]`)) {
         node.dataset.coverState = entry.status;
         const img = node.querySelector('img');
         if (img && img.getAttribute('src') !== entry.url) img.src = entry.url;
       }
-    }
-    if (anyEmbeddedResolved) {
-      refreshCollectionVisual();
     }
   } catch {
     for (const id of batch) inFlightCoverIds.delete(id);
@@ -329,44 +328,6 @@ function renderSleeveHtml(track = null) {
   return `<span class="sleeve">${renderArtHtml(resolvedTrack, '', { eager: true })}</span>`;
 }
 
-function renderMosaicHtml(tracks) {
-  for (const track of tracks.slice(0, 12)) {
-    queueCoverLookup(track.id);
-  }
-  const embeddedTracks = [];
-  const seenUrls = new Set();
-  for (const track of tracks) {
-    const cached = getCachedCoverEntry(track);
-    if (cached?.status === 'embedded' && !seenUrls.has(cached.url)) {
-      seenUrls.add(cached.url);
-      embeddedTracks.push(track);
-      if (embeddedTracks.length === 4) break;
-    }
-  }
-  if (embeddedTracks.length === 0) {
-    return renderSleeveHtml(tracks[0] || null);
-  }
-  if (embeddedTracks.length === 1) {
-    return renderSleeveHtml(embeddedTracks[0]);
-  }
-  const quad = [...embeddedTracks];
-  while (quad.length < 4) quad.push(embeddedTracks[quad.length % embeddedTracks.length]);
-  return `<span class="mosaic">${quad.slice(0, 4).map(t => renderArtHtml(t, '', { eager: true })).join('')}</span>`;
-}
-
-function refreshCollectionVisual() {
-  const visual = $('collection-visual');
-  if (!visual || visual.hidden) return;
-  const playlist = currentPlaylist();
-  const tracks = collection();
-  if (playlist && !playlist.isFolder) {
-    visual.innerHTML = renderMosaicHtml(tracks);
-  } else {
-    const leadTrack = tracksById.get(playing) || tracksById.get(inspected) || tracks[0] || null;
-    visual.innerHTML = renderSleeveHtml(leadTrack);
-  }
-}
-
 function observeRowCovers() {
   const container = $('track-list');
   const tbody = $('tracks');
@@ -390,19 +351,6 @@ function observeRowCovers() {
     if (index < 36 || !coverObserver) queueCoverLookup(id);
     else coverObserver.observe(node);
   });
-}
-
-function applyCoverPrints() {
-  // No-op retained for compatibility; embedded art updates via data-cover-track
-}
-
-function updateRoomLight() {
-  const root = document.documentElement;
-  root.className = 'tone-house';
-}
-
-function initFieldGrain() {
-  // Flat matte studio surface (gradients and grain disabled)
 }
 
 function clock(seconds, precision = 0) {
@@ -517,7 +465,6 @@ function syncVolumeFill() {
 }
 
 function init() {
-  initFieldGrain();
   syncVolumeFill();
   renderTrackHeader();
   if (!api) {
@@ -623,9 +570,7 @@ function queueAnalysisRepaint(id) {
   analysisPaintTimer = setTimeout(() => {
     analysisPaintTimer = null;
     const focus = captureFocusDescriptor();
-    renderTopBarBadges();
     if (analysisRepaintIds.size) renderCollection();
-    else renderHealthStrip();
     if (analysisRepaintIds.has(inspected)) {
       const input = document.activeElement;
       const selection = input?.closest('#track-form') && input.selectionStart != null
@@ -817,15 +762,6 @@ function sortTracks(tracks, { field, direction }) {
   });
 }
 
-function renderTopBarBadges() {
-  const unanalyzed = activeTracks().filter(needsWaveform).length;
-  const badge = $('unanalyzed-badge');
-  badge.textContent = String(unanalyzed);
-  badge.hidden = unanalyzed === 0;
-  $('quick-analyze').disabled = activeTracks().length === 0;
-  $('quick-export').disabled = activeTracks().length === 0;
-}
-
 function renderNavigation() {
   const active = activeTracks();
   const incomingCount = active.filter(track => track.incoming).length;
@@ -840,22 +776,22 @@ function renderNavigation() {
 
   function navButton(key, icon, name, count, alert = false) {
     const selected = view === key;
-    return `<button data-view="${escape(key)}" class="${selected ? 'active' : ''}"${selected ? ' aria-current="page"' : ''}><span class="nav-icon" aria-hidden="true">${icon}</span><span class="nav-label">${escape(name)}</span>${Number.isInteger(count) ? `<span class="nav-count${alert && count > 0 ? ' alert' : ''}">${count}</span>` : ''}</button>`;
+    return `<button type="button" data-view="${escape(key)}" class="${selected ? 'active' : ''}"${selected ? ' aria-current="page"' : ''}>
+      <svg class="nav-icon" aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">${navIconPaths[icon]}</svg>
+      <span class="nav-label">${escape(name)}</span>${Number.isInteger(count) ? `<span class="nav-count${alert && count > 0 ? ' alert' : ''}">${count}</span>` : ''}
+      </button>`;
   }
 
-  $('sections').innerHTML = librarySections.map(([key, icon, label]) =>
-    navButton(key, icon, label, counts[key], key === 'incoming')).join('');
+  $('sections').innerHTML = librarySections.map(([key, label]) =>
+    navButton(key, key, label, counts[key], key === 'incoming')).join('');
 
-  $('maintenance').innerHTML =
-    healthSections.map(([key, icon, label]) => navButton(key, icon, label, counts[key], key === 'missing')).join('') +
-    '<div class="sidebar-divider" aria-hidden="true"></div>' +
-    sidebarTools.map(([action, icon, label]) =>
-      `<button type="button" class="nav-tool" data-ui="${action}"><span class="nav-icon" aria-hidden="true">${icon}</span><span class="nav-label">${escape(label)}</span></button>`).join('');
+  $('maintenance').innerHTML = healthSections.map(([key, label]) =>
+    navButton(key, key, label, counts[key], key === 'missing')).join('');
 
   const favorites = library.playlists.filter(playlist => playlist.favorite && !playlist.isFolder);
   $('favorites-section').hidden = favorites.length === 0;
   $('favorites').innerHTML = favorites.map(playlist =>
-    `<button data-view="playlist:${escape(playlist.id)}" class="${view === `playlist:${playlist.id}` ? 'active' : ''}"><span class="nav-icon" aria-hidden="true">★</span><span class="nav-label">${escape(playlist.name)}</span><span class="nav-count">${playlist.trackIds?.length || 0}</span></button>`).join('');
+    navButton(`playlist:${playlist.id}`, 'favorite', playlist.name, playlist.trackIds?.length || 0)).join('');
 
   const children = new Map();
   for (const playlist of library.playlists) {
@@ -866,7 +802,7 @@ function renderNavigation() {
   function tree(parentId) {
     return (children.get(parentId) || []).map(playlist => {
       const entry = navButton(`playlist:${playlist.id}`,
-        playlist.isFolder ? '▰' : playlist.favorite ? '★' : playlist.smartRules ? 'ϟ' : '≡',
+        playlist.isFolder ? 'folder' : playlist.favorite ? 'favorite' : playlist.smartRules ? 'smartlist' : 'playlist',
         playlist.name, playlist.isFolder ? undefined : playlist.trackIds?.length || 0);
       return playlist.isFolder ? entry + `<div class="nav-children">${tree(playlist.id)}</div>` : entry;
     }).join('');
@@ -874,42 +810,6 @@ function renderNavigation() {
   $('playlists').innerHTML = library.playlists.length
     ? tree(null)
     : '<small>Create playlists, folders, or smartlists.</small>';
-}
-
-function renderHealthStrip() {
-  const strip = $('health-strip');
-  if (view !== 'tracks' || healthDismissed) {
-    strip.hidden = true;
-    return;
-  }
-  const active = activeTracks();
-  if (!active.length) {
-    strip.hidden = true;
-    return;
-  }
-  const unanalyzed = active.filter(needsWaveform);
-  const missingCount = active.filter(track => track.missing).length;
-  const incomingCount = active.filter(track => track.incoming).length;
-  const chips = [];
-  if (incomingCount > 0) {
-    chips.push(`<button type="button" class="health-chip accent" data-view="incoming">${incomingCount} incoming to review</button>`);
-  }
-  if (missingCount > 0) {
-    chips.push(`<button type="button" class="health-chip warn" data-view="missing">${missingCount} missing ${missingCount === 1 ? 'file' : 'files'}</button>`);
-  }
-  if (unanalyzed.length > 0) {
-    const failures = unanalyzed.filter(track => analysisFailures.get(track.id)?.path === track.path).length;
-    const status = failures
-      ? `Retry analysis · ${failures} failed`
-      : `Waveforms pending · ${unanalyzed.length}`;
-    chips.push(`<button type="button" class="health-chip" data-ui="analyze-unanalyzed">${status}</button>`);
-  }
-  if (!chips.length) {
-    strip.hidden = true;
-    return;
-  }
-  strip.hidden = false;
-  strip.innerHTML = `<span class="eyebrow">Library health</span>${chips.join('')}<button type="button" class="plain icon health-dismiss" data-ui="dismiss-health" title="Dismiss banner" aria-label="Dismiss health strip">×</button>`;
 }
 
 function renderCollection() {
@@ -929,15 +829,6 @@ function renderCollection() {
       knownTags.map(tag => `<option value="${escape(tag)}">${escape(tag)}</option>`).join('');
     const matchedTag = knownTags.find(tag => tag.toLocaleLowerCase() === currentTag.toLocaleLowerCase());
     tagFilterEl.value = matchedTag || '';
-  }
-
-  const visual = $('collection-visual');
-  if (visual) {
-    const isEmptyWelcome = view === 'tracks' && library.tracks.length === 0;
-    visual.hidden = isEmptyWelcome;
-    if (!isEmptyWelcome) {
-      refreshCollectionVisual();
-    }
   }
 
   $('collection-title').textContent = playlist?.name || allSectionLabels.get(view) || 'All tracks';
@@ -970,16 +861,11 @@ function renderCollection() {
   $('context-actions').innerHTML = ctx.join('');
 
   renderTrackFilters();
-  renderHealthStrip();
   renderTable();
 }
 
 function renderTrackFilters() {
-  for (const pill of $('quick-filters').querySelectorAll('[data-quick-filter]')) {
-    const active = pill.dataset.quickFilter === quickFilter;
-    pill.classList.toggle('active', active);
-    pill.setAttribute('aria-pressed', String(active));
-  }
+  $('quick-filters').value = quickFilter;
   const hasConvertibleFilter = Boolean($('search').value.trim() || $('genre').value || $('tag-filter')?.value);
   $('save-smartlist').hidden = !hasConvertibleFilter;
 }
@@ -1154,7 +1040,7 @@ function openTrackLayout() {
     </li>`;
   }).join('');
   openDialog('Track columns', `<div class="dialog-fields" id="track-layout-options">
-    <p class="dialog-note" id="column-order-help">Drag the handles to reorder columns, or focus a handle and use the arrow keys.</p>
+    <p class="sr-only" id="column-order-help">Drag the handles to reorder columns, or focus a handle and use the arrow keys.</p>
     <label class="form-field"><span class="form-label">Row density</span><select name="density">
       <option value="default">Default</option>
       <option value="compact"${trackLayout.density === 'compact' ? ' selected' : ''}>Compact</option>
@@ -1266,7 +1152,7 @@ function paintTrackWindow(force = false) {
   const tracks = tableTracks;
   const columns = shownTrackColumns();
   // Includes the table's 2px row spacing.
-  const pitch = trackLayout.density === 'compact' ? 34 : 42;
+  const pitch = trackLayout.density === 'compact' ? 31 : 36;
   const windowed = tracks.length > TRACK_WINDOW_THRESHOLD;
   const visibleRows = Math.ceil(list.clientHeight / pitch);
   const first = Math.min(Math.floor(list.scrollTop / pitch), Math.max(0, tracks.length - visibleRows));
@@ -1308,9 +1194,8 @@ function renderEmpty(tracks) {
   const playlist = currentPlaylist();
   const hasFilter = $('search').value || $('genre').value || $('tag-filter')?.value || quickFilter !== 'all';
   let title = 'This playlist is empty';
-  let description = 'Select tracks and click ＋ Playlist to add them here.';
+  let description = 'Select tracks and choose Add to playlist from Actions.';
   let buttons = '<button data-ui="all-tracks">Browse all tracks</button>';
-  let steps = '';
   if (playlist?.isFolder) {
     title = 'Playlist folder';
     description = 'Create a playlist here or move one here from its settings.';
@@ -1320,11 +1205,10 @@ function renderEmpty(tracks) {
     description = 'Clear filters or try a different search.';
     buttons = '<button data-ui="clear">Clear filters</button>';
   } else if (view === 'tracks') {
-    title = 'Add tracks';
-    description = 'Import audio files or a DJ library, or load demo tracks.';
-    buttons = '<button class="primary" data-ui="import">＋ Import music</button>' +
-      (library.tracks.length ? '' : '<button data-ui="demo">Load demo tracks</button>') +
-      '<button data-ui="import-library">Import DJ library</button>';
+    title = 'No tracks in this library';
+    description = 'Drop audio files here or choose an import option.';
+    buttons = '<button class="primary" data-ui="import">Import music</button>' +
+      (library.tracks.length ? '' : '<button data-ui="demo">Load demo tracks</button>');
   } else if (view === 'incoming') {
     title = 'No incoming tracks';
     description = 'Choose a watch folder to import new audio files automatically.';
@@ -1338,7 +1222,7 @@ function renderEmpty(tracks) {
       history: 'Play a track to add it to your history.',
     }[view] || '';
   }
-  empty.innerHTML = `<div class="empty-hero-sleeve" aria-hidden="true">${renderSleeveHtml(null)}</div><h2>${title}</h2>${description ? `<p>${description}</p>` : ''}<div class="empty-buttons">${buttons}</div>${steps}`;
+  empty.innerHTML = `<h2>${title}</h2>${description ? `<p>${description}</p>` : ''}<div class="empty-buttons">${buttons}</div>`;
 }
 
 function renderRatingControlHtml(track) {
@@ -1423,22 +1307,10 @@ function renderInspector() {
   const panel = $('inspector');
   const draft = captureInspectorDraft();
   const closeLabel = isCompactLayout() ? '× Close' : '×';
-  const heading = `<div class="inspector-heading"><h2>Track prep</h2><button type="button" data-ui="hide-inspector" class="inspector-close-btn plain" title="Close track details (Esc)" aria-label="Close track details">${closeLabel}</button></div>`;
+  const heading = `<div class="inspector-heading"><h2>Track details</h2><button type="button" data-ui="hide-inspector" class="inspector-close-btn plain" title="Close track details (Esc)" aria-label="Close track details">${closeLabel}</button></div>`;
   const track = tracksById.get(inspected);
   if (!track) {
-    panel.innerHTML = heading + `
-      <p class="muted">Select a track to edit its tags, cues, or beatgrid.</p>
-      <section><h3>Quick shortcuts</h3>
-        <ul class="muted">
-          <li><strong>1 – 8</strong> Set or jump to hot cues</li>
-          <li><strong>⇧ + 1 – 8</strong> Move cue to playhead</li>
-          <li><strong>Space</strong> Play / Pause deck</li>
-          <li><strong>⌘⌥↓ / ⌘⌥↑</strong> Play next / previous track and show details</li>
-          <li><strong>Q</strong> Toggle beatgrid quantize</li>
-          <li><strong>⌘ K</strong> Quick action launcher</li>
-          <li><strong>⌘ Z</strong> Undo last library edit</li>
-        </ul>
-      </section>`;
+    panel.innerHTML = heading + '<p class="muted">Select a track to edit its metadata.</p>';
     return;
   }
 
@@ -1448,12 +1320,11 @@ function renderInspector() {
   const isLoaded = playing === track.id;
   const nowTime = isLoaded ? currentDeckTime(track) : -1;
 
-  const stats = [
-    track.bpm ? `${Number(track.bpm).toFixed(1).replace(/\.0$/, '')} BPM` : 'No BPM',
-    track.key || 'No key',
-    track.duration ? clock(track.duration) : '—',
-    hasTrackOverview(track) ? 'Analyzed' : 'Unanalyzed',
-  ].map((text, idx) => `<span class="stat-pill${idx === 3 && !hasTrackOverview(track) ? ' muted-pill' : ''}">${escape(text)}</span>`).join('');
+  const actions = [
+    !isLoaded && '<button type="button" data-ui="load-deck">Load in deck</button>',
+    needsWaveform(track) && '<button type="button" data-ui="analyze">Analyze</button>',
+    track.missing && '<button type="button" data-ui="relink">Relink missing file</button>',
+  ].filter(Boolean);
 
   const slotHtml = slots.map((entry, slotIndex) => {
     if (!entry) {
@@ -1492,16 +1363,26 @@ function renderInspector() {
         <div class="inspector-caption">${escape(track.artist || 'Unknown artist')}${history ? ` · Played ${history.plays}×` : ''}</div>
       </div>
     </div>
-    <div class="inspector-stats">${stats}</div>
-    <div class="action-row">
-      ${!isLoaded ? `<button type="button" data-ui="load-deck">Load deck</button>` : ''}
-      <button type="button" data-ui="analyze">Analyze</button>
-      <button type="button" data-ui="mix-from-track">Mixable</button>
-      <button type="button" data-ui="enqueue">Queue</button>
-      <button type="button" data-ui="relink">Relink</button>
-    </div>
+    ${actions.length ? `<div class="action-row">${actions.join('')}</div>` : ''}
 
     <section>
+      <div class="inspector-section-head">
+        <h3>Metadata</h3>
+      </div>
+      <form id="track-form" data-track-id="${escape(track.id)}">
+        ${field('title', 'Title', track.title, 'required')}
+        <div class="form-row">${field('artist', 'Artist', track.artist)}${field('genre', 'Genre', track.genre)}</div>
+        <div class="form-row">${field('bpm', 'BPM', track.bpm, 'type="number" min="1" max="999" step=".01"')}${field('key', 'Key', track.key)}</div>
+        ${renderRatingControlHtml(track)}
+        ${renderTagPickerHtml(track)}
+        ${field('album', 'Album', track.album)}
+        <label class="form-field"><span class="form-label">Comment</span><textarea name="comment" rows="2">
+${escape(track.comment)}</textarea></label>
+        <button type="submit" class="primary">Save metadata</button>
+      </form>
+    </section>
+
+    <section id="inspector-cues">
       <div class="inspector-section-head">
         <h3>Hot cues &amp; loops</h3>
         <button type="button" class="compact-btn" data-ui="add-cue">＋ Cue / Loop</button>
@@ -1515,24 +1396,6 @@ function renderInspector() {
           <button type="button" class="plain icon" data-marker="cue:${index}" aria-label="Edit ${escape(label)}">✎</button>
           <button type="button" class="plain icon" data-cue-delete="${index}" data-track-id="${escape(track.id)}" aria-label="Delete ${escape(label)}">×</button></li>`;
       }).join('')}</ul>` : ''}
-    </section>
-
-    <section>
-      <div class="inspector-section-head">
-        <h3>Metadata</h3>
-        <span class="inspector-persist-note">Changes save when you leave</span>
-      </div>
-      <form id="track-form" data-track-id="${escape(track.id)}">
-        ${field('title', 'Title', track.title, 'required')}
-        <div class="form-row">${field('artist', 'Artist', track.artist)}${field('genre', 'Genre', track.genre)}</div>
-        <div class="form-row">${field('bpm', 'BPM', track.bpm, 'type="number" min="1" max="999" step=".01"')}${field('key', 'Key', track.key)}</div>
-        ${renderRatingControlHtml(track)}
-        ${renderTagPickerHtml(track)}
-        ${field('album', 'Album', track.album)}
-        <label class="form-field"><span class="form-label">Comment</span><textarea name="comment" rows="2">
-${escape(track.comment)}</textarea></label>
-        <button type="submit" class="primary">Save metadata</button>
-      </form>
     </section>
 
     <section>
@@ -1749,7 +1612,7 @@ function syncInspectorVisibility({ focusDrawer = false, restoreFocus = false } =
     visible = compactDrawerOpen;
   } else {
     if (!userToggledDesktopInspector) {
-      desktopInspectorOpen = library.tracks.length > 0 || Boolean(inspected);
+      desktopInspectorOpen = Boolean(inspected);
     }
     visible = desktopInspectorOpen;
   }
@@ -1795,17 +1658,12 @@ function render() {
   const savedFocus = focusInsideDynamic ? captureFocusDescriptor(active) : null;
 
   const isEmptyWelcome = library.tracks.length === 0;
-  if ($('footer-tip')) $('footer-tip').hidden = isEmptyWelcome;
-  if ($('footer-sep')) $('footer-sep').hidden = isEmptyWelcome;
   if ($('genre')) $('genre').hidden = isEmptyWelcome && view === 'tracks';
   if ($('tag-filter')) $('tag-filter').hidden = isEmptyWelcome && view === 'tracks';
   if ($('quick-filters')) $('quick-filters').hidden = isEmptyWelcome && view === 'tracks';
   if ($('toggle-inspector')) $('toggle-inspector').hidden = isEmptyWelcome && view === 'tracks' && !userToggledDesktopInspector && !compactDrawerOpen;
-  const cueHint = document.querySelector('.cue-shortcut-hint');
-  if (cueHint) cueHint.hidden = isEmptyWelcome;
 
-  updateRoomLight();
-  renderTopBarBadges();
+  $('quick-export').disabled = activeTracks().length === 0;
   renderNavigation();
   renderCollection();
   renderInspector();
@@ -1930,7 +1788,6 @@ function loadDeckTrack(id) {
     audio.src = api.audioURL(id);
     audio.load();
   }
-  updateRoomLight();
   renderPlayer();
   scheduleAutoAnalysis();
 }
@@ -1946,7 +1803,6 @@ function selectInspectorTrack(id, { openDrawer = false } = {}) {
   inspected = id;
   if (!playing || audio.paused) loadDeckTrack(id);
   if (!isCompactLayout()) desktopInspectorOpen = true;
-  updateRoomLight();
   renderTable();
   renderInspector();
   if (isCompactLayout() && openDrawer && !compactDrawerOpen) showInspector(true);
@@ -2158,12 +2014,12 @@ function cuePlacementTime(track, time, exact) {
   return (duration > 0 ? Math.min(ms, Math.floor(duration * 1000)) : ms) / 1000;
 }
 
-async function setHotCue(trackId, slot, { moveIndex = null, exact = false, loopBeats = 0, position } = {}) {
+async function setHotCue(trackId, slot, { moveIndex = null, loopBeats = 0 } = {}) {
   const track = tracksById.get(trackId);
   if (!track) return;
-  const rawTime = position ?? (track.id === playing ? currentDeckTime(track) : 0);
+  const rawTime = currentDeckTime(track);
   const dur = trackDuration(track);
-  const time = cuePlacementTime(track, rawTime, exact || (position === undefined && !quantizeEnabled));
+  const time = cuePlacementTime(track, rawTime, !quantizeEnabled);
 
   const cues = [...(track.cues || [])];
   let toastMessage;
@@ -2440,7 +2296,6 @@ async function playTrack(id, start, loopEnd, { audition = false } = {}) {
     pendingSeek = start ?? null;
     pendingAutoPlay = start !== undefined ? true : false;
     audio.src = api.audioURL(id);
-    updateRoomLight();
     renderTable();
     renderInspector();
     renderPlayer();
@@ -2563,8 +2418,9 @@ function updateDeckCuePosition(track, time) {
 let lastDeckCoverKey = null;
 function renderPlayer() {
   const track = tracksById.get(playing);
-  const titleText = track ? (track.title || 'Untitled track') : 'Nothing loaded';
-  const artistText = track ? (track.artist || 'Unknown artist') : 'Load a track to play it or set cues';
+  $('prep-deck').classList.toggle('is-idle', !track);
+  const titleText = track ? (track.title || 'Untitled track') : 'No track loaded';
+  const artistText = track?.artist || '';
   const titleEl = $('playing-title');
   const artistEl = $('playing-artist');
   titleEl.textContent = titleText;
@@ -2599,7 +2455,7 @@ function renderPlayer() {
   $('quantize').setAttribute('aria-pressed', String(quantizeEnabled));
   $('loop-indicator').hidden = !activeLoop;
   renderAnalysisHint(track);
-  $('queue').innerHTML = `☷ <span>Queue${queue.length ? ` (${queue.length})` : ''}</span>`;
+  $('queue-label').textContent = queue.length ? `Queue (${queue.length})` : 'Queue';
 
   renderTimeline();
   renderHotCuePads();
@@ -2622,22 +2478,10 @@ function renderTimeline() {
   $('seek').disabled = !track || !duration;
 
   const readout = $('cue-status-readout');
-  if (!track) {
-    readout.textContent = '';
-  } else {
-    const nearCue = (track.cues || []).find(c => Math.abs(Number(c.time) - current) < 0.4);
-    if (nearCue) {
-      const defaultName = Number.isInteger(nearCue.slot)
-        ? `${nearCue.type === 'loop' ? 'Loop' : 'Cue'} ${nearCue.slot + 1}`
-        : (nearCue.type === 'loop' ? 'Loop' : 'Cue');
-      const customName = nearCue.name && nearCue.name !== defaultName ? nearCue.name : '';
-      readout.textContent = customName ? `${defaultName} · ${customName}` : defaultName;
-    } else if (audio.paused) {
-      readout.textContent = `Paused at ${clock(current, true)} · Click an empty pad (1–8) to drop a cue`;
-    } else {
-      readout.textContent = quantizeEnabled ? 'Quantize ON' : 'Quantize OFF';
-    }
-  }
+  const nearCue = track?.cues?.find(cue => Math.abs(Number(cue.time) - current) < 0.4);
+  const cueType = nearCue?.type === 'loop' ? 'Loop' : 'Cue';
+  const cueLabel = Number.isInteger(nearCue?.slot) ? `${cueType} ${nearCue.slot + 1}` : cueType;
+  readout.textContent = nearCue ? (nearCue.name || cueLabel) : '';
 
   const canvas = $('waveform');
   const { width, height } = canvas.getBoundingClientRect();
@@ -2870,7 +2714,7 @@ async function showTrackContextMenu(trackId, clientX, clientY) {
 
 /* ── Dialogs & Library Tools ─────────────────────────────────────── */
 function showQueue() {
-  if (!queue.length) return openDialog('Playback queue', '<p class="muted">Queue tracks from the inspector, right-click menu, or selection actions.</p>');
+  if (!queue.length) return openDialog('Playback queue', '<p class="muted">Queue is empty.</p>');
   openDialog('Playback queue', `<ol class="order-list">${queue.map((id, index) =>
     `<li><button type="button" data-queue-play="${index}">${escape(tracksById.get(id)?.title || 'Untitled')}</button>
       <button type="button" class="icon plain" data-queue-move="${index}:-1" aria-label="Move up in queue" ${index === 0 ? 'disabled' : ''}>↑</button>
@@ -2961,7 +2805,6 @@ function chooseFormat(exporting, previous = {}) {
   openDialog(`${direction} DJ library`, `<div class="dialog-fields">
     <label class="form-field"><span class="form-label">File format</span><select name="format">${formatOptions}</select></label>
     ${exporting ? exportScopeFields(previous.playlistIds) : ''}
-    <p class="muted">${exporting ? 'Review what the selected format can carry before saving.' : 'Choose an exported DJ library or playlist file.'}</p>
     </div>`, async data => {
     const format = data.get('format');
     if (exporting) {
@@ -3112,7 +2955,7 @@ function bulkEdit() {
       </div>`
     : '';
   openDialog('Edit selected tracks', `<div class="dialog-fields">
-    <p class="muted">Complete the fields to apply to ${checked.size} tracks.</p>
+    <p class="muted">${checked.size} selected tracks</p>
     ${field('artist', 'Artist')}${field('album', 'Album')}${field('genre', 'Genre')}
     ${field('tags', 'Add tags (comma separated)', '', 'id="bulk-tags-input" placeholder="e.g. peak, edm, white girl"')}
     ${tagChipsHtml}
@@ -3149,7 +2992,7 @@ function bulkEdit() {
 function reanalysisDialog(ids) {
   if (!ids.length) return;
   openDialog('Re-analyze tracks', `<div class="dialog-fields">
-    <p class="muted">Choose which existing values to replace on ${ids.length} ${ids.length === 1 ? 'track' : 'tracks'}. Check cue alignment after changing the grid.</p>
+    <p class="muted">${ids.length} ${ids.length === 1 ? 'track' : 'tracks'}. Check cue alignment after changing the grid.</p>
     <label><input type="checkbox" name="fields" value="bpm" checked> BPM</label>
     <label><input type="checkbox" name="fields" value="key" checked> Musical key</label>
     <label><input type="checkbox" name="fields" value="grid"> Beatgrid</label>
@@ -3226,19 +3069,17 @@ async function handleAction(action) {
     break;
   case 'tools':
     menu('Library tools', [
-      ['prep-tools', 'Prep tools and mixable tracks', 'Batch recipes, cue generator, harmonic matches & setlist matcher'],
-      ['import-library', 'Import DJ library', 'Rekordbox, Traktor, VirtualDJ, Serato, iTunes, M3U, CSV'],
-      ['export-library', 'Export DJ library', 'Save portable library or playlist interchange file'],
-      ['watch-folder', 'Watch folder', 'Auto-ingest new audio files into Incoming'],
+      ['analyze-tracks', 'Analyze tracks'],
+      ['open-recipes', 'Clean up tags'],
+      ['open-cue-gen', 'Cue generator'],
+      ['open-mixable', 'Mixable tracks'],
+      ['open-setlist', 'Set list matcher'],
       ['file-tools', 'File tags and organization', 'Write file tags or move/rename audio files with preview'],
       ['backup', 'Create library backup', 'Save local SQLite catalog snapshot'],
       ['restore', 'Restore library backup', 'Replace catalog from a saved backup'],
-      ['missing-files', 'Find missing files', 'Review and relink moved audio paths'],
-      ['duplicate-check', 'Review duplicate groups', 'Keep best copy and reconcile playlists'],
       ['local-api', 'Local API', 'Loopback HTTP API and Bearer token for local scripts'],
     ]);
     break;
-  case 'prep-tools': openPrepTool('recipes'); break;
   case 'open-recipes': openPrepTool('recipes'); break;
   case 'open-cue-gen': openPrepTool('cues'); break;
   case 'open-mixable': openPrepTool('mix'); break;
@@ -3303,16 +3144,25 @@ async function handleAction(action) {
     if (ids.length) await mutate('reviewIncoming', { ids }, result => `${result.reviewed} incoming tracks reviewed`);
     break;
   }
+  case 'analyze-tracks': {
+    if (dialog.open) dialog.close();
+    const target = tracksById.get(inspected);
+    if (checked.size) await analyze([...checked]);
+    else if (target && needsWaveform(target)) await analyze([target.id]);
+    else {
+      const unanalyzed = activeTracks().filter(needsWaveform).map(track => track.id);
+      if (unanalyzed.length) await analyze(unanalyzed);
+      else if (inspected || playing) await analyze([inspected || playing]);
+      else notify('All active tracks are already analyzed');
+    }
+    break;
+  }
   case 'analyze-unanalyzed': {
     const targets = activeTracks().filter(needsWaveform).map(track => track.id);
     if (targets.length) await analyze(targets);
     else notify('All active tracks are already analyzed');
     break;
   }
-  case 'dismiss-health':
-    healthDismissed = true;
-    renderHealthStrip();
-    break;
   case 'clear':
     $('search').value = '';
     $('genre').value = '';
@@ -3454,11 +3304,6 @@ document.addEventListener('click', event => {
   const { dataset } = button;
   if (dataset.close !== undefined) { dialog.close(); return; }
   if (!api) return;
-  if (dataset.quickFilter) {
-    quickFilter = dataset.quickFilter;
-    onFilterControlChanged();
-    return;
-  }
   if (dataset.ratingSet !== undefined) {
     guarded(() => setTrackRating(Number(dataset.ratingSet), inspected), button);
     return;
@@ -3600,9 +3445,8 @@ function updateSelection() {
     ? `${total} of ${allInView} matching`
     : `${total} ${total === 1 ? 'track' : 'tracks'}`;
   $('footer-count').textContent = `${countLabel}${checked.size ? ` · ${checked.size} selected` : ''}`;
-  $('selection-bar').hidden = !checked.size;
   $('selection-actions').hidden = !checked.size;
-  $('selection-actions').textContent = `More (${checked.size}) ▾`;
+  $('selection-actions').textContent = `Actions (${checked.size})`;
   const selected = checked.size ? tableTracks.reduce((count, track) => count + Number(checked.has(track.id)), 0) : 0;
   $('select-all').checked = total > 0 && selected === total;
   $('select-all').indeterminate = selected > 0 && selected < total;
@@ -3644,19 +3488,7 @@ for (const name of ['tools', 'import', 'new-playlist', 'selection-actions']) {
   $(name).onclick = event => guarded(() => handleAction(name), event.currentTarget);
 }
 $('command-palette').onclick = () => openCommandPalette();
-$('quick-prep').onclick = () => openPrepTool('recipes');
 $('quick-export').onclick = () => chooseFormat(true);
-$('quick-analyze').onclick = event => guarded(async () => {
-  if (checked.size) await analyze([...checked]);
-  else if (inspected && needsWaveform(tracksById.get(inspected))) await analyze([inspected]);
-  else {
-    const unanalyzed = activeTracks().filter(needsWaveform).map(track => track.id);
-    if (unanalyzed.length) await analyze(unanalyzed);
-    else if (inspected) await analyze([inspected]);
-    else if (playing) await analyze([playing]);
-    else notify('All active tracks are already analyzed');
-  }
-}, event.currentTarget);
 
 $('playlist-settings').onclick = () => {
   if (view === 'history') savePlaybackHistory();
@@ -3687,10 +3519,19 @@ function onFilterControlChanged() {
 }
 $('search').oninput = $('genre').onchange = onFilterControlChanged;
 if ($('tag-filter')) $('tag-filter').onchange = onFilterControlChanged;
+$('quick-filters').onchange = event => {
+  quickFilter = event.target.value;
+  onFilterControlChanged();
+};
 
 $('deck-focus').onclick = () => { if (playing) guarded(() => inspect(playing, { openDrawer: true })); };
 $('deck-analyze-hint').onclick = event => guarded(() => playing && analyze([playing]), event.currentTarget);
-$('deck-extra-cues').onclick = () => { if (playing) guarded(() => inspect(playing, { openDrawer: true })); };
+$('deck-extra-cues').onclick = () => {
+  if (playing) guarded(async () => {
+    await inspect(playing, { openDrawer: true });
+    $('inspector-cues')?.scrollIntoView({ block: 'nearest' });
+  });
+};
 $('deck-add-loop').onclick = event => guarded(async () => {
   const track = tracksById.get(playing);
   if (!track) return;
@@ -3765,8 +3606,14 @@ const precisionDeck = window.createPrecisionDeck?.({
   readTime: currentDeckTime,
   cuePlacementTime,
   cueColor,
-  setCue: (track, slot, moveIndex, time, { exact }) => setHotCue(track.id, slot, { moveIndex, exact, position: time }),
-  editCue: (track, slot, index) => markerForm('cue', index, track.id, slot),
+  pausePlayback: () => {
+    if (audio.paused) return false;
+    audio.pause();
+    return true;
+  },
+  resumePlayback: async trackId => {
+    if (playing === trackId && audio.paused) await audio.play();
+  },
   setDownbeat: setGridDownbeat,
   editGrid: track => {
     const info = trackBpmAt(track, currentDeckTime(track));

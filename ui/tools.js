@@ -20,10 +20,10 @@
   ];
 
   const toolDefinitions = [
-    ["recipes", "Clean up tags", "Preview tag changes before you apply them."],
-    ["cues", "Cue generator", "Preview where a template places hot cues and loops."],
-    ["mix", "Mixable tracks", "Find tracks with compatible keys and similar BPM."],
-    ["setlist", "Set list matcher", "Paste a set list or CSV to find tracks in your library."],
+    ["recipes", "Clean up tags"],
+    ["cues", "Cue generator"],
+    ["mix", "Mixable tracks"],
+    ["setlist", "Set list matcher"],
   ];
 
   function element(tag, properties = {}, children = []) {
@@ -112,7 +112,6 @@
     dialog.setAttribute("aria-labelledby", heading.id);
     const header = element("header", {}, [heading, button("Close", () => dialog.close())]);
     const content = element("div", { className: "tools-body" });
-    const hint = element("p", { className: "tools-hint" });
     const status = element("p", { className: "muted", role: "status" });
     let activeTool = toolDefinitions.some(([id]) => id === initialTool) ? initialTool : "recipes";
     const tabButtons = [];
@@ -131,7 +130,7 @@
     const results = element("ul", { className: "tools-results" });
     const controls = element("div", { className: "action-row" });
     dialog.append(header, element("div", { className: "tools-body" }, [
-      tabs, hint, content, controls, status, results,
+      tabs, content, controls, status, results,
     ]));
     document.body.append(dialog);
     dialog.addEventListener("close", () => dialog.remove(), { once: true });
@@ -453,8 +452,6 @@
       content.replaceChildren();
       controls.replaceChildren();
       resetResults();
-      const def = toolDefinitions.find(([id]) => id === activeTool);
-      hint.textContent = def ? def[2] : "";
       for (const tab of tabButtons) {
         const isCurrent = tab.dataset.toolTab === activeTool;
         tab.classList.toggle("active", isCurrent);
