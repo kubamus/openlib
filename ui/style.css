@@ -137,6 +137,8 @@
 }
 
 body {
+  --appbar-row: 50px;
+  --deck-row: 136px;
   position: relative;
   isolation: isolate;
   margin: 0;
@@ -148,7 +150,7 @@ body {
   color: var(--text);
   font: 400 13px/1.42 var(--sans);
   display: grid;
-  grid-template-rows: 50px minmax(0, 1fr) 136px;
+  grid-template-rows: var(--appbar-row) minmax(0, 1fr) var(--deck-row);
   row-gap: 6px;
   user-select: none;
 }
@@ -1072,6 +1074,48 @@ th button {
   justify-content: flex-start;
 }
 
+#track-table th[data-key] {
+  position: relative;
+}
+
+#track-table [data-sort] {
+  max-width: 100%;
+}
+
+#track-table [data-sort] span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.track-column-resize {
+  position: absolute;
+  inset-block: 2px;
+  inset-inline-end: 0;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.track-column-resize::after {
+  position: absolute;
+  inset-block: 4px;
+  inset-inline-start: 3px;
+  width: 1px;
+  background: rgb(148 163 184 / 0.28);
+  content: '';
+}
+
+.track-column-resize:is(:hover, :focus-visible, .is-resizing)::after {
+  background: var(--accent);
+}
+
+#track-table.is-resizing,
+#track-table.is-resizing * {
+  cursor: col-resize;
+}
+
 th[aria-sort] {
   color: var(--accent);
 }
@@ -1263,11 +1307,15 @@ td:nth-child(3) .title-button {
 
 .key-badge {
   display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
   padding: 1px 7px;
   border-radius: 999px;
   font-size: 11.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  vertical-align: middle;
   background: rgb(255 255 255 / 0.075);
   color: var(--text);
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
@@ -1276,42 +1324,6 @@ td:nth-child(3) .title-button {
 .table-stars {
   color: #fbbf24;
   letter-spacing: 2px;
-}
-
-.energy-meter {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-variant-numeric: tabular-nums;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.energy-mini-bars {
-  display: inline-flex;
-  align-items: flex-end;
-  gap: 1.5px;
-  height: 11px;
-}
-
-.energy-mini-bar {
-  width: 2.5px;
-  border-radius: 1px;
-  background: rgb(148 163 184 / 0.24);
-}
-
-.energy-mini-bar.b1 { height: 35%; }
-.energy-mini-bar.b2 { height: 50%; }
-.energy-mini-bar.b3 { height: 66%; }
-.energy-mini-bar.b4 { height: 82%; }
-.energy-mini-bar.b5 { height: 100%; }
-
-.energy-mini-bar.lit {
-  background: var(--accent);
-}
-
-.energy-mini-bar.lit.peak {
-  background: var(--warm);
 }
 
 input[type="checkbox"],
@@ -1609,7 +1621,7 @@ textarea:focus {
   gap: 8px;
 }
 
-/* ── 5-Star Rating, 1–10 Energy Level Meter & Tag Chip Picker ───── */
+/* ── Rating and tag controls ───── */
 .inspector-persist-note {
   font-size: 10.5px;
   color: var(--faint);
@@ -1693,88 +1705,6 @@ textarea:focus {
     color: var(--warm);
     background: rgb(252 211 77 / 0.18);
   }
-}
-
-.energy-picker {
-  display: grid;
-  grid-template-columns: repeat(10, minmax(0, 1fr));
-  gap: 3px;
-}
-
-.energy-seg {
-  min-height: 36px;
-  padding: 4px 1px 3px;
-  border-radius: 6px;
-  background: rgb(0 0 0 / 0.32);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 3px;
-}
-
-.energy-seg-track {
-  width: 8px;
-  height: 14px;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-}
-
-.energy-seg-bar {
-  width: 100%;
-  border-radius: 1.5px;
-  background: rgb(148 163 184 / 0.25);
-  transition: background-color 120ms ease;
-}
-
-.energy-seg[data-energy-set="1"] .energy-seg-bar { height: 28%; }
-.energy-seg[data-energy-set="2"] .energy-seg-bar { height: 36%; }
-.energy-seg[data-energy-set="3"] .energy-seg-bar { height: 44%; }
-.energy-seg[data-energy-set="4"] .energy-seg-bar { height: 52%; }
-.energy-seg[data-energy-set="5"] .energy-seg-bar { height: 60%; }
-.energy-seg[data-energy-set="6"] .energy-seg-bar { height: 68%; }
-.energy-seg[data-energy-set="7"] .energy-seg-bar { height: 76%; }
-.energy-seg[data-energy-set="8"] .energy-seg-bar { height: 84%; }
-.energy-seg[data-energy-set="9"] .energy-seg-bar { height: 92%; }
-.energy-seg[data-energy-set="10"] .energy-seg-bar { height: 100%; }
-
-.energy-seg-num {
-  font-family: var(--mono);
-  font-size: 9.5px;
-  font-weight: 650;
-  line-height: 1;
-  color: var(--faint);
-  font-variant-numeric: tabular-nums;
-}
-
-.energy-seg.lit.tier-low {
-  background: rgb(56 189 248 / 0.12);
-  box-shadow: inset 0 0 0 1px rgb(56 189 248 / 0.28);
-}
-.energy-seg.lit.tier-low .energy-seg-bar { background: #38bdf8; }
-.energy-seg.lit.tier-low .energy-seg-num { color: var(--text); }
-
-.energy-seg.lit.tier-mid {
-  background: rgb(103 232 249 / 0.14);
-  box-shadow: inset 0 0 0 1px rgb(103 232 249 / 0.34);
-}
-.energy-seg.lit.tier-mid .energy-seg-bar { background: var(--accent); }
-.energy-seg.lit.tier-mid .energy-seg-num { color: var(--text); }
-
-.energy-seg.lit.tier-peak {
-  background: rgb(251 191 36 / 0.14);
-  box-shadow: inset 0 0 0 1px rgb(251 191 36 / 0.36);
-}
-.energy-seg.lit.tier-peak .energy-seg-bar { background: var(--warm); }
-.energy-seg.lit.tier-peak .energy-seg-num { color: var(--warm); }
-
-.energy-seg[aria-checked="true"] {
-  box-shadow: inset 0 0 0 1.5px var(--accent);
-}
-.energy-seg.tier-peak[aria-checked="true"] {
-  box-shadow: inset 0 0 0 1.5px var(--warm);
 }
 
 .tag-picker {
@@ -2161,6 +2091,13 @@ textarea:focus {
   padding: 0;
   font-size: 13px;
   font-weight: 800;
+}
+
+.transport-next {
+  gap: 5px;
+  padding-inline: 8px;
+  white-space: nowrap;
+  font-size: 12px;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -3203,7 +3140,8 @@ dialog footer {
 
 @media (max-height: 670px) {
   body {
-    grid-template-rows: 44px minmax(0, 1fr) 128px;
+    --appbar-row: 44px;
+    --deck-row: 128px;
   }
   .collection-header {
     padding: 8px 16px 6px;

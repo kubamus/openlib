@@ -46,7 +46,7 @@ pub(super) fn playlist(db: &Connection, value: &Value, old: Option<&Value>) -> R
             ensure!(
                 rule["field"]
                     .as_str()
-                    .is_some_and(|field| !field.is_empty())
+                    .is_some_and(|field| !field.is_empty() && field != "energy")
                     && rule["operator"]
                         .as_str()
                         .is_some_and(|op| RULE_OPERATORS.contains(&op)),

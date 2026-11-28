@@ -26,14 +26,13 @@ pub(super) const NUMBER_FIELDS: &[&str] = &[
     "rating",
     "year",
     "trackNumber",
-    "energy",
     "sampleRate",
     "bitrate",
 ];
 const ARRAY_FIELDS: &[&str] = &["cues", "grid", "tags", "peaks", "waveform"];
 const COLUMNS: &[&str] = &[
-    "artist", "cueCount", "bpm", "key", "genre", "energy", "duration", "rating", "tags", "album",
-    "year", "comment", "label", "remixer", "addedAt",
+    "artist", "cueCount", "bpm", "key", "genre", "duration", "rating", "tags", "album", "year",
+    "comment", "label", "remixer", "addedAt",
 ];
 
 pub(super) type Vocabulary = BTreeMap<String, String>;
@@ -374,7 +373,7 @@ pub(super) fn table_preferences(raw: &Value) -> Value {
         .iter()
         .filter(|&&column| {
             requested.as_ref().map_or_else(
-                || COLUMNS[..7].contains(&column),
+                || COLUMNS[..6].contains(&column),
                 |set| set.contains(column),
             )
         })

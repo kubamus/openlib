@@ -1,7 +1,15 @@
 use super::*;
-use std::collections::BTreeSet;
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
+use unicode_normalization::UnicodeNormalization;
 
 type WatchSignatures = HashMap<String, FileSignature>;
+
+#[derive(Deserialize)]
+struct TrackTags {
+    filename: String,
+    tags: Vec<String>,
+}
 
 impl Library {
     pub fn watch_paths(&self) -> Result<(HashSet<String>, WatchSignatures)> {
@@ -143,6 +151,88 @@ impl Library {
             Ok(json!({"imported": inserted, "updated": updated, "playlists": playlist_count, "warnings": warnings}))
         })
     }
+
+    pub(super) fn import_tags_json(&self, source: &Value) -> Result<Value> {
+        let source = path(source)?;
+        let data = fs::read_to_string(&source)
+            .with_context(|| format!("Could not read {}", source.display()))?;
+        let entries: Vec<TrackTags> = serde_json::from_str(data.trim_start_matches('\u{feff}'))
+            .context("The JSON must be a list of objects with a filename and a list of tags.")?;
+        let count = entries.len();
+        let mut by_filename = BTreeMap::new();
+        for (index, item) in entries.into_iter().enumerate() {
+            ensure!(
+                !item.filename.trim().is_empty()
+                    && !item.filename.contains(['/', '\\', '\0'])
+                    && !matches!(item.filename.as_str(), "." | ".."),
+                "Entry {} must use a filename without a folder path.",
+                index + 1
+            );
+            by_filename
+                .entry(filename_key(&item.filename))
+                .or_insert_with(|| (item.filename, Vec::new()))
+                .1
+                .extend(item.tags.into_iter().map(Value::String));
+        }
+
+        self.transaction(true, |db| {
+            let mut candidates = HashMap::new();
+            let mut query = db.prepare("SELECT id, path FROM tracks")?;
+            let mut tracks = query.query([])?;
+            while let Some(row) = tracks.next()? {
+                let path: String = row.get(1)?;
+                let filename = path.rsplit(['/', '\\']).next().unwrap_or_default();
+                let key = filename_key(filename);
+                if by_filename.contains_key(&key) {
+                    candidates
+                        .entry(key)
+                        .and_modify(|candidate| *candidate = None)
+                        .or_insert(Some(row.get::<_, String>(0)?));
+                }
+            }
+            let mut matched = 0;
+            let mut unmatched = Vec::new();
+            let mut ambiguous = Vec::new();
+            let mut changes = Vec::new();
+            let mut vocab = vocabulary(db)?;
+            let initial_size = vocab.len();
+            for (key, (filename, imported)) in by_filename {
+                let track_id = match candidates.get(&key) {
+                    Some(Some(id)) => id,
+                    Some(None) => {
+                        ambiguous.push(filename);
+                        continue;
+                    }
+                    None => {
+                        unmatched.push(filename);
+                        continue;
+                    }
+                };
+                matched += 1;
+                if imported.is_empty() {
+                    continue;
+                }
+                let old = require(db, Tracks, track_id)?;
+                let mut combined = old["tags"].as_array().cloned().unwrap_or_default();
+                combined.extend(imported);
+                let mut updated = old.clone();
+                updated["tags"] = json!(tags(&Value::Array(combined), &mut vocab)?);
+                record(db, &mut changes, Tracks, Some(&old), Some(&updated))?;
+            }
+            if vocab.len() != initial_size {
+                save_vocabulary(db, &vocab)?;
+            }
+            history(db, &changes)?;
+            Ok(json!({
+                "entries": count, "matched": matched, "updated": changes.len(),
+                "unmatched": unmatched, "ambiguous": ambiguous,
+            }))
+        })
+    }
+}
+
+fn filename_key(name: &str) -> String {
+    fold(&name.nfc().collect::<String>())
 }
 
 fn known_paths(db: &Connection) -> Result<HashSet<String>> {

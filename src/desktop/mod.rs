@@ -21,6 +21,7 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    platform::macos::WindowExtMacOS,
     window::{Window, WindowBuilder},
 };
 use wry::{DragDropEvent, NewWindowResponse, WebViewBuilder};
@@ -57,6 +58,7 @@ struct PickOptions {
 
 enum DesktopEvent {
     LibraryDrained,
+    SelectAll,
     #[cfg(debug_assertions)]
     SmokeFinished(Option<String>),
     Response {
@@ -118,7 +120,6 @@ fn run() -> Result<()> {
     let backend = Backend::open(&directory.join("library.sqlite"))?;
     let media = media::Server::start(backend.clone())?;
     let event_loop = EventLoopBuilder::<DesktopEvent>::with_user_event().build();
-    menu::install()?;
     let proxy = event_loop.create_proxy();
     let (actions, regular_worker) = start_worker(
         "openlib-library",
@@ -137,6 +138,10 @@ fn run() -> Result<()> {
         .with_inner_size(LogicalSize::new(1370, 900))
         .with_min_inner_size(LogicalSize::new(760, 600))
         .build(&event_loop)?;
+    let menu_proxy = proxy.clone();
+    let menu_actions = menu::install(window.ns_window(), move || {
+        let _ = menu_proxy.send_event(DesktopEvent::SelectAll);
+    })?;
     let messages = proxy.clone();
     let external_drag = Cell::new(false);
     let origin = media.origin();
@@ -245,6 +250,7 @@ fn run() -> Result<()> {
 
     event_loop.run(move |event, _, control| {
         let _keep_media_alive = &media;
+        let _keep_menu_actions_alive = &menu_actions;
         *control = ControlFlow::Wait;
         let script = match event {
             #[cfg(debug_assertions)]
@@ -284,6 +290,9 @@ fn run() -> Result<()> {
             Event::UserEvent(DesktopEvent::LibraryDrained) => {
                 *control = ControlFlow::Exit;
                 return;
+            }
+            Event::UserEvent(DesktopEvent::SelectAll) => {
+                "window.dispatchEvent(new Event('openlib:select-all'))".into()
             }
             Event::UserEvent(DesktopEvent::Response { id, result }) => response_script(id, result),
             Event::UserEvent(DesktopEvent::Pick { id, options }) => {

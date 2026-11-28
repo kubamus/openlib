@@ -51,13 +51,17 @@ impl Library {
             "This file is not a supported OpenLib backup."
         );
 
-        let tracks = rows(&snapshot, Tracks)?;
-        let playlists = rows(&snapshot, Playlists)?;
-        for track in &tracks {
+        let mut tracks = rows(&snapshot, Tracks)?;
+        let mut playlists = rows(&snapshot, Playlists)?;
+        for track in &mut tracks {
             ensure!(
                 track["path"].as_str().is_some_and(valid_catalog_path),
                 "The backup contains invalid track paths."
             );
+            remove_energy(Tracks, track);
+        }
+        for playlist in &mut playlists {
+            remove_energy(Playlists, playlist);
         }
         let has_settings = has_table(&snapshot, "settings")?;
         let has_waveform = has_table(&snapshot, "waveform_details")?;

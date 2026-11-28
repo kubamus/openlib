@@ -595,25 +595,6 @@ fn musical_key(samples: &[f32], rate: f64) -> Option<(String, f64)> {
         .then(|| (format!("{name} {mode}"), round(f64::from(score), 100.0)))
 }
 
-fn energy(samples: &[f32], rate: f64) -> Option<f64> {
-    let size = samples.len().min((rate / 2.0).round().max(1.0) as usize);
-    if size == 0 {
-        return None;
-    }
-    let mut powers: Vec<_> = offsets(samples.len(), size, 32)
-        .map(|offset| {
-            samples[offset..offset + size]
-                .iter()
-                .map(|value| f64::from(*value).powi(2))
-                .sum::<f64>()
-                / size as f64
-        })
-        .collect();
-    powers.sort_by(f64::total_cmp);
-    let dbfs = 10.0 * powers[powers.len() * 7 / 10].log10();
-    (dbfs >= -65.0).then(|| round((1.0 + 9.0 * (dbfs + 36.0) / 30.0).clamp(1.0, 10.0), 10.0))
-}
-
 fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
     let generation = lib.analysis_generation();
     let id = payload["id"].as_str().context("Track ID is required.")?;
@@ -652,11 +633,6 @@ fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
         changes["key"] = json!(key);
         confidence = Some(score);
     }
-    if track["energy"].is_null()
-        && let Some(value) = energy(&waveform.metadata, waveform.rate)
-    {
-        changes["energy"] = json!(value);
-    }
     let background = payload["background"] == true && payload["recordUndo"] != true;
     let (saved, committed) = lib.save_analysis(
         id,
@@ -671,7 +647,7 @@ fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
     )?;
     Ok(
         json!({"peaks": saved["peaks"], "bpm": saved["bpm"], "grid": saved["grid"], "duration": saved["duration"],
-        "key": saved["key"], "energy": saved["energy"], "keyConfidence": confidence, "changes": committed}),
+        "key": saved["key"], "keyConfidence": confidence, "changes": committed}),
     )
 }
 

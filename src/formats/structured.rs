@@ -109,9 +109,13 @@ fn color(value: &str) -> Option<String> {
 
 fn allowed(key: &str, value: &Value) -> bool {
     match key {
-        "energy" | "duration" | "bitrate" | "rating" => value.as_f64().is_some_and(|value| {
+        "duration" | "bitrate" | "rating" => value.as_f64().is_some_and(|value| {
             value.is_finite() && value >= 0.0 && (key != "rating" || value <= 5.0)
         }),
+        // Accept old trailers so their notes and other fields still round-trip.
+        "energy" => value
+            .as_f64()
+            .is_some_and(|value| value.is_finite() && value >= 0.0),
         "albumArtist" | "color" => !text(value).trim().is_empty(),
         "addedAt" => day(text(value)).is_some(),
         "tags" => value
@@ -157,9 +161,10 @@ fn split_comments(value: &str) -> (&str, Map<String, Value>) {
         .unwrap_or(("", value));
     if let Some(payload) = trailer.strip_prefix(PREFIX).filter(|payload| {
         payload.starts_with('{') && payload.ends_with('}') && !payload.contains(['\r', '\n'])
-    }) && let Ok(Metadata(metadata)) = serde_json::from_str(payload)
+    }) && let Ok(Metadata(mut metadata)) = serde_json::from_str(payload)
         && !metadata.is_empty()
     {
+        metadata.remove("energy");
         return (notes, metadata);
     }
     (value, Map::new())
@@ -169,7 +174,6 @@ pub(super) fn rekordbox_metadata(track: &Value) -> Map<String, Value> {
     let mut metadata = Map::new();
     for key in [
         "albumArtist",
-        "energy",
         "tags",
         "addedAt",
         "color",

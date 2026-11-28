@@ -18,30 +18,270 @@
       assert(initial.tracks.length === 0, 'Smoke test catalog must start empty.');
       await until(() => document.querySelector('[data-ui=demo]'), 'Demo action did not render');
       assert(document.querySelector('#collection-title').textContent === 'All tracks', 'Workspace did not initialize.');
+      document.querySelector('#import').click();
+      assert(document.querySelector('#dialog [data-ui=import-tags-json]'), 'The Import menu should offer JSON tags.');
+      document.querySelector('#dialog [data-close]').click();
 
       document.querySelector('[data-ui=demo]').click();
       await until(() => document.querySelectorAll('#tracks [data-play]').length === 10, 'Demo tracks did not render');
       const { tracks } = await openlib.run('state');
       assert(tracks.length === 10, 'The demo should contain ten persisted tracks.');
+      const selectAll = document.querySelector('#select-all');
+      const collection = document.querySelector('#main-canvas');
+      const selectAllKey = () => new KeyboardEvent('keydown', { key: 'a', metaKey: true, bubbles: true, cancelable: true });
+      const trackShortcut = selectAllKey();
+      collection.dispatchEvent(trackShortcut);
+      assert(trackShortcut.defaultPrevented && selectAll.checked, 'Command+A should select the visible tracks.');
+      assert(document.querySelectorAll('#tracks input[data-check]:checked').length === 10, 'Command+A missed a track.');
+      selectAll.click();
+
+      const search = document.querySelector('#search');
+      search.focus();
+      search.value = 'Test search';
+      search.setSelectionRange(1, 1);
+      assert(search.dispatchEvent(selectAllKey()), 'Command+A should keep native text selection in search.');
+      window.dispatchEvent(new Event('openlib:select-all'));
+      assert(search.selectionStart === 0 && search.selectionEnd === search.value.length && !selectAll.checked,
+        'The desktop Select All action should select the focused search text.');
+      search.value = '';
+      search.blur();
+      window.dispatchEvent(new Event('openlib:select-all'));
+      assert(selectAll.checked, 'The desktop Select All menu action should select tracks outside a text field.');
+      selectAll.click();
+
+      const sendPointerDown = (target, point = {}) => target.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, ...point }),
+      );
+      sendPointerDown(document.querySelector('#playing-title'));
+      const deckShortcut = selectAllKey();
+      document.body.dispatchEvent(deckShortcut);
+      assert(deckShortcut.defaultPrevented && !selectAll.checked, 'Command+A on the deck should not select page text or tracks.');
+
+      document.querySelector('#table-columns-btn').click();
+      const popup = document.querySelector('#dialog');
+      assert(popup.open, 'The columns dialog did not open.');
+      const clickBackdrop = () => popup.dispatchEvent(new MouseEvent('click', {
+        bubbles: true, clientX: 0, clientY: 0,
+      }));
+      sendPointerDown(popup.querySelector('header'));
+      clickBackdrop();
+      assert(popup.open, 'Dragging out of a dialog should keep it open.');
+      popup.addEventListener('cancel', event => event.preventDefault(), { once: true });
+      sendPointerDown(popup, { clientX: 0, clientY: 0 });
+      clickBackdrop();
+      assert(popup.open, 'Clicking the backdrop should honor a dialog cancel guard.');
+      sendPointerDown(popup, { clientX: 0, clientY: 0 });
+      clickBackdrop();
+      assert(!popup.open, 'Clicking the dialog backdrop should close it.');
+
       await until(async () => {
         const { tracks } = await openlib.run('state');
         const track = tracks.find(track => track.peaks?.length > 0);
         if (!track) return false;
+        assert(!Object.hasOwn(track, 'energy'), 'Analysis should not add an energy score.');
         const detail = await openlib.run('getWaveform', {id: track.id});
         return detail.binsPerSecond === 100 && atob(detail.samples).length > 400;
       }, 'Background analysis did not produce a waveform');
 
+      const keyColumn = document.querySelector('#track-head-row [data-key="key"]');
+      const keyHandle = keyColumn.querySelector('.track-column-resize');
+      const layoutKey = 'openlib.trackTable.v1';
+      const storedLayout = localStorage.getItem(layoutKey);
+      try {
+        const width = keyColumn.getBoundingClientRect().width;
+        const key = width > 800 ? 'ArrowLeft' : 'ArrowRight';
+        keyHandle.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey: true, bubbles: true }));
+        const revised = keyColumn.getBoundingClientRect().width;
+        assert(Math.abs(revised - width) >= 20, 'The key column did not resize.');
+        assert(JSON.parse(localStorage.getItem(layoutKey)).widths.key === Math.round(revised), 'The key column width did not persist.');
+        const badge = document.querySelector('#tracks [data-column="key"] .key-badge');
+        badge.textContent = 'A-flat major';
+        assert(badge.getBoundingClientRect().right < badge.parentElement.getBoundingClientRect().right,
+          'A long key badge should stay inside its column.');
+      } finally {
+        if (storedLayout === null) localStorage.removeItem(layoutKey);
+        else localStorage.setItem(layoutKey, storedLayout);
+      }
+
       const artwork = new Image();
       artwork.src = openlib.coverURL(tracks[0].id);
       await until(() => artwork.complete && artwork.naturalWidth > 0, 'Cover route did not render');
-      document.querySelector('#tracks [data-play]').click();
+      const firstPlay = document.querySelector('#tracks [data-play]');
+      const track = tracks.find(track => track.id === firstPlay.dataset.play);
+      firstPlay.click();
       const player = document.querySelector('#audio');
       await until(() => !player.paused && player.currentTime > 0, 'The native player did not start');
       player.currentTime = 7;
       await until(() => !player.seeking && player.currentTime >= 7, 'The native player did not seek');
       player.pause();
+      const editor = name => document.querySelector(`#precision-${name}`);
+      const openEditor = document.querySelector('#open-precision');
+      const panel = editor('editor');
+      const cueBank = document.querySelector('.deck-cues');
+      openEditor.click();
+      assert(!panel.hidden && openEditor.getAttribute('aria-expanded') === 'true', 'The waveform editor did not expand.');
+      assert(openEditor.textContent === 'Hide waveform', 'The expanded waveform button should say Hide waveform.');
+      assert(panel.previousElementSibling === cueBank, 'The editor should sit below the deck cue controls.');
+      assert(!document.querySelector('dialog[open]'), 'Opening the waveform editor should keep the deck interactive.');
+      const detail = editor('detail');
+      const overview = editor('overview');
+      await until(() => {
+        const pixel = overview.getContext('2d').getImageData(overview.width / 2, overview.height / 2, 1, 1);
+        return pixel.data[3] === 255;
+      }, 'The waveform lanes did not render');
+      assert(detail.getBoundingClientRect().height > overview.getBoundingClientRect().height, 'The detail lane should be larger.');
+      assert(panel.getBoundingClientRect().top >= cueBank.getBoundingClientRect().bottom, 'The panel should lay out below the deck cue controls.');
+      assert(!editor('grid-legend').hidden, 'The beatgrid legend should show bars and beats.');
+      const gridY = Math.floor(24 * detail.height / detail.getBoundingClientRect().height);
+      const gridPixels = detail.getContext('2d').getImageData(0, gridY, detail.width, 1).data;
+      const gridHas = (red, green, blue) => {
+        for (let offset = 0; offset < gridPixels.length; offset += 4) {
+          if (Math.abs(gridPixels[offset] - red) < 14 && Math.abs(gridPixels[offset + 1] - green) < 14 &&
+              Math.abs(gridPixels[offset + 2] - blue) < 14) return true;
+        }
+        return false;
+      };
+      assert(gridHas(246, 186, 99) && gridHas(165, 183, 206), 'Bars and beats should render in distinct colors.');
+      const settings = panel.querySelector('.precision-settings');
+      settings.open = true;
+      cueBank.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true }));
+      assert(!settings.open, 'Clicking outside the waveform options should close them.');
+
+      const start = player.currentTime;
+      document.querySelector('#play').click();
+      await until(() => !player.paused && player.currentTime > start + .1, 'Playback failed with the editor expanded');
+      player.pause();
+      await until(() => editor('play').textContent === 'Play', 'The deck did not pause');
+
+      await until(() => !editor('analysis').textContent, 'The selected track did not load its detailed waveform');
+      const palette = editor('color');
+      const paletteKey = 'openlib.waveformColor';
+      const storedPalette = localStorage.getItem(paletteKey);
+      const oldPalette = palette.value;
+      const setPalette = value => {
+        palette.value = value;
+        palette.dispatchEvent(new Event('change'));
+      };
+      const nextPaint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      try {
+        setPalette('red-amber');
+        await nextPaint();
+        const rgbWaveform = overview.toDataURL();
+        setPalette('blue-orange');
+        await nextPaint();
+        assert(overview.toDataURL() !== rgbWaveform, 'The 3-band palette did not update the overview.');
+        assert(localStorage.getItem(paletteKey) === 'blue-orange', 'The waveform palette did not persist.');
+      } finally {
+        setPalette(oldPalette);
+        if (storedPalette === null) localStorage.removeItem(paletteKey);
+        else localStorage.setItem(paletteKey, storedPalette);
+      }
+
+      // Synthetic pointer events exercise the scrub mapping without an active system pointer.
+      const seekWithPointer = async (canvas, ...fractions) => {
+        const { left, width } = canvas.getBoundingClientRect();
+        const capture = canvas.setPointerCapture;
+        canvas.setPointerCapture = () => {};
+        try {
+          const send = (type, fraction) => canvas.dispatchEvent(new PointerEvent(
+            type, { pointerId: 1, clientX: left + width * fraction },
+          ));
+          const time = player.currentTime;
+          const position = editor('position').textContent;
+          send('pointerdown', fractions[0]);
+          for (const fraction of fractions.slice(1, -1)) send('pointermove', fraction);
+          if (canvas === overview) {
+            await until(() => editor('position').textContent !== position, 'The waveform did not preview the scrub');
+            assert(player.currentTime === time && !player.seeking, 'Dragging should defer the media seek until release.');
+          }
+          const retainedPad = cueBank.querySelector('[data-cue-pad]');
+          send('pointerup', fractions.at(-1));
+          assert(retainedPad === cueBank.querySelector('[data-cue-pad]'), 'Seeking should reuse the existing deck pads.');
+        } finally {
+          canvas.setPointerCapture = capture;
+        }
+      };
+      const at = time => !player.seeking && Math.abs(player.currentTime - time) < .00075;
+      await seekWithPointer(overview, .25, .5);
+      const midpoint = Math.round(player.duration * 500) / 1000;
+      await until(() => at(midpoint), 'The overview did not seek to the final pointer position');
+      await seekWithPointer(detail, .5, .55, .625);
+      await until(() => at(midpoint - .5), 'The zoomed waveform did not scrub under the playhead');
+
+      editor('seconds').value = '7.123';
+      editor('seconds').dispatchEvent(new Event('input'));
+      editor('go').click();
+      await until(() => at(7.123), 'Millisecond seek failed');
+      detail.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }));
+      await until(() => at(7.124), 'Millisecond nudge failed');
+      const savedCue = async () => {
+        const { tracks } = await openlib.run('state');
+        return tracks.find(item => item.id === track.id).cues.find(cue => cue.slot === 1);
+      };
+      const snap = editor('snap');
+      const toggleSnap = checked => {
+        snap.checked = checked;
+        snap.dispatchEvent(new Event('change'));
+      };
+      editor('slots').children[1].click();
+      toggleSnap(false);
+      assert(editor('target').textContent === '0:07.124', 'The exact cue preview did not match the playhead.');
+      editor('set').click();
+      await until(() => editor('set').textContent === 'Move cue 2' && !editor('set').disabled, 'The cue pad did not update');
+      assert((await savedCue()).time === 7.124, 'The exact cue did not persist.');
+
+      toggleSnap(true);
+      editor('seconds').value = '8.201';
+      editor('seconds').dispatchEvent(new Event('input'));
+      const beat = 60 / track.bpm;
+      const snapped = Math.round(Math.round(8.201 / beat) * beat * 1000) / 1000;
+      assert(editor('target').textContent === `0:0${snapped.toFixed(3)}`, 'The preview did not show the snapped cue time.');
+      editor('set').click();
+      await until(async () => (await savedCue()).time === snapped && !editor('jump').disabled, 'The snapped cue did not persist');
+      editor('jump').click();
+      await until(() => at(snapped), 'Jump to cue failed');
+      editor('close').click();
+      assert(panel.hidden && openEditor.getAttribute('aria-expanded') === 'false', 'The waveform editor did not collapse.');
+      assert(openEditor.textContent === 'Show waveform', 'The collapsed waveform button should say Show waveform.');
+
       const history = await openlib.run('playHistory');
       assert(history.length === 1, 'Playback should update the catalog history.');
+
+      const trackForm = () => document.querySelector('#track-form');
+      document.querySelector('#deck-focus').click();
+      await until(() => trackForm()?.dataset.trackId === track.id, 'Track details did not open');
+      const nextTrack = document.querySelector('#tracks tr.playing + tr')?.dataset.id;
+      assert(nextTrack, 'The demo should have another track to play.');
+      trackForm().elements.title.value = '';
+      document.querySelector('#next').click();
+      await until(() => document.querySelector('#toast').textContent.includes('Check the title'), 'An invalid draft should block Next');
+      assert(trackForm().dataset.trackId === track.id, 'Next should keep details open when metadata is invalid.');
+      trackForm().elements.title.value = track.title;
+      const album = trackForm().elements.album;
+      album.value = 'Saved on Next';
+      album.focus();
+      const stepTrackShortcut = (key, target) => {
+        const event = new KeyboardEvent('keydown', {
+          key, metaKey: true, altKey: true, bubbles: true, cancelable: true,
+        });
+        target.dispatchEvent(event);
+        assert(event.defaultPrevented, 'The track shortcut should prevent the default arrow action.');
+      };
+      stepTrackShortcut('ArrowDown', album);
+      await until(() => !player.paused && trackForm()?.dataset.trackId === nextTrack && !document.querySelector('#inspector').hidden,
+        'Next did not play and show the next track');
+      const savedBeforeNext = await openlib.run('getTrack', { id: track.id });
+      assert(savedBeforeNext.album === 'Saved on Next', 'Next should save changed metadata before leaving.');
+
+      trackForm().elements.comment.value = 'Saved on close';
+      document.querySelector('#inspector [data-ui=hide-inspector]').click();
+      await until(() => document.querySelector('#inspector').hidden, 'Track details did not close');
+      const savedBeforeClose = await openlib.run('getTrack', { id: nextTrack });
+      assert(savedBeforeClose.comment === 'Saved on close', 'Closing details should save changed metadata.');
+      stepTrackShortcut('ArrowUp', document.body);
+      await until(() => !player.paused && trackForm()?.dataset.trackId === track.id && !document.querySelector('#inspector').hidden,
+        'The Previous shortcut did not play the previous track and reopen details');
+
       window.ipc.postMessage(JSON.stringify({kind: 'smokeReport'}));
     } catch (error) {
       window.ipc.postMessage(JSON.stringify({kind: 'smokeReport', error: String(error)}));

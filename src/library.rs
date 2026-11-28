@@ -23,6 +23,7 @@ pub use values::{FileSignature, file_signature, is_audio, path};
 
 const TAG_VOCABULARY: &str = "tagVocabulary";
 const TABLE_PREFERENCES: &str = "tablePreferences";
+const ENERGY_REMOVED: &str = "energyRemoved";
 const WAVEFORM_VERSION: i64 = 1;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS tracks (
@@ -95,6 +96,7 @@ impl Library {
         db.pragma_update(None, "journal_mode", "WAL")?;
         library.transaction(true, |db| {
             db.execute_batch(SCHEMA)?;
+            migrate_energy(db)?;
             Ok(())
         })?;
         Ok(library)
@@ -156,6 +158,9 @@ impl Library {
             );
             let mut updates = Object::new();
             for (key, value) in suggested {
+                if !matches!(key.as_str(), "peaks" | "bpm" | "grid" | "duration" | "key") {
+                    continue;
+                }
                 if (key == "peaks" && !equal(value, &current[key]))
                     || (key != "peaks" && empty(&current[key]))
                 {
@@ -261,6 +266,7 @@ impl Library {
         match action {
             "importFiles" => self.import_files(payload, None),
             "importLibraryData" => self.import_library(payload),
+            "importTagsJson" => self.import_tags_json(&payload["path"]),
             "backup" => self.backup(&payload["path"]),
             "restore" => self.restore(&payload["path"]),
             "getWaveform" => self.waveform(id(&payload["id"])?),
@@ -327,6 +333,85 @@ impl Library {
             _ => bail!("Unknown action: {action}"),
         }
     }
+}
+
+fn remove_energy(table: Table, item: &mut Value) -> bool {
+    match table {
+        Tracks => item
+            .as_object_mut()
+            .is_some_and(|fields| fields.remove("energy").is_some()),
+        Playlists => {
+            let Some(rules) = item.get_mut("smartRules").and_then(Value::as_array_mut) else {
+                return false;
+            };
+            let before = rules.len();
+            rules.retain(|rule| rule["field"] != "energy");
+            if rules.len() == before {
+                return false;
+            }
+            if rules.is_empty() {
+                item["smartRules"] = Value::Null;
+            }
+            true
+        }
+    }
+}
+
+fn migrate_energy(db: &Connection) -> Result<()> {
+    if get_setting(db, ENERGY_REMOVED)? == Some(Value::Bool(true)) {
+        return Ok(());
+    }
+    db.execute(
+        "UPDATE tracks SET data = json_remove(data, '$.energy')
+         WHERE json_type(data, '$.energy') IS NOT NULL",
+        [],
+    )?;
+    for mut playlist in rows(db, Playlists)? {
+        if remove_energy(Playlists, &mut playlist) {
+            save(db, Playlists, &playlist)?;
+        }
+    }
+    let mut query =
+        db.prepare(r#"SELECT id, changes FROM history WHERE instr(changes, '"energy"') > 0"#)?;
+    let entries = query
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (entry_id, encoded) in entries {
+        let Ok(mut changes) = serde_json::from_str::<Vec<[Value; 3]>>(&encoded) else {
+            continue;
+        };
+        let mut changed = false;
+        for [table, _, item] in &mut changes {
+            if let Ok(table) = Table::parse(table) {
+                changed |= remove_energy(table, item);
+            }
+        }
+        if changed {
+            db.execute(
+                "UPDATE history SET changes = ? WHERE id = ?",
+                params![serde_json::to_string(&changes)?, entry_id],
+            )?;
+        }
+    }
+    if let Some(mut prefs) = get_setting(db, TABLE_PREFERENCES)? {
+        let mut changed = prefs
+            .get_mut("widths")
+            .and_then(Value::as_object_mut)
+            .is_some_and(|widths| widths.remove("energy").is_some());
+        for field in ["order", "visible"] {
+            if let Some(columns) = prefs.get_mut(field).and_then(Value::as_array_mut) {
+                let before = columns.len();
+                columns.retain(|column| column != "energy");
+                changed |= before != columns.len();
+            }
+        }
+        if changed {
+            set_setting(db, TABLE_PREFERENCES, &prefs)?;
+        }
+    }
+    set_setting(db, ENERGY_REMOVED, &Value::Bool(true))
 }
 
 fn rows(db: &Connection, table: Table) -> Result<Vec<Value>> {

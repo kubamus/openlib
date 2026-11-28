@@ -54,12 +54,85 @@ fn concurrent_native_import_is_idempotent() {
 }
 
 #[test]
+fn json_tag_import_merges_unique_matches_and_undoes_as_one_edit() {
+    let temp = tempfile::tempdir().unwrap();
+    let catalog = temp.path().join("catalog.sqlite");
+    let backend = Backend::open(&catalog).unwrap();
+    let source = temp.path().join("tags.json");
+    let cafe = temp.path().join("Café.flac");
+    let empty = temp.path().join("Empty.wav");
+    let second = temp.path().join("Second.wav");
+    let run = |action, payload| backend.run(action, payload).unwrap();
+    run(
+        "importLibraryData",
+        json!({"tracks": [
+            {"path": cafe, "title": "Keep this title", "rating": 4, "tags": ["House"]},
+            {"path": empty, "tags": ["Keep"]},
+            {"path": second},
+            {"path": temp.path().join("left/Duplicate.flac")},
+            {"path": temp.path().join("right/Duplicate.flac")}
+        ]}),
+    );
+    let entries = json!([
+        {"filename":"CAFE\u{301}.FLAC", "tags":["house", "Peak"]},
+        {"filename":"Café.flac", "tags":["Peak", "Singalong"]},
+        {"filename":"Empty.wav", "tags":[]},
+        {"filename":"Second.wav", "tags":["Warm-up"]},
+        {"filename":"Duplicate.flac", "tags":["Ambiguous"]},
+        {"filename":"Missing.wav", "tags":["Unmatched"]}
+    ]);
+    fs::write(&source, format!("\u{feff}{entries}")).unwrap();
+    let result = run("importTagsJson", json!({"path":source}));
+    assert_eq!(
+        result,
+        json!({
+            "entries":6, "matched":3, "updated":2,
+            "unmatched":["Missing.wav"], "ambiguous":["Duplicate.flac"]
+        })
+    );
+    let tracks = || {
+        run("state", json!({}))["tracks"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let imported = tracks();
+    assert_eq!(imported.len(), 5);
+    assert_eq!(imported[0]["tags"], json!(["House", "Peak", "Singalong"]));
+    assert_eq!(imported[0]["title"], "Keep this title");
+    assert_eq!(imported[0]["rating"].as_f64(), Some(4.0));
+    assert_eq!(imported[1]["tags"], json!(["Keep"]));
+    assert_eq!(imported[2]["tags"], json!(["Warm-up"]));
+    assert!(imported[3]["tags"].as_array().unwrap().is_empty());
+    assert!(imported[4]["tags"].as_array().unwrap().is_empty());
+    assert_eq!(run("importTagsJson", json!({"path":source}))["updated"], 0);
+
+    fs::write(
+        &source,
+        r#"[{"filename":"Second.wav","tags":["Extra"]},{"filename":"../Outside.wav","tags":["Invalid"]}]"#,
+    )
+    .unwrap();
+    assert!(
+        backend
+            .run("importTagsJson", json!({"path":source}))
+            .is_err()
+    );
+    assert_eq!(tracks(), imported);
+    assert_eq!(run("undo", json!({}))["undone"], true);
+    let restored = tracks();
+    assert_eq!(restored[0]["tags"], json!(["House"]));
+    assert_eq!(restored[2]["tags"], json!([]));
+}
+
+#[test]
 fn legacy_history_schema_and_backup_round_trip() {
     let temp = tempfile::tempdir().unwrap();
     let catalog = temp.path().join("catalog.sqlite");
     let path = wave(temp.path(), "Lantern.wav");
-    let legacy =
-        json!({"id":"legacy", "title":"Original", "path":path, "archived":false, "tags":["House"]});
+    let legacy = json!({
+        "id":"legacy", "title":"Original", "path":path, "archived":false,
+        "tags":["House"], "energy":7.5, "rating":4
+    });
     let mut edited = legacy.clone();
     edited["title"] = json!("Edited");
     {
@@ -82,12 +155,15 @@ fn legacy_history_schema_and_backup_round_trip() {
         .unwrap();
     }
 
+    let legacy_backup = temp.path().join("legacy-backup.sqlite");
+    fs::copy(&catalog, &legacy_backup).unwrap();
     let backend = Backend::open(&catalog).unwrap();
-    assert_eq!(
-        backend.run("getTrack", json!({"id":"legacy"})).unwrap()["title"],
-        "Edited"
-    );
+    let track = || backend.run("getTrack", json!({"id":"legacy"})).unwrap();
+    assert_eq!(track()["title"], "Edited");
+    assert!(track().get("energy").is_none());
     assert_eq!(backend.run("undo", json!({})).unwrap()["undone"], true);
+    assert!(track().get("energy").is_none());
+    assert_eq!(track()["rating"], 4);
     assert_eq!(
         backend.run("listTags", json!({})).unwrap(),
         json!(["House"])
@@ -116,6 +192,12 @@ fn legacy_history_schema_and_backup_round_trip() {
         1
     );
     assert_eq!(backend.run("state", json!({})).unwrap()["canUndo"], false);
+    backend
+        .run("restore", json!({"path": legacy_backup}))
+        .unwrap();
+    assert_eq!(track()["title"], "Edited");
+    assert!(track().get("energy").is_none());
+    assert_eq!(track()["tags"], json!(["House"]));
 }
 
 #[test]

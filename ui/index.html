@@ -36,25 +36,25 @@
       </span>
       <span class="brand-name">OPENLIB</span>
     </span>
-    <button id="command-palette" class="cmd-trigger" type="button" title="Jump to any action, tool, or playlist (⌘K)" aria-label="Quick actions, tools and playlists">
+    <button id="command-palette" class="cmd-trigger" type="button" title="Find a command or playlist (⌘K)" aria-label="Find a command or playlist">
       <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
         <circle cx="7" cy="7" r="4.5"></circle>
         <path d="M10.5 10.5L14 14" stroke-linecap="round"></path>
       </svg>
-      <span class="cmd-label-full">Quick actions, tools &amp; playlists…</span>
+      <span class="cmd-label-full">Find a command or playlist…</span>
       <span class="cmd-label-short">Quick actions</span>
       <kbd>⌘K</kbd>
     </button>
     <div class="spacer"></div>
     <nav class="appbar-actions" aria-label="Primary workflows">
-      <button id="quick-analyze" class="appbar-btn" type="button" title="Analyze BPM, key, energy and waveform">
+      <button id="quick-analyze" class="appbar-btn" type="button" title="Analyze BPM, key and waveform">
         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
           <path d="M2 9.5v-3M5 12V4M8 13.5v-11M11 11V5M14 9.5v-3" stroke-linecap="round"></path>
         </svg>
         <span>Analyze</span>
         <span id="unanalyzed-badge" class="pill-badge" hidden></span>
       </button>
-      <button id="quick-prep" class="appbar-btn" type="button" title="Batch recipes, cue generator, mixable tracks and setlist matcher">
+      <button id="quick-prep" class="appbar-btn" type="button" title="Edit tracks, generate cues, or match a set list">
         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
           <path d="M3 4h10M3 8h7M3 12h5M12.5 9.5v4M10.5 11.5h4" stroke-linecap="round"></path>
         </svg>
@@ -69,7 +69,7 @@
       </button>
       <span class="appbar-sep" aria-hidden="true"></span>
       <button id="undo" class="plain" type="button" title="Undo last library edit (⌘Z)">↶ <span>Undo</span></button>
-      <button id="tools" class="appbar-btn" type="button" title="All library utilities, watch folder, backup and Local API">Tools ▾</button>
+      <button id="tools" class="appbar-btn" type="button" title="Library tools">Tools ▾</button>
       <button id="import" class="primary" type="button">＋ Import</button>
     </nav>
   </header>
@@ -91,14 +91,14 @@
         </div>
         <div class="sidebar-group">
           <div class="section-heading">
-            <h2>Your playlists</h2>
+            <h2>Playlists</h2>
             <button id="new-playlist" class="icon plain" title="New playlist, smartlist, or folder" aria-label="New playlist">＋</button>
           </div>
           <nav id="playlists"></nav>
         </div>
       </div>
       <div class="sidebar-footer">
-        <button type="button" class="sidebar-utility watch-utility" data-ui="watch-folder" title="Configure automatic watch folder">
+        <button type="button" class="sidebar-utility watch-utility" data-ui="watch-folder" title="Choose a folder to import from automatically">
           <span class="utility-dot" id="watch-dot" aria-hidden="true"></span>
           <span id="watch-pill-label">Watch folder</span>
         </button>
@@ -134,7 +134,7 @@
         </label>
         <select id="genre" aria-label="Filter by genre"><option value="">All genres</option></select>
         <select id="tag-filter" aria-label="Filter by tag"><option value="">All tags</option></select>
-        <div id="quick-filters" class="filter-pills" role="group" aria-label="Quick prep filters">
+        <div id="quick-filters" class="filter-pills" role="group" aria-label="Analysis and cue filters">
           <button type="button" class="filter-pill active" data-quick-filter="all" aria-pressed="true">All</button>
           <button type="button" class="filter-pill" data-quick-filter="unanalyzed" aria-pressed="false">Unanalyzed</button>
           <button type="button" class="filter-pill" data-quick-filter="cues" aria-pressed="false">Has cues</button>
@@ -156,7 +156,7 @@
           </svg>
           <span>Columns</span>
         </button>
-        <button id="toggle-inspector" class="compact-btn inspector-toggle" type="button" title="Toggle Track details &amp; prep inspector (⌘I)" aria-label="Track details" aria-controls="inspector" aria-expanded="true" aria-pressed="true">
+        <button id="toggle-inspector" class="compact-btn inspector-toggle" type="button" title="Show or hide track details (⌘I)" aria-label="Track details" aria-controls="inspector" aria-expanded="true" aria-pressed="true">
           <span class="inspector-toggle-icon" aria-hidden="true">◫</span>
           <span id="toggle-inspector-label">Track details</span>
         </button>
@@ -164,7 +164,7 @@
 
       <div class="track-list" id="track-list" data-density="default">
         <table id="track-table" aria-label="Tracks">
-          <thead id="track-table-head" title="Click column header to sort · Right-click header to customize columns"><tr id="track-head-row">
+          <thead id="track-table-head" title="Click a column name to sort. Drag an edge to resize. Right-click for column settings."><tr id="track-head-row">
             <th class="check-col"><input type="checkbox" id="select-all" aria-label="Select visible tracks"></th>
             <th class="play-col"><span class="sr-only">Playback</span></th>
             <th class="col-title" data-key="title"><button type="button" data-sort="title">Title</button></th>
@@ -191,7 +191,7 @@
         <div class="deck-meta">
           <strong id="playing-title">Nothing loaded</strong>
           <div class="deck-sub-row">
-            <small id="playing-artist">Select a track to preview and set hot cues</small>
+            <small id="playing-artist">Load a track to play it or set cues</small>
             <span id="deck-badges" class="deck-badges"></span>
           </div>
         </div>
@@ -199,9 +199,9 @@
 
       <div class="transport-cluster">
         <div class="transport">
-          <button id="previous" class="icon plain" title="Previous track" aria-label="Previous track">⏮</button>
+          <button id="previous" type="button" class="icon plain" title="Play previous track and show details (⌘⌥↑)" aria-label="Play previous track and show details" aria-keyshortcuts="Meta+Alt+ArrowUp">⏮</button>
           <button id="play" class="transport-play" title="Play / Pause (Space)" aria-label="Play">▶</button>
-          <button id="next" class="icon plain" title="Next track" aria-label="Next track">⏭</button>
+          <button id="next" type="button" class="transport-next plain" title="Play next track and show details (⌘⌥↓)" aria-label="Play next track and show details" aria-keyshortcuts="Meta+Alt+ArrowDown">Next <span aria-hidden="true">⏭</span></button>
         </div>
         <div class="beat-jump" role="group" aria-label="Beat jump">
           <button type="button" class="jump-btn jump-wide" data-beat-jump="-16" title="Jump back 16 beats (⌘←)">-16</button>
@@ -223,7 +223,7 @@
         <div class="time">
           <span id="elapsed">0:00.0</span>
           <span id="cue-status-readout" class="cue-status-readout"></span>
-          <button id="open-precision" type="button" class="cue-strip-btn" aria-haspopup="dialog" disabled>Waveform editor</button>
+          <button id="open-precision" type="button" class="cue-strip-btn" aria-expanded="false" aria-controls="precision-editor" disabled>Show waveform</button>
           <span id="duration">0:00</span>
         </div>
       </div>
@@ -249,74 +249,120 @@
       <span class="cue-shortcut-hint" aria-hidden="true">1–8 set/jump · ⇧ move · ✎ edit · × clear</span>
     </div>
 
+    <section id="precision-editor" aria-labelledby="precision-title" hidden>
+      <div class="precision-toolbar">
+        <div class="precision-controls">
+          <h2 id="precision-title">Waveform editor</h2>
+          <p id="precision-track" class="sr-only"></p>
+          <button id="precision-play" type="button">Play</button>
+          <output id="precision-position" aria-label="Current position" aria-live="off">0:00.000</output>
+        </div>
+        <div class="precision-controls">
+          <label>Zoom
+            <select id="precision-zoom">
+              <option value="0">Full track</option>
+              <option value="32">32 s</option>
+              <option value="16">16 s</option>
+              <option value="8">8 s</option>
+              <option value="4" selected>4 s</option>
+              <option value="2">2 s</option>
+              <option value="1">1 s</option>
+            </select>
+          </label>
+          <label><input id="precision-follow" type="checkbox" checked> Follow playhead</label>
+          <details class="precision-settings">
+            <summary>Options</summary>
+            <div class="precision-settings-panel">
+              <label>Waveform color
+                <select id="precision-color">
+                  <optgroup label="RGB">
+                    <option value="red-amber">Red, amber, ice blue</option>
+                    <option value="rgb">Red, green, blue</option>
+                  </optgroup>
+                  <optgroup label="3-band">
+                    <option value="blue-orange">Blue, orange, white</option>
+                    <option value="lilac-cyan">Lilac, cyan, white</option>
+                  </optgroup>
+                  <optgroup label="Single color">
+                    <option value="blue">Blue</option>
+                    <option value="mono">Monochrome</option>
+                  </optgroup>
+                </select>
+              </label>
+              <label><input id="precision-grid" type="checkbox" checked> Beatgrid</label>
+              <button id="precision-downbeat" type="button" title="Set the first beat of the bar at the current position">Set beat 1</button>
+              <button id="precision-edit-grid" type="button" hidden>Edit grid</button>
+            </div>
+          </details>
+          <button id="precision-close" type="button" class="icon plain" aria-label="Close waveform editor">×</button>
+        </div>
+      </div>
+      <div class="precision-body">
+        <div class="precision-waveforms">
+          <div class="precision-lane">
+            <div class="precision-lane-heading">
+              <span>Detail</span>
+              <span id="precision-analysis"></span>
+              <span id="precision-grid-legend" hidden><span>Bar</span><span>Beat</span></span>
+            </div>
+            <canvas id="precision-detail" tabindex="0" role="slider" aria-label="Detailed waveform position" aria-describedby="precision-wave-help" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></canvas>
+          </div>
+          <div class="precision-lane">
+            <div class="precision-lane-heading">
+              <span>Full track</span>
+              <output id="precision-duration" aria-label="Track duration">0:00</output>
+            </div>
+            <div class="precision-overview">
+              <button id="precision-back" type="button" aria-label="Pan waveform backward" title="Pan waveform backward">‹</button>
+              <canvas id="precision-overview" tabindex="0" role="slider" aria-label="Full track waveform position" aria-describedby="precision-overview-help" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></canvas>
+              <button id="precision-forward" type="button" aria-label="Pan waveform forward" title="Pan waveform forward">›</button>
+            </div>
+            <span id="precision-overview-help" class="sr-only">Click or drag to seek. The highlight marks the section shown in Detail.</span>
+          </div>
+        </div>
+        <div class="precision-tools">
+          <div class="precision-timing">
+            <div class="precision-controls">
+              <button type="button" data-precision-nudge="-0.01" aria-label="Nudge backward 10 milliseconds">−10 ms</button>
+              <button type="button" data-precision-nudge="0.01" aria-label="Nudge forward 10 milliseconds">+10 ms</button>
+              <label>
+                <span class="sr-only">Position in seconds</span>
+                <input id="precision-seconds" type="number" min="0" step=".001" inputmode="decimal">
+                <span aria-hidden="true">s</span>
+              </label>
+              <button id="precision-go" type="button">Seek</button>
+            </div>
+            <p id="precision-wave-help" class="precision-help">Click to seek · Drag to scrub · ←/→ 10 ms · Shift + ←/→ 1 ms</p>
+          </div>
+          <section class="precision-cues" aria-label="Hot cues">
+            <div class="precision-cue-bank">
+              <span class="precision-cue-label" id="precision-cue-label">Hot cues</span>
+              <div id="precision-slots" class="precision-slots" role="group" aria-labelledby="precision-cue-label"></div>
+            </div>
+            <div class="precision-cue-actions">
+              <div class="precision-controls">
+                <button id="precision-jump" type="button">Jump to cue</button>
+                <button id="precision-edit-cue" type="button" hidden>Edit cue</button>
+                <label><input id="precision-snap" type="checkbox"> Snap to beat</label>
+              </div>
+              <div class="precision-controls precision-cue-save">
+                <output id="precision-target" aria-label="Cue placement position" aria-live="off">0:00.000</output>
+                <button id="precision-set" type="button" class="primary">Set cue</button>
+              </div>
+            </div>
+            <div class="precision-cue-meta">
+              <span id="precision-cue-info"></span>
+              <span id="precision-status" role="status"></span>
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+
     <audio id="audio" preload="metadata"></audio>
   </footer>
 
   <div id="context-menu" class="context-menu" role="menu" hidden></div>
-
-  <dialog id="precision-editor" aria-labelledby="precision-title">
-    <header>
-      <div class="precision-heading">
-        <h2 id="precision-title">Waveform editor</h2>
-        <p id="precision-track"></p>
-      </div>
-      <button id="precision-close" type="button" class="icon plain" aria-label="Close waveform editor">×</button>
-    </header>
-    <div class="precision-body">
-      <div class="precision-controls">
-        <button id="precision-play" type="button">Play</button>
-        <label>Zoom
-          <select id="precision-zoom">
-            <option value="0">Full track</option>
-            <option value="32">32 s</option>
-            <option value="16">16 s</option>
-            <option value="8" selected>8 s</option>
-            <option value="4">4 s</option>
-            <option value="2">2 s</option>
-            <option value="1">1 s</option>
-          </select>
-        </label>
-        <label>Color
-          <select id="precision-color">
-            <option value="blue">Blue</option>
-            <option value="rgb">RGB (3-band)</option>
-            <option value="mono">Monochrome</option>
-          </select>
-        </label>
-        <label class="precision-checkbox"><input id="precision-grid" type="checkbox" checked> Beatgrid</label>
-        <label class="precision-checkbox"><input id="precision-follow" type="checkbox" checked> Follow playhead</label>
-        <output id="precision-position" aria-label="Current position">0:00.000</output>
-      </div>
-      <p id="precision-wave-help" class="precision-help">Drag to seek. Arrow keys nudge 10 ms, Shift+Arrow nudges 1 ms.</p>
-      <canvas id="precision-detail" tabindex="0" role="slider" aria-label="Detailed waveform position" aria-describedby="precision-wave-help" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></canvas>
-      <div class="precision-overview">
-        <button id="precision-back" type="button" aria-label="Pan waveform backward" title="Pan waveform backward">←</button>
-        <canvas id="precision-overview" tabindex="0" role="slider" aria-label="Full track waveform position" aria-describedby="precision-wave-help" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></canvas>
-        <button id="precision-forward" type="button" aria-label="Pan waveform forward" title="Pan waveform forward">→</button>
-      </div>
-      <div class="precision-controls">
-        <label>Position (s)
-          <input id="precision-seconds" type="number" min="0" step=".001" inputmode="decimal">
-        </label>
-        <button id="precision-go" type="button">Seek</button>
-        <button type="button" data-precision-nudge="-0.01">−10 ms</button>
-        <button type="button" data-precision-nudge="0.01">+10 ms</button>
-        <button id="precision-downbeat" type="button" title="Set the first beat of the bar at the current position">Set beat 1</button>
-        <button id="precision-edit-grid" type="button" hidden>Edit grid</button>
-        <span class="precision-help" id="precision-analysis"></span>
-      </div>
-      <div class="precision-controls precision-cues">
-        <label>Hot cue
-          <select id="precision-slot"></select>
-        </label>
-        <button id="precision-jump" type="button">Jump to cue</button>
-        <button id="precision-edit-cue" type="button" hidden>Edit cue</button>
-        <label class="precision-checkbox"><input id="precision-snap" type="checkbox"> Snap to beat</label>
-        <button id="precision-set" type="button" class="primary">Set exact cue</button>
-        <span id="precision-status" role="status"></span>
-      </div>
-    </div>
-  </dialog>
 
   <dialog id="dialog" aria-labelledby="dialog-title">
     <form id="dialog-form">

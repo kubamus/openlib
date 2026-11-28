@@ -20,10 +20,10 @@
   ];
 
   const toolDefinitions = [
-    ["recipes", "Batch recipes", "Preview and apply bulk metadata cleanup across tracks with full Undo support."],
-    ["cues", "Cue generator", "Generate beat-aligned hot cues and loops from a reusable template."],
-    ["mix", "Mixable tracks", "Find harmonically compatible tracks within your BPM tolerance."],
-    ["setlist", "Set list matcher", "Match pasted track requests or CSV rows against your local library."],
+    ["recipes", "Clean up tags", "Preview tag changes before you apply them."],
+    ["cues", "Cue generator", "Use a template to put hot cues and loops on the beat."],
+    ["mix", "Mixable tracks", "Find tracks with compatible keys and similar BPM."],
+    ["setlist", "Set list matcher", "Paste a set list or CSV to find tracks in your library."],
   ];
 
   function element(tag, properties = {}, children = []) {

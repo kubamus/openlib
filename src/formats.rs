@@ -672,7 +672,7 @@ pub fn write_library(
             .iter()
             .any(|track| !structured::rekordbox_metadata(track).is_empty())
     {
-        warnings.push("OpenLib stores custom tags, energy and other extended values in Rekordbox Comments. Rekordbox XML does not create My Tag assignments or a dedicated Energy column.");
+        warnings.push("OpenLib stores custom tags and other extended values in Rekordbox Comments. Rekordbox XML does not create My Tag assignments.");
     }
     let data = match format {
         "m3u" => write_m3u(tracks, playlists),
@@ -837,17 +837,50 @@ mod tests {
                 ] {
                     assert_eq!(first[field], tracks[0][field], "{field}");
                 }
-                for field in ["duration", "bitrate", "energy", "rating"] {
+                for field in ["duration", "bitrate", "rating"] {
                     assert_eq!(first[field].as_f64(), tracks[0][field].as_f64(), "{field}");
                 }
                 assert_eq!(first["cues"][0]["color"], "#44bb99");
             }
+            assert!(first.get("energy").is_none(), "{format}");
+            assert!(
+                !fs::read(&path)?
+                    .windows(b"energy".len())
+                    .any(|chunk| chunk == b"energy"),
+                "{format}"
+            );
             if format == "serato" {
                 let bytes = fs::read(&path)?;
                 fs::write(&path, &bytes[..bytes.len() - 1])?;
                 assert!(read_library(&path, None).is_err());
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn rekordbox_discards_legacy_energy_without_losing_notes_or_tags() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("library.xml");
+        fs::write(
+            &path,
+            concat!(
+                "<DJ_PLAYLISTS><COLLECTION>",
+                "<TRACK Location=\"first.wav\" Comments=\"Notes&#10;&#10;OpenLib metadata v1: ",
+                "{&quot;energy&quot;:7.375,&quot;tags&quot;:[&quot;Warm-up&quot;],&quot;rating&quot;:4.25}\"/>",
+                "<TRACK Location=\"second.wav\" Comments=\"OpenLib metadata v1: {&quot;energy&quot;:3}\"/>",
+                "</COLLECTION></DJ_PLAYLISTS>"
+            ),
+        )?;
+        let data = read_library(&path, Some("rekordbox"))?;
+        let tracks = arr(&data["tracks"]);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0]["comment"], "Notes");
+        assert_eq!(tracks[0]["tags"], json!(["Warm-up"]));
+        assert_eq!(tracks[0]["rating"], 4.25);
+        assert!(tracks[0].get("energy").is_none());
+        assert!(text(&tracks[1]["comment"]).is_empty());
+        assert!(tracks[1].get("energy").is_none());
         Ok(())
     }
 

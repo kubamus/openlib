@@ -41,13 +41,14 @@ const CUE_PALETTE = [
 const CUE_NAME_PRESETS = ['Intro', 'Build', 'Drop', 'Break', 'Vocal', 'Outro'];
 const HOT_CUE_SLOTS = 8;
 const TRACK_LAYOUT_KEY = 'openlib.trackTable.v1';
+const TRACK_TITLE_COLUMN = { label: 'Title', width: 172, minWidth: 128 };
+const MAX_TRACK_COLUMN_WIDTH = 2400;
 const TRACK_COLUMNS = {
   artist: { label: 'Artist', width: 112 },
   cueCount: { label: 'Hot Cues', width: 84 },
   bpm: { label: 'BPM', width: 56, numeric: true },
-  key: { label: 'Key', width: 53 },
+  key: { label: 'Key', width: 84 },
   genre: { label: 'Genre', width: 92 },
-  energy: { label: 'Energy', width: 68, numeric: true },
   duration: { label: 'Time', width: 54, numeric: true },
   rating: { label: 'Rating', width: 103, numeric: true },
   tags: { label: 'Tags', width: 160 },
@@ -63,7 +64,7 @@ const TRACK_COLUMNS = {
   trackNumber: { label: 'Track #', width: 68, numeric: true },
   addedAt: { label: 'Date Added', width: 115 },
 };
-const DEFAULT_TRACK_COLUMNS = ['artist', 'cueCount', 'bpm', 'key', 'genre', 'energy', 'duration'];
+const DEFAULT_TRACK_COLUMNS = ['artist', 'cueCount', 'bpm', 'key', 'genre', 'duration'];
 const COVER_CACHE_MAX = 512;
 const NEUTRAL_COVER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" fill="none"><rect width="96" height="96" fill="#0f1726"/><circle cx="48" cy="48" r="28" stroke="#26354f" stroke-width="2"/><circle cx="48" cy="48" r="17" stroke="#1e2b42" stroke-width="1.5"/><circle cx="48" cy="48" r="6.5" fill="#182338" stroke="#364a6e" stroke-width="1.5"/><circle cx="48" cy="48" r="2" fill="#526585"/></svg>`;
 const NEUTRAL_COVER_URL = `data:image/svg+xml;utf8,${encodeURIComponent(NEUTRAL_COVER_SVG)}`;
@@ -74,6 +75,8 @@ let tracksById = new Map();
 let view = 'tracks';
 let inspected = null;
 let inspectorTagQuery = '';
+let inspectorSave = null;
+let steppingPlayback = false;
 let trackLayout = readTrackLayout();
 let playing = null;
 let queue = [];
@@ -126,10 +129,16 @@ function readTrackLayout() {
     // Use the default layout if the saved value cannot be read.
   }
   const knownKeys = keys => Array.isArray(keys) ? keys.filter(key => available.includes(key)) : [];
+  const widths = {};
+  for (const key of ['title', ...available]) {
+    const width = saved?.widths?.[key];
+    if (Number.isFinite(width)) widths[key] = limitTrackColumnWidth(key, width);
+  }
   return {
     order: [...new Set([...knownKeys(saved?.order), ...available])],
     visible: Array.isArray(saved?.visible) ? knownKeys(saved.visible) : [...DEFAULT_TRACK_COLUMNS],
     density: saved?.density === 'compact' ? 'compact' : 'default',
+    widths,
   };
 }
 
@@ -169,9 +178,6 @@ function captureFocusDescriptor(el = document.activeElement) {
   }
   if (el.closest('#inspector') && el.dataset.ratingSet) {
     return { selector: `#inspector [data-rating-set="${CSS.escape(el.dataset.ratingSet)}"]`, fallback: '#inspector .star-btn' };
-  }
-  if (el.closest('#inspector') && el.dataset.energySet) {
-    return { selector: `#inspector [data-energy-set="${CSS.escape(el.dataset.energySet)}"]`, fallback: '#inspector .energy-seg' };
   }
   if (el.closest('#inspector') && el.dataset.tagToggle) {
     return { selector: `#inspector [data-tag-toggle="${CSS.escape(el.dataset.tagToggle)}"]`, fallback: '#tag-picker-input' };
@@ -609,12 +615,10 @@ function queueAnalysisRepaint(id) {
     if (analysisRepaintIds.size) renderCollection();
     else renderHealthStrip();
     if (analysisRepaintIds.has(inspected)) {
-      const draft = captureInspectorDraft(true);
       const input = document.activeElement;
       const selection = input?.closest('#track-form') && input.selectionStart != null
         ? [input.selectionStart, input.selectionEnd] : null;
       renderInspector();
-      restoreInspectorDraft(draft);
       if (selection) {
         restoreFocusDescriptor(focus);
         document.activeElement?.setSelectionRange?.(...selection);
@@ -911,10 +915,10 @@ function renderCollection() {
   const trackCount = `${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}`;
   const totalDur = formatTotalDuration(tracks);
   const summaries = {
-    missing: `${trackCount} with audio files OpenLib could not find`,
+    missing: `${trackCount} with missing audio files`,
     duplicates: `${duplicateGroups?.length || 0} groups of possible duplicates`,
-    archive: `${trackCount} set aside from the main collection`,
-    incoming: `${trackCount} imported via watch folder waiting for review`,
+    archive: `${trackCount} in the archive`,
+    incoming: `${trackCount} to review`,
   };
   $('collection-summary').textContent = summaries[view] ||
     `${trackCount}${totalDur ? ` · ${totalDur}` : ''}${playlist?.smartRules?.length ? ' · Smartlist' : ''}`;
@@ -961,48 +965,118 @@ function renderCuePips(track) {
   return `<span class="cue-pips">${pips}${extra}</span>`;
 }
 
-function formatEnergyValue(value) {
-  if (value === null || value === undefined || value === '') return '';
-  const num = Number(value);
-  if (!Number.isFinite(num)) return '';
-  return Number.isInteger(num) ? String(num) : num.toFixed(1).replace(/\.0$/, '');
-}
-
-function renderRowEnergyCell(energy) {
-  if (energy === null || energy === undefined || energy === '') return '—';
-  const num = Number(energy);
-  if (!Number.isFinite(num)) return '—';
-  const text = formatEnergyValue(num);
-  const activeSteps = Math.max(1, Math.min(5, Math.ceil(num / 2)));
-  const isPeak = num >= 8;
-  const bars = [1, 2, 3, 4, 5].map(step =>
-    `<span class="energy-mini-bar b${step}${step <= activeSteps ? ` lit${isPeak ? ' peak' : ''}` : ''}" aria-hidden="true"></span>`).join('');
-  return `<span class="energy-meter" title="Energy ${text} / 10"><span class="energy-mini-bars" aria-hidden="true">${bars}</span><span>${text}</span></span>`;
-}
-
 function shownTrackColumns() {
   const visible = new Set(trackLayout.visible);
   return trackLayout.order.filter(key => visible.has(key));
 }
 
+function limitTrackColumnWidth(key, width) {
+  const minimum = key === 'title' ? TRACK_TITLE_COLUMN.minWidth : 48;
+  return Math.max(minimum, Math.min(MAX_TRACK_COLUMN_WIDTH, Math.round(width)));
+}
+
+function applyTrackColumnWidths(widths = trackLayout.widths) {
+  const header = $('track-head-row');
+  let tableWidth = 64; // Selection and playback columns.
+  for (const cell of header.querySelectorAll('[data-key]')) {
+    const key = cell.dataset.key;
+    const width = widths[key] ?? TRACK_COLUMNS[key]?.width;
+    cell.style.width = width === undefined ? '' : `${width}px`;
+    tableWidth += width ?? TRACK_TITLE_COLUMN.width;
+  }
+  const table = $('track-table');
+  table.style.minWidth = `${tableWidth}px`;
+  table.style.width = widths.title === undefined ? '' : `${tableWidth}px`;
+}
+
+function saveTrackLayout(next) {
+  localStorage.setItem(TRACK_LAYOUT_KEY, JSON.stringify(next));
+  trackLayout = next;
+}
+
+const trackColumnObserver = new ResizeObserver(entries => {
+  for (const { target } of entries) {
+    const width = Math.round(target.getBoundingClientRect().width);
+    if (width > 0) target.querySelector('.track-column-resize')?.setAttribute('aria-valuenow', String(width));
+  }
+});
+
+function trackColumnResizeHandle(cell, key, label) {
+  const handle = document.createElement('span');
+  handle.className = 'track-column-resize';
+  handle.tabIndex = 0;
+  handle.title = `Resize ${label}`;
+  handle.setAttribute('role', 'separator');
+  handle.setAttribute('aria-orientation', 'vertical');
+  handle.setAttribute('aria-label', `Resize ${label}`);
+  handle.setAttribute('aria-valuemin', String(limitTrackColumnWidth(key, 0)));
+  handle.setAttribute('aria-valuemax', String(MAX_TRACK_COLUMN_WIDTH));
+
+  function saveWidth(width) {
+    const widths = { ...trackLayout.widths };
+    if (width === undefined) delete widths[key];
+    else widths[key] = width;
+    saveTrackLayout({ ...trackLayout, widths });
+    applyTrackColumnWidths();
+  }
+
+  let drag = null;
+  const widthAt = x => limitTrackColumnWidth(key, drag.width + x - drag.x);
+  handle.onpointerdown = event => {
+    if (event.button !== 0 || drag) return;
+    event.preventDefault();
+    handle.focus({ preventScroll: true });
+    drag = { id: event.pointerId, x: event.clientX, width: cell.getBoundingClientRect().width };
+    handle.setPointerCapture(event.pointerId);
+    handle.classList.add('is-resizing');
+    $('track-table').classList.add('is-resizing');
+  };
+  handle.onpointermove = event => {
+    if (drag?.id !== event.pointerId) return;
+    applyTrackColumnWidths({ ...trackLayout.widths, [key]: widthAt(event.clientX) });
+  };
+  handle.onpointerup = event => {
+    if (drag?.id !== event.pointerId) return;
+    if (event.clientX !== drag.x) saveWidth(widthAt(event.clientX));
+    else applyTrackColumnWidths();
+    drag = null;
+  };
+  handle.onlostpointercapture = () => {
+    if (drag) applyTrackColumnWidths();
+    drag = null;
+    handle.classList.remove('is-resizing');
+    $('track-table').classList.remove('is-resizing');
+  };
+  handle.ondblclick = () => saveWidth(undefined);
+  handle.onkeydown = event => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const change = (event.key === 'ArrowLeft' ? -1 : 1) * (event.shiftKey ? 24 : 8);
+    saveWidth(limitTrackColumnWidth(key, cell.getBoundingClientRect().width + change));
+  };
+  return handle;
+}
+
 function renderTrackHeader() {
   const header = $('track-head-row');
-  while (header.children.length > 3) header.lastElementChild.remove();
-  let minWidth = 236; // Selection, playback, and a readable track title.
-  for (const key of shownTrackColumns()) {
-    const { label, width } = TRACK_COLUMNS[key];
+  trackColumnObserver.disconnect();
+  while (header.children.length > 2) header.lastElementChild.remove();
+  for (const key of ['title', ...shownTrackColumns()]) {
+    const { label } = key === 'title' ? TRACK_TITLE_COLUMN : TRACK_COLUMNS[key];
     const cell = document.createElement('th');
     cell.dataset.key = key;
-    cell.style.width = `${width}px`;
     const button = document.createElement('button');
     button.dataset.sort = key;
     button.type = 'button';
-    button.textContent = label;
-    cell.append(button);
+    const text = document.createElement('span');
+    text.textContent = label;
+    button.append(text);
+    cell.append(button, trackColumnResizeHandle(cell, key, label));
     header.append(cell);
-    minWidth += width;
+    trackColumnObserver.observe(cell);
   }
-  $('track-table').style.minWidth = `${minWidth}px`;
+  applyTrackColumnWidths();
   $('track-list').dataset.density = trackLayout.density;
 }
 
@@ -1012,7 +1086,6 @@ function renderTrackCell(track, key) {
   let text = value;
   switch (key) {
   case 'cueCount': display = renderCuePips(track); break;
-  case 'energy': display = renderRowEnergyCell(value); break;
   case 'bpm': text = Number(value) > 0 ? Number(value).toFixed(1).replace(/\.0$/, '') : ''; break;
   case 'duration': text = value > 0 ? clock(value) : ''; break;
   case 'key': if (value) display = `<span class="key-badge">${escape(value)}</span>`; break;
@@ -1031,6 +1104,7 @@ function renderTrackCell(track, key) {
 
 function openTrackLayout() {
   const visible = new Set(trackLayout.visible);
+  let widths = trackLayout.widths;
   const options = (order, shown) => order.map(key => {
     const { label } = TRACK_COLUMNS[key];
     return `<li class="column-option" data-column-option="${key}">
@@ -1056,9 +1130,8 @@ function openTrackLayout() {
     <button type="button" data-columns-reset>Reset defaults</button>
   </div>`, data => {
     const order = [...dialog.querySelectorAll('[data-column-option]')].map(row => row.dataset.columnOption);
-    const next = { order, visible: data.getAll('column'), density: data.get('density') };
-    localStorage.setItem(TRACK_LAYOUT_KEY, JSON.stringify(next));
-    trackLayout = next;
+    const next = { order, visible: data.getAll('column'), density: data.get('density'), widths };
+    saveTrackLayout(next);
     if (sort.field !== 'title' && !next.visible.includes(sort.field)) sort = { field: '', direction: 1 };
     renderTrackHeader();
     renderTable();
@@ -1086,6 +1159,7 @@ function openTrackLayout() {
   };
   controls.querySelector('[data-columns-reset]').onclick = () => {
     finishDrag();
+    widths = {};
     list.innerHTML = options(Object.keys(TRACK_COLUMNS), new Set(DEFAULT_TRACK_COLUMNS));
     controls.querySelector('[name="density"]').value = 'default';
   };
@@ -1169,34 +1243,34 @@ function renderEmpty(tracks) {
   const playlist = currentPlaylist();
   const hasFilter = $('search').value || $('genre').value || $('tag-filter')?.value || quickFilter !== 'all';
   let title = 'This playlist is empty';
-  let description = 'Check tracks in All tracks and click ＋ Playlist, or right-click any track to add it here.';
+  let description = 'Select tracks and click ＋ Playlist to add them here.';
   let buttons = '<button data-ui="all-tracks">Browse all tracks</button>';
   let steps = '';
   if (playlist?.isFolder) {
     title = 'Playlist folder';
-    description = 'Create a playlist inside this folder or move an existing playlist here in its settings.';
+    description = 'Create a playlist here or move one here from its settings.';
     buttons = '<button class="primary" data-ui="new-playlist">New playlist</button>';
   } else if (hasFilter) {
     title = 'No matching tracks';
-    description = 'Try clearing your search, genre, tag, or quick prep filter.';
+    description = 'Clear filters or try a different search.';
     buttons = '<button data-ui="clear">Clear filters</button>';
   } else if (view === 'tracks') {
-    title = 'Add tracks to start prepping';
-    description = 'Import local audio files, load the demo crate, or migrate an existing DJ library.';
+    title = 'Add tracks';
+    description = 'Import audio files or a DJ library, or load demo tracks.';
     buttons = '<button class="primary" data-ui="import">＋ Import music</button>' +
       (library.tracks.length ? '' : '<button data-ui="demo">Load demo tracks</button>') +
       '<button data-ui="import-library">Import DJ library</button>';
   } else if (view === 'incoming') {
     title = 'No incoming tracks';
-    description = 'Configure a watch folder to automatically ingest new downloads here for tagging and cue prep.';
+    description = 'Choose a watch folder to import new audio files automatically.';
     buttons = '<button class="primary" data-ui="watch-folder">Configure watch folder</button>';
   } else if (['archive', 'missing', 'duplicates', 'history'].includes(view)) {
     title = { archive: 'No archived tracks', missing: 'No missing files', duplicates: 'No duplicates found', history: 'No playback history' }[view];
     description = {
-      archive: 'Archived tracks stay out of your active library and can be restored at any time.',
-      missing: 'All catalog tracks point to readable audio files on disk.',
-      duplicates: 'No identical audio files or duplicate artist/title entries detected.',
-      history: 'Tracks appear here automatically after you preview them in the deck.',
+      archive: 'You can restore archived tracks to your library.',
+      missing: 'OpenLib found all audio files in the library.',
+      duplicates: 'OpenLib checks for identical audio files and matching artists and titles.',
+      history: 'Play a track to add it to your history.',
     }[view] || '';
   }
   empty.innerHTML = `<div class="empty-hero-sleeve" aria-hidden="true">${renderSleeveHtml(null)}</div><h2>${title}</h2>${description ? `<p>${description}</p>` : ''}<div class="empty-buttons">${buttons}</div>${steps}`;
@@ -1213,7 +1287,6 @@ function renderRatingControlHtml(track) {
     return `<button type="button" class="star-btn${lit ? ' lit' : ''}" data-rating-set="${star}" role="radio" aria-checked="${checkedStar}" aria-label="${star} ${star === 1 ? 'star' : 'stars'}" title="${star} ${star === 1 ? 'star' : 'stars'} (click active star or Clear to reset)">★</button>`;
   }).join('');
   return `<div class="control-block" id="rating-control">
-    <input type="hidden" name="rating" id="track-rating-input" value="${hasRating ? escape(ratingNum) : ''}">
     <div class="control-head">
       <span class="form-label" id="rating-group-label">Rating</span>
       <span class="control-head-right">
@@ -1222,35 +1295,6 @@ function renderRatingControlHtml(track) {
       </span>
     </div>
     <div class="star-picker" role="radiogroup" aria-labelledby="rating-group-label">${starsHtml}</div>
-  </div>`;
-}
-
-function renderEnergyControlHtml(track) {
-  const raw = track.energy;
-  const hasEnergy = raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw)) && Number(raw) > 0;
-  const exactVal = hasEnergy ? Number(raw) : null;
-  const activeStep = hasEnergy ? Math.max(1, Math.min(10, Math.round(exactVal))) : 0;
-  const readoutText = hasEnergy ? `${formatEnergyValue(exactVal)} / 10` : 'Unanalyzed';
-  const segsHtml = Array.from({ length: 10 }, (_, idx) => {
-    const level = idx + 1;
-    const lit = hasEnergy && level <= activeStep;
-    const isCurrent = hasEnergy && level === activeStep;
-    const tier = level <= 4 ? 'tier-low' : level <= 7 ? 'tier-mid' : 'tier-peak';
-    return `<button type="button" class="energy-seg ${tier}${lit ? ' lit' : ''}" data-energy-set="${level}" role="radio" aria-checked="${isCurrent}" aria-label="Energy ${level} of 10" title="Set energy to ${level} / 10">
-      <span class="energy-seg-track" aria-hidden="true"><span class="energy-seg-bar"></span></span>
-      <span class="energy-seg-num">${level}</span>
-    </button>`;
-  }).join('');
-  return `<div class="control-block" id="energy-control">
-    <input type="hidden" name="energy" id="track-energy-input" value="${hasEnergy ? escape(exactVal) : ''}">
-    <div class="control-head">
-      <span class="form-label" id="energy-group-label">Energy</span>
-      <span class="control-head-right">
-        <span class="control-readout${hasEnergy ? '' : ' is-empty'}" id="energy-readout">${escape(readoutText)}</span>
-        <button type="button" class="field-clear-btn plain" data-energy-clear aria-label="Clear energy"${hasEnergy ? '' : ' hidden'}>Clear</button>
-      </span>
-    </div>
-    <div class="energy-picker" role="radiogroup" aria-labelledby="energy-group-label">${segsHtml}</div>
   </div>`;
 }
 
@@ -1291,15 +1335,13 @@ function renderTagChipCloudHtml(track, query = '') {
 
 function renderTagPickerHtml(track) {
   const assigned = parseTags(track.tags || []);
-  const joined = assigned.join(', ');
   return `<div class="control-block tag-picker" id="tag-picker">
-    <input type="hidden" name="tags" id="track-tags-input" value="${escape(joined)}" data-tags-json="${escape(JSON.stringify(assigned))}" data-joined="${escape(joined)}">
     <div class="control-head">
       <span class="form-label" id="tags-group-label">Tags</span>
       <span class="control-readout${assigned.length ? '' : ' is-empty'}" id="tags-readout">${assigned.length ? `${assigned.length} assigned` : 'None assigned'}</span>
     </div>
     <div class="tag-picker-bar">
-      <input type="text" id="tag-picker-input" value="${escape(inspectorTagQuery)}" placeholder="Search or add tag (peak, edm, white girl)…" aria-label="Search or add custom tag" autocomplete="off">
+      <input type="text" id="tag-picker-input" value="${escape(inspectorTagQuery)}" placeholder="Search or add a tag…" aria-label="Search or add a tag" autocomplete="off">
       <button type="button" id="tag-picker-add" class="compact-btn primary" data-ui="add-custom-tag">＋ Add tag</button>
     </div>
     <div class="tag-picker-cloud" id="tag-picker-cloud" role="group" aria-labelledby="tags-group-label">
@@ -1314,17 +1356,19 @@ function field(name, label, value = '', attributes = '') {
 
 function renderInspector() {
   const panel = $('inspector');
+  const draft = captureInspectorDraft();
   const closeLabel = isCompactLayout() ? '× Close' : '×';
   const heading = `<div class="inspector-heading"><h2>Track prep</h2><button type="button" data-ui="hide-inspector" class="inspector-close-btn plain" title="Close track details (Esc)" aria-label="Close track details">${closeLabel}</button></div>`;
   const track = tracksById.get(inspected);
   if (!track) {
     panel.innerHTML = heading + `
-      <p class="muted">Select any track in the table to prepare hot cues, edit metadata, and inspect its beatgrid.</p>
+      <p class="muted">Select a track to edit its tags, cues, or beatgrid.</p>
       <section><h3>Quick shortcuts</h3>
         <ul class="muted">
           <li><strong>1 – 8</strong> Set or jump to hot cues</li>
           <li><strong>⇧ + 1 – 8</strong> Move cue to playhead</li>
           <li><strong>Space</strong> Play / Pause deck</li>
+          <li><strong>⌘⌥↓ / ⌘⌥↑</strong> Play next / previous track and show details</li>
           <li><strong>Q</strong> Toggle beatgrid quantize</li>
           <li><strong>⌘ K</strong> Quick action launcher</li>
           <li><strong>⌘ Z</strong> Undo last library edit</li>
@@ -1411,14 +1455,13 @@ function renderInspector() {
     <section>
       <div class="inspector-section-head">
         <h3>Metadata</h3>
-        <span class="inspector-persist-note">Stars, energy &amp; tags auto-save</span>
+        <span class="inspector-persist-note">Changes save when you leave</span>
       </div>
-      <form id="track-form">
+      <form id="track-form" data-track-id="${escape(track.id)}">
         ${field('title', 'Title', track.title, 'required')}
         <div class="form-row">${field('artist', 'Artist', track.artist)}${field('genre', 'Genre', track.genre)}</div>
         <div class="form-row">${field('bpm', 'BPM', track.bpm, 'type="number" min="1" max="999" step=".01"')}${field('key', 'Key', track.key)}</div>
         ${renderRatingControlHtml(track)}
-        ${renderEnergyControlHtml(track)}
         ${renderTagPickerHtml(track)}
         ${field('album', 'Album', track.album)}
         <label class="form-field"><span class="form-label">Comment</span><textarea name="comment" rows="2">
@@ -1445,17 +1488,18 @@ ${escape(track.comment)}</textarea></label>
 
   applyCustomCueColors(panel);
   bindInspectorControls(panel, track);
+  restoreInspectorDraft(draft);
 }
 
-function captureInspectorDraft(onlyChanged = false) {
+function captureInspectorDraft() {
   const form = $('track-form');
-  if (!form || !inspected) return null;
-  const draft = {};
+  if (!form) return null;
+  const values = {};
   for (const name of ['title', 'artist', 'genre', 'bpm', 'key', 'album', 'comment']) {
     const input = form.elements.namedItem(name);
-    if (input && (!onlyChanged || input.value !== input.defaultValue)) draft[name] = input.value;
+    if (input.value !== input.defaultValue || input.validity.badInput) values[name] = input.value;
   }
-  return { trackId: inspected, values: draft };
+  return { trackId: form.dataset.trackId, values };
 }
 
 function restoreInspectorDraft(draft) {
@@ -1468,10 +1512,51 @@ function restoreInspectorDraft(draft) {
   }
 }
 
-async function persistInspectorChanges(trackId, changes, toastMessage) {
-  const draft = captureInspectorDraft();
-  await mutate('updateTrack', { id: trackId, changes }, toastMessage);
-  restoreInspectorDraft(draft);
+async function saveInspectorMetadata({ explicit = false } = {}) {
+  for (;;) {
+    if (inspectorSave) {
+      await inspectorSave;
+      continue;
+    }
+    const form = $('track-form');
+    const draft = captureInspectorDraft();
+    if (!draft || draft.trackId !== inspected) return;
+    const pendingTags = explicit ? $('tag-picker-input')?.value.trim() : '';
+    const fields = Object.keys(draft.values);
+    if (!fields.length && !pendingTags) return;
+    const invalid = fields.find(name =>
+      !form.elements.namedItem(name).checkValidity() || (name === 'title' && !draft.values.title.trim())
+    );
+    if (invalid) {
+      form.elements.namedItem(invalid).focus();
+      throw new Error('Check the title and BPM before leaving track details.');
+    }
+    const changes = { ...draft.values };
+    if (Object.hasOwn(changes, 'bpm')) changes.bpm = changes.bpm ? Number(changes.bpm) : null;
+    if (pendingTags) changes.tags = parseTags([...(tracksById.get(draft.trackId)?.tags || []), ...pendingTags.split(',')]);
+    const request = (async () => {
+      await api.run('updateTrack', { id: draft.trackId, changes });
+      const current = $('track-form');
+      if (current?.dataset.trackId === draft.trackId) {
+        for (const [name, value] of Object.entries(draft.values)) {
+          const input = current.elements.namedItem(name);
+          const currentValue = input.value;
+          input.defaultValue = value;
+          input.value = currentValue;
+        }
+        if (pendingTags && $('tag-picker-input')?.value.trim() === pendingTags) inspectorTagQuery = '';
+      }
+      await refresh();
+      notify('Metadata saved');
+    })();
+    inspectorSave = request;
+    try {
+      await request;
+    } finally {
+      inspectorSave = null;
+    }
+    if (explicit) return;
+  }
 }
 
 async function addCustomTagToTrack(rawText, trackId = inspected) {
@@ -1480,7 +1565,6 @@ async function addCustomTagToTrack(rawText, trackId = inspected) {
     $('tag-picker-input')?.focus();
     return;
   }
-  const draft = captureInspectorDraft();
   inspectorTagQuery = '';
   const tagInput = $('tag-picker-input');
   if (tagInput) tagInput.value = '';
@@ -1489,7 +1573,6 @@ async function addCustomTagToTrack(rawText, trackId = inspected) {
     ...(trackId ? { trackId } : {}),
   });
   await refresh();
-  restoreInspectorDraft(draft);
   const addedNames = Array.isArray(result?.added) && result.added.length ? result.added : [result?.tag || cleaned];
   notify(trackId ? `Tag “${addedNames.join(', ')}” assigned` : `Tag “${addedNames.join(', ')}” added`);
 }
@@ -1505,9 +1588,8 @@ async function toggleTrackTag(tagName, trackId = inspected) {
   const nextTags = hasTag
     ? current.filter(t => t.toLocaleLowerCase() !== folded)
     : [...current, canonical];
-  await persistInspectorChanges(
-    track.id,
-    { tags: nextTags },
+  await mutate('updateTrack',
+    { id: track.id, changes: { tags: nextTags } },
     hasTag ? `Tag “${canonical}” removed` : `Tag “${canonical}” assigned`,
   );
 }
@@ -1517,21 +1599,9 @@ async function setTrackRating(nextRating, trackId = inspected) {
   if (!track) return;
   const current = track.rating != null && Number(track.rating) > 0 ? Math.round(Number(track.rating)) : null;
   const value = nextRating === null || nextRating === current ? null : Math.max(1, Math.min(5, Math.round(Number(nextRating))));
-  await persistInspectorChanges(
-    track.id,
-    { rating: value },
+  await mutate('updateTrack',
+    { id: track.id, changes: { rating: value } },
     value === null ? 'Rating cleared' : `Rated ${value} / 5 ★`,
-  );
-}
-
-async function setTrackEnergy(nextEnergy, trackId = inspected) {
-  const track = tracksById.get(trackId);
-  if (!track) return;
-  const value = nextEnergy === null ? null : Math.max(1, Math.min(10, Number(nextEnergy)));
-  await persistInspectorChanges(
-    track.id,
-    { energy: value },
-    value === null ? 'Energy cleared' : `Energy set to ${formatEnergyValue(value)} / 10`,
   );
 }
 
@@ -1561,6 +1631,7 @@ function bindInspectorControls(panel, track) {
   const starGroup = panel.querySelector('.star-picker');
   if (starGroup) {
     starGroup.addEventListener('keydown', event => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
       const current = track.rating != null && Number(track.rating) > 0 ? Math.round(Number(track.rating)) : 0;
       if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
         event.preventDefault();
@@ -1583,30 +1654,6 @@ function bindInspectorControls(panel, track) {
     });
   }
 
-  const energyGroup = panel.querySelector('.energy-picker');
-  if (energyGroup) {
-    energyGroup.addEventListener('keydown', event => {
-      const current = track.energy != null && Number(track.energy) > 0 ? Math.round(Number(track.energy)) : 0;
-      if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        const next = Math.min(10, current + 1);
-        guarded(async () => {
-          await setTrackEnergy(next, track.id);
-          $(`inspector`)?.querySelector(`[data-energy-set="${next}"]`)?.focus();
-        });
-      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
-        event.preventDefault();
-        const next = current > 1 ? current - 1 : null;
-        guarded(async () => {
-          await setTrackEnergy(next, track.id);
-          $(`inspector`)?.querySelector(`[data-energy-set="${next || 1}"]`)?.focus();
-        });
-      } else if (event.key === '0' || event.key === 'Backspace' || event.key === 'Delete') {
-        event.preventDefault();
-        guarded(() => setTrackEnergy(null, track.id));
-      }
-    });
-  }
 }
 
 function markerList(markers, type) {
@@ -1739,7 +1786,22 @@ async function importFiles(paths) {
   await mutate('importFiles', { paths }, result => `${result.imported ?? 0} imported${result.skipped ? ` · ${result.skipped} skipped` : ''}`);
 }
 
+async function importTagsJson() {
+  const [path] = await pick({ mode: 'file', title: 'Import tags from JSON', extensions: ['json'] });
+  if (!path) return;
+  const { matched, updated, unmatched, ambiguous } = await mutate('importTagsJson', { path });
+  const summary = `${matched} matched · ${updated} updated · ${matched - updated} already up to date`;
+  const skipped = [
+    ['No matching track', unmatched],
+    ['Multiple tracks with this filename', ambiguous],
+  ].filter(([, names]) => names.length).map(([label, names]) =>
+    `<h3>${label} (${names.length})</h3><ul class="result-warnings">${names.map(name => `<li>${escape(name)}</li>`).join('')}</ul>`
+  ).join('');
+  openDialog('Tag import results', `<p class="dialog-note">${summary}</p>${skipped}`);
+}
+
 async function navigate(next) {
+  await saveInspectorMetadata();
   view = next;
   checked.clear();
   inspected = null;
@@ -1767,6 +1829,16 @@ function showInspector(visible, { userToggle = false, restoreFocus = false } = {
   }
 }
 
+async function closeInspector() {
+  await saveInspectorMetadata();
+  showInspector(false, { userToggle: true, restoreFocus: true });
+}
+
+function toggleInspector() {
+  if (!$('inspector').hidden) return closeInspector();
+  showInspector(true, { userToggle: true });
+}
+
 function loadDeckTrack(id) {
   const track = tracksById.get(id);
   if (!track || playing === id) return;
@@ -1787,20 +1859,22 @@ function loadDeckTrack(id) {
   scheduleAutoAnalysis();
 }
 
-function inspect(id, { openDrawer = false } = {}) {
+async function inspect(id, options) {
+  if (inspected !== id) await saveInspectorMetadata();
+  selectInspectorTrack(id, options);
+}
+
+function selectInspectorTrack(id, { openDrawer = false } = {}) {
+  if (!tracksById.has(id)) return;
   if (inspected !== id) inspectorTagQuery = '';
   inspected = id;
-  if ((!playing || audio.paused) && tracksById.has(id)) loadDeckTrack(id);
-  if (isCompactLayout()) {
-    if (openDrawer) showInspector(true);
-    else syncInspectorVisibility();
-  } else {
-    desktopInspectorOpen = true;
-    syncInspectorVisibility();
-  }
+  if (!playing || audio.paused) loadDeckTrack(id);
+  if (!isCompactLayout()) desktopInspectorOpen = true;
   updateRoomLight();
   renderTable();
   renderInspector();
+  if (isCompactLayout() && openDrawer && !compactDrawerOpen) showInspector(true);
+  else syncInspectorVisibility();
   renderHotCuePads();
 }
 
@@ -1975,7 +2049,9 @@ function seekDeckTo(targetTime) {
   } else {
     pendingSeek = clamped;
   }
-  renderPlayer();
+  $('loop-indicator').hidden = true;
+  renderTimeline();
+  updateDeckCuePosition(track, clamped);
 }
 
 function beatJump(beats) {
@@ -1999,13 +2075,19 @@ function flashCueSlot(slot) {
   }, 190);
 }
 
+function cuePlacementTime(track, time, exact) {
+  const duration = trackDuration(track);
+  const position = exact ? time : quantizeTime(track, time);
+  const ms = Math.max(0, Math.round(position * 1000));
+  return (duration > 0 ? Math.min(ms, Math.floor(duration * 1000)) : ms) / 1000;
+}
+
 async function setHotCue(trackId, slot, { moveIndex = null, exact = false, loopBeats = 0, position } = {}) {
   const track = tracksById.get(trackId);
   if (!track) return;
   const rawTime = position ?? (track.id === playing ? currentDeckTime(track) : 0);
   const dur = trackDuration(track);
-  let time = !exact && (position !== undefined || quantizeEnabled) ? quantizeTime(track, rawTime) : rawTime;
-  time = Math.round(Math.max(0, dur > 0 ? Math.min(dur, time) : time) * 1000) / 1000;
+  const time = cuePlacementTime(track, rawTime, exact || (position === undefined && !quantizeEnabled));
 
   const cues = [...(track.cues || [])];
   let toastMessage;
@@ -2307,25 +2389,39 @@ async function playTrack(id, start, loopEnd, { audition = false } = {}) {
   await audio.play();
 }
 
-async function stepPlayback(direction) {
-  if (direction > 0 && queue.length) {
-    const id = queue.shift();
-    if (id === playing) unloadAudio();
-    return playTrack(id);
+async function stepPlayback(direction, { showDetails = false } = {}) {
+  if (steppingPlayback) return;
+  steppingPlayback = true;
+  try {
+    const queued = direction > 0 ? queue.find(id => tracksById.has(id) && !tracksById.get(id).missing) : null;
+    const list = visibleTracks();
+    const index = list.findIndex(track => track.id === playing);
+    const remaining = direction > 0 ? list.slice(index + 1) : list.slice(0, Math.max(0, index)).reverse();
+    const next = queued || remaining.find(track => !track.missing)?.id;
+    if (!next) {
+      if (showDetails) notify(direction > 0 ? 'No next track to play' : 'No previous track to play');
+      else if (direction > 0) audio.pause();
+      return;
+    }
+    if (showDetails && next !== inspected) await saveInspectorMetadata();
+    if (!tracksById.has(next)) throw new Error('Track is unavailable.');
+    if (queued) {
+      const position = queue.indexOf(queued);
+      if (position >= 0) queue.splice(0, position + 1);
+    }
+    if (next === playing) unloadAudio();
+    const playback = playTrack(next);
+    if (showDetails) selectInspectorTrack(next, { openDrawer: true });
+    await playback;
+  } finally {
+    steppingPlayback = false;
   }
-  const list = visibleTracks();
-  const index = list.findIndex(track => track.id === playing);
-  if (index === -1 && direction < 0) return;
-  const next = list[index + direction];
-  if (next) return playTrack(next.id);
-  if (direction > 0) audio.pause();
 }
 
 function renderHotCuePads() {
   const container = $('cue-pads');
   const track = tracksById.get(playing);
   const { slots, extra } = slottedCues(track);
-  const nowTime = track ? currentDeckTime(track) : -1;
 
   $('deck-add-loop').disabled = !track;
   const extraBtn = $('deck-extra-cues');
@@ -2343,7 +2439,7 @@ function renderHotCuePads() {
     }
     if (!entry) {
       return `<div class="cue-pad${lastFlashedSlot === slotIndex ? ' pad-flash' : ''}" data-cue-slot="${slotIndex}">
-        <button type="button" class="cue-pad-trigger" data-cue-pad="${slotIndex}" data-track-id="${escape(track.id)}" title="Click or press ${slotIndex + 1} to insert Hot Cue ${slotIndex + 1} at ${clock(nowTime, true)}">
+        <button type="button" class="cue-pad-trigger" data-cue-pad="${slotIndex}" data-track-id="${escape(track.id)}">
           <span class="cue-pad-top"><span class="cue-pad-num">${slotIndex + 1}</span></span>
           <span class="cue-pad-empty">＋ Set cue</span>
         </button>
@@ -2352,9 +2448,8 @@ function renderHotCuePads() {
     const { cue, index } = entry;
     const hex = cueColor(cue, slotIndex);
     const cls = cueColorClass(hex);
-    const isNear = Math.abs(nowTime - Number(cue.time)) < 0.35;
     const label = cue.name || (cue.type === 'loop' ? `Loop ${slotIndex + 1}` : `Cue ${slotIndex + 1}`);
-    return `<div class="cue-pad filled ${cls}${isNear ? ' active-cue' : ''}${lastFlashedSlot === slotIndex ? ' pad-flash' : ''}" data-cue-slot="${slotIndex}" data-cue-hex="${escape(hex)}">
+    return `<div class="cue-pad filled ${cls}${lastFlashedSlot === slotIndex ? ' pad-flash' : ''}" data-cue-slot="${slotIndex}" data-cue-hex="${escape(hex)}">
       <button type="button" class="cue-pad-trigger" data-cue-pad="${slotIndex}" data-track-id="${escape(track.id)}" data-cue-index="${index}" title="Click or press ${slotIndex + 1} to jump · Shift+click to move to playhead · ⌘+click to clear · Right-click to edit">
         <span class="cue-pad-top">
           <span class="cue-pad-num">${slotIndex + 1}</span>
@@ -2373,13 +2468,27 @@ function renderHotCuePads() {
   }).join('');
 
   applyCustomCueColors(container);
+  if (track) updateDeckCuePosition(track, currentDeckTime(track));
+}
+
+function updateDeckCuePosition(track, time) {
+  for (const button of $('cue-pads').querySelectorAll('[data-cue-pad]')) {
+    const index = button.dataset.cueIndex;
+    if (index !== undefined) {
+      const cue = track.cues?.[index];
+      button.parentElement.classList.toggle('active-cue', Boolean(cue && Math.abs(time - Number(cue.time)) < 0.35));
+    } else {
+      const slot = Number(button.dataset.cuePad) + 1;
+      button.title = `Click or press ${slot} to insert Hot Cue ${slot} at ${clock(time, true)}`;
+    }
+  }
 }
 
 let lastDeckCoverKey = null;
 function renderPlayer() {
   const track = tracksById.get(playing);
   const titleText = track ? (track.title || 'Untitled track') : 'Nothing loaded';
-  const artistText = track ? (track.artist || 'Unknown artist') : 'Select a track to preview and set hot cues';
+  const artistText = track ? (track.artist || 'Unknown artist') : 'Load a track to play it or set cues';
   const titleEl = $('playing-title');
   const artistEl = $('playing-artist');
   titleEl.textContent = titleText;
@@ -2554,22 +2663,23 @@ $('waveform-wrap')?.addEventListener('pointerleave', () => {
 /* ── Command Palette (⌘K — Instant Entrance per Emil Skill) ─────── */
 function openCommandPalette() {
   const actions = [
-    { group: 'Import', label: 'Import audio files', hint: 'Add local tracks to catalog', run: () => handleAction('import-files') },
-    { group: 'Import', label: 'Import folder of music', hint: 'Scan a folder recursively', run: () => handleAction('import-folder') },
+    { group: 'Import', label: 'Import audio files', hint: 'Choose files to add', run: () => handleAction('import-files') },
+    { group: 'Import', label: 'Import music folder', hint: 'Include audio files in subfolders', run: () => handleAction('import-folder') },
     { group: 'Import', label: 'Import DJ library (Rekordbox, Traktor, VirtualDJ, Serato, iTunes, M3U)', hint: 'Read portable library file', run: () => chooseFormat(false) },
+    { group: 'Import', label: 'Import tags from JSON', hint: 'Add tags to tracks by filename', run: () => handleAction('import-tags-json') },
     { group: 'Export', label: 'Export DJ library or playlist', hint: 'Save Rekordbox XML, Traktor NML, VirtualDJ, Serato, M3U, CSV', run: () => chooseFormat(true) },
-    { group: 'Prep', label: 'Analyze unanalyzed tracks', hint: 'Detect waveforms, BPM, key & energy', run: () => handleAction('analyze-unanalyzed') },
-    { group: 'Prep', label: 'Batch recipes & tag cleanup', hint: 'Clean casing, strip track numbers, split artist/title', run: () => openPrepTool('recipes') },
-    { group: 'Prep', label: 'Cue point generator', hint: 'Generate beat-aligned cue/loop templates', run: () => openPrepTool('cues') },
-    { group: 'Prep', label: 'Mixable tracks (harmonic & BPM)', hint: 'Find compatible tracks to mix next', run: () => openPrepTool('mix') },
+    { group: 'Prep', label: 'Analyze unanalyzed tracks', hint: 'Build waveforms and detect BPM and key', run: () => handleAction('analyze-unanalyzed') },
+    { group: 'Prep', label: 'Clean up tags', hint: 'Fix capitalization, remove track numbers, or split artist and title', run: () => openPrepTool('recipes') },
+    { group: 'Prep', label: 'Cue generator', hint: 'Use a template to put hot cues and loops on the beat', run: () => openPrepTool('cues') },
+    { group: 'Prep', label: 'Mixable tracks', hint: 'Find tracks with compatible keys and similar BPM', run: () => openPrepTool('mix') },
     { group: 'Prep', label: 'Set list matcher', hint: 'Match pasted track lists against your library', run: () => openPrepTool('setlist') },
     { group: 'Prep', label: 'File tags & audio organizer', hint: 'Write file tags or move/rename audio files', run: () => handleAction('file-tools') },
     { group: 'Health', label: 'Review duplicate groups', hint: 'Keep preferred copy & update playlists', run: () => handleAction('duplicate-check') },
     { group: 'Health', label: 'Find missing audio files', hint: 'Locate and relink broken paths', run: () => navigate('missing') },
     { group: 'Library', label: 'New playlist, smartlist, or folder', hint: 'Organize tracks or build dynamic rules', run: () => playlistForm() },
     { group: 'Library', label: 'Watch folder & incoming tracks', hint: 'Auto-import new music from a folder', run: () => handleAction('watch-folder') },
-    { group: 'Library', label: 'Create SQLite database backup', hint: 'Save a local catalog snapshot', run: () => handleAction('backup') },
-    { group: 'Library', label: 'Restore database backup', hint: 'Replace catalog from a saved snapshot', run: () => handleAction('restore') },
+    { group: 'Library', label: 'Back up library', hint: 'Save a copy of your catalog', run: () => handleAction('backup') },
+    { group: 'Library', label: 'Restore library backup', hint: 'Replace the catalog with a saved backup', run: () => handleAction('restore') },
     { group: 'Tools', label: 'Local API settings', hint: 'Enable loopback HTTP API & token', run: () => handleAction('local-api') },
     ...library.playlists.map(pl => ({
       group: 'Playlist',
@@ -2623,10 +2733,10 @@ function closeContextMenu() {
   contextMenu.innerHTML = '';
 }
 
-function showTrackContextMenu(trackId, clientX, clientY) {
+async function showTrackContextMenu(trackId, clientX, clientY) {
   const track = tracksById.get(trackId);
   if (!track) return;
-  inspect(trackId);
+  await inspect(trackId);
   const isPlaying = playing === trackId && !audio.paused;
   const items = [
     { label: isPlaying ? 'Pause' : 'Play track', run: () => playTrack(trackId) },
@@ -2906,9 +3016,7 @@ async function analyze(ids) {
     manualAnalysisCount--;
     scheduleAutoAnalysis();
   }
-  const draft = captureInspectorDraft(true);
   await refresh();
-  restoreInspectorDraft(draft);
   if (failures.length) notify(`${completed} analyzed · ${failures.length} failed. ${failures[0]}`, true);
   else notify(`${completed} ${completed === 1 ? 'track' : 'tracks'} analyzed`);
 }
@@ -2933,6 +3041,7 @@ async function handleAction(action) {
       ['import-files', 'Choose audio files', 'MP3, WAV, FLAC, AIFF, M4A, OGG, AAC'],
       ['import-folder', 'Choose a folder', 'Recursively import supported audio'],
       ['import-library', 'Import an exported DJ library', 'Rekordbox XML, Traktor NML, VirtualDJ, Serato, iTunes, M3U, CSV'],
+      ['import-tags-json', 'Import tags from JSON', 'Add tags to tracks in your library by filename'],
       ['watch-folder', 'Configure watch folder', 'Auto-import new downloads into Incoming'],
       ...(library.tracks.length ? [] : [['demo', 'Load demo tracks', 'Try OpenLib with 10 playable tracks']]),
     ]);
@@ -2986,6 +3095,10 @@ async function handleAction(action) {
     window.openLocalApi({ call: (action, payload = {}) => api.run(action, payload) });
     break;
   case 'import-library': chooseFormat(false); break;
+  case 'import-tags-json':
+    if (dialog.open) dialog.close();
+    await importTagsJson();
+    break;
   case 'export-library': chooseFormat(true); break;
   case 'backup': {
     if (dialog.open) dialog.close();
@@ -3037,7 +3150,7 @@ async function handleAction(action) {
     renderCollection();
     break;
   case 'all-tracks': await navigate('tracks'); break;
-  case 'hide-inspector': showInspector(false, { userToggle: true, restoreFocus: true }); break;
+  case 'hide-inspector': await closeInspector(); break;
   case 'new-playlist': playlistForm(); break;
   case 'edit-playlist': playlistForm(currentPlaylist()); break;
   case 'favorite-playlist': {
@@ -3084,6 +3197,7 @@ async function handleAction(action) {
   case 'analyze-selection': if (dialog.open) dialog.close(); await analyze([...checked]); break;
   case 'archive-selection':
     if (dialog.open) dialog.close();
+    if (checked.has(inspected)) await saveInspectorMetadata();
     await mutate('archiveTracks', { ids: [...checked], archived: view !== 'archive' }, view === 'archive' ? 'Tracks restored' : 'Tracks archived');
     checked.clear();
     if (inspected && !collection().some(track => track.id === inspected)) inspected = null;
@@ -3132,12 +3246,36 @@ async function handleAction(action) {
 }
 
 /* ── Global Event Delegation ─────────────────────────────────────── */
+function dialogBackdropAt(event) {
+  const target = event.target;
+  if (!(target instanceof HTMLDialogElement) || !target.open) return null;
+  const { left, top, right, bottom } = target.getBoundingClientRect();
+  return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom
+    ? target : null;
+}
+
+let backdropPress = null;
+let selectionPointerArea = null;
+document.addEventListener('pointerdown', event => {
+  if (!event.isPrimary || event.button !== 0) return;
+  backdropPress = dialogBackdropAt(event);
+  selectionPointerArea = event.target.closest('#inspector, #prep-deck');
+  if (!contextMenu.hidden && !contextMenu.contains(event.target)) closeContextMenu();
+}, true);
+document.addEventListener('pointercancel', () => { backdropPress = null; }, true);
+
 document.addEventListener('click', event => {
-  if (!event.target.closest('#context-menu')) closeContextMenu();
+  const outside = dialogBackdropAt(event);
+  if (outside && outside === backdropPress) {
+    backdropPress = null;
+    if (outside.dispatchEvent(new Event('cancel', { cancelable: true }))) outside.close();
+    return;
+  }
+  backdropPress = null;
   const button = event.target.closest('button');
   const row = event.target.closest('tr[data-id]');
   if (!button) {
-    if (row && !event.target.closest('input')) inspect(row.dataset.id);
+    if (row && !event.target.closest('input')) guarded(() => inspect(row.dataset.id));
     return;
   }
   const { dataset } = button;
@@ -3154,14 +3292,6 @@ document.addEventListener('click', event => {
   }
   if (dataset.ratingClear !== undefined) {
     guarded(() => setTrackRating(null, inspected), button);
-    return;
-  }
-  if (dataset.energySet !== undefined) {
-    guarded(() => setTrackEnergy(Number(dataset.energySet), inspected), button);
-    return;
-  }
-  if (dataset.energyClear !== undefined) {
-    guarded(() => setTrackEnergy(null, inspected), button);
     return;
   }
   if (dataset.tagToggle !== undefined) {
@@ -3197,7 +3327,7 @@ document.addEventListener('click', event => {
     renderTable();
     return;
   }
-  if (dataset.inspect) { inspect(dataset.inspect); return; }
+  if (dataset.inspect) { guarded(() => inspect(dataset.inspect)); return; }
   if (dataset.play) { guarded(() => playTrack(dataset.play), button); return; }
   if (dataset.marker) {
     const [type, index] = dataset.marker.split(':');
@@ -3269,7 +3399,7 @@ document.addEventListener('contextmenu', event => {
   const row = event.target.closest('tr[data-id]');
   if (row) {
     event.preventDefault();
-    showTrackContextMenu(row.dataset.id, event.clientX, event.clientY);
+    guarded(() => showTrackContextMenu(row.dataset.id, event.clientX, event.clientY));
     return;
   }
   const pad = event.target.closest('.cue-pad.filled, .inspector-cue-slot.filled');
@@ -3305,41 +3435,21 @@ function updateSelection(total = visibleTracks().length) {
   $('select-all').disabled = !inputs.length;
 }
 
-$('select-all').addEventListener('change', event => {
+function setVisibleTrackSelection(selected) {
   for (const input of $('tracks').querySelectorAll('[data-check]')) {
-    input.checked = event.target.checked;
-    if (input.checked) checked.add(input.dataset.check);
+    input.checked = selected;
+    if (selected) checked.add(input.dataset.check);
     else checked.delete(input.dataset.check);
   }
   updateSelection();
-});
+}
+
+$('select-all').addEventListener('change', event => setVisibleTrackSelection(event.target.checked));
 
 document.addEventListener('submit', event => {
   if (event.target.id === 'track-form') {
     event.preventDefault();
-    const id = inspected;
-    const values = Object.fromEntries(new FormData(event.target));
-    values.bpm = values.bpm ? Number(values.bpm) : null;
-    values.rating = values.rating !== '' && values.rating != null ? Number(values.rating) : null;
-    values.energy = values.energy !== '' && values.energy != null ? Number(values.energy) : null;
-    const tagsInput = event.target.querySelector('input[name="tags"]');
-    const pendingTagInput = event.target.querySelector('#tag-picker-input');
-    let parsedTags;
-    if (tagsInput?.dataset.tagsJson && tagsInput.value === tagsInput.dataset.joined) {
-      try {
-        parsedTags = parseTags(JSON.parse(tagsInput.dataset.tagsJson));
-      } catch {
-        parsedTags = parseTags(values.tags);
-      }
-    } else {
-      parsedTags = parseTags(values.tags);
-    }
-    if (pendingTagInput?.value.trim()) {
-      parsedTags = parseTags([...parsedTags, ...pendingTagInput.value.split(',')]);
-      inspectorTagQuery = '';
-    }
-    values.tags = parsedTags;
-    guarded(() => mutate('updateTrack', { id, changes: values }, 'Metadata saved'), event.submitter);
+    guarded(() => saveInspectorMetadata({ explicit: true }), event.submitter);
   } else if (event.target.id === 'dialog-form') {
     event.preventDefault();
     if (!submitDialog) return;
@@ -3376,8 +3486,8 @@ $('playlist-settings').onclick = () => {
 };
 $('save-smartlist').onclick = saveFilterAsSmartlist;
 $('table-columns-btn').onclick = openTrackLayout;
-$('toggle-inspector').onclick = () => showInspector($('inspector').hidden, { userToggle: true, restoreFocus: true });
-$('inspector-backdrop')?.addEventListener('click', () => showInspector(false, { userToggle: true, restoreFocus: true }));
+$('toggle-inspector').onclick = () => guarded(toggleInspector);
+$('inspector-backdrop')?.addEventListener('click', () => guarded(closeInspector));
 window.addEventListener('resize', () => {
   const nowCompact = isCompactLayout();
   if (nowCompact !== lastCompactState) {
@@ -3399,9 +3509,9 @@ function onFilterControlChanged() {
 $('search').oninput = $('genre').onchange = onFilterControlChanged;
 if ($('tag-filter')) $('tag-filter').onchange = onFilterControlChanged;
 
-$('deck-focus').onclick = () => { if (playing) inspect(playing, { openDrawer: true }); };
+$('deck-focus').onclick = () => { if (playing) guarded(() => inspect(playing, { openDrawer: true })); };
 $('deck-analyze-hint').onclick = event => guarded(() => playing && analyze([playing]), event.currentTarget);
-$('deck-extra-cues').onclick = () => { if (playing) inspect(playing, { openDrawer: true }); };
+$('deck-extra-cues').onclick = () => { if (playing) guarded(() => inspect(playing, { openDrawer: true })); };
 $('deck-add-loop').onclick = event => guarded(async () => {
   const track = tracksById.get(playing);
   if (!track) return;
@@ -3423,8 +3533,8 @@ $('play').onclick = () => {
   const id = playing || inspected || visibleTracks()[0]?.id;
   if (id) guarded(() => playTrack(id));
 };
-$('next').onclick = () => guarded(() => stepPlayback(1));
-$('previous').onclick = () => guarded(() => stepPlayback(-1));
+$('next').onclick = () => guarded(() => stepPlayback(1, { showDetails: true }));
+$('previous').onclick = () => guarded(() => stepPlayback(-1, { showDetails: true }));
 $('volume').oninput = event => {
   audio.volume = Number(event.target.value);
   syncVolumeFill();
@@ -3474,6 +3584,7 @@ audio.onerror = () => { if (playing) { notify('OpenLib could not play this audio
 const precisionDeck = window.createPrecisionDeck?.({
   seek: seekDeckTo,
   readTime: currentDeckTime,
+  cuePlacementTime,
   cueColor,
   setCue: (track, slot, moveIndex, time, { exact }) => setHotCue(track.id, slot, { moveIndex, exact, position: time }),
   editCue: (track, slot, index) => markerForm('cue', index, track.id, slot),
@@ -3489,10 +3600,31 @@ const precisionDeck = window.createPrecisionDeck?.({
 new ResizeObserver(renderTimeline).observe($('waveform'));
 
 /* ── Keyboard Shortcuts ──────────────────────────────────────────── */
+function selectAllInContext(target) {
+  const textInput = target.closest('textarea, input:is(:not([type]), [type="text"], [type="search"], [type="email"], [type="tel"], [type="url"], [type="password"], [type="number"])');
+  if (textInput || target.isContentEditable) return false;
+  const focusOnPage = target === document.body || target === document.documentElement;
+  const inPrepControls = focusOnPage ? selectionPointerArea && !selectionPointerArea.hidden : target.closest('#inspector, #prep-deck');
+  if (!document.querySelector('dialog[open]') && contextMenu.hidden &&
+      !inPrepControls && !$('main-canvas').inert && !$('select-all').disabled) {
+    setVisibleTrackSelection(true);
+  }
+  return true;
+}
+
+window.addEventListener('openlib:select-all', () => {
+  if (!selectAllInContext(document.activeElement || document.body)) document.execCommand('selectAll');
+});
+
 document.addEventListener('keydown', event => {
   const mod = event.metaKey || event.ctrlKey;
   const inDialog = Boolean(document.querySelector('dialog[open]'));
   const inField = Boolean(event.target.closest('input, select, textarea'));
+
+  if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'a') {
+    if (!event.defaultPrevented && selectAllInContext(event.target)) event.preventDefault();
+    return;
+  }
 
   if (event.key === 'Escape') {
     if (!contextMenu.hidden) {
@@ -3500,16 +3632,16 @@ document.addEventListener('keydown', event => {
       closeContextMenu();
       return;
     }
-    if (!inDialog && isCompactLayout() && !$('inspector').hidden) {
+    if (!inDialog && !$('inspector').hidden && (isCompactLayout() || event.target.closest('#inspector'))) {
       event.preventDefault();
-      showInspector(false, { userToggle: true, restoreFocus: true });
+      guarded(closeInspector);
       return;
     }
     return;
   }
   if (mod && event.key.toLowerCase() === 'i' && !inDialog) {
     event.preventDefault();
-    showInspector($('inspector').hidden, { userToggle: true, restoreFocus: true });
+    guarded(toggleInspector);
     return;
   }
   if (mod && event.key.toLowerCase() === 'k' && !inDialog) {
@@ -3528,6 +3660,13 @@ document.addEventListener('keydown', event => {
       event.preventDefault();
       $('undo').click();
     }
+    return;
+  }
+  if (event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey &&
+      !event.defaultPrevented && !event.isComposing && !inDialog && contextMenu.hidden &&
+      (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+    event.preventDefault();
+    if (!event.repeat) $(event.key === 'ArrowDown' ? 'next' : 'previous').click();
     return;
   }
   if (inDialog || inField) return;
