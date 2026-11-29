@@ -170,7 +170,7 @@ fn json_tag_import_merges_unique_matches_and_undoes_as_one_edit() {
     assert_eq!(
         result,
         json!({
-            "entries":6, "matched":3, "updated":2,
+            "entries":6, "matched":3, "updated":2, "ratingMatched":0, "ratingUpdated":0,
             "unmatched":["Missing.wav"], "ambiguous":["Duplicate.flac"]
         })
     );
@@ -206,6 +206,86 @@ fn json_tag_import_merges_unique_matches_and_undoes_as_one_edit() {
     let restored = tracks();
     assert_eq!(restored[0]["tags"], json!(["House"]));
     assert_eq!(restored[2]["tags"], json!([]));
+}
+
+#[test]
+fn json_rating_import_preserves_scores_across_undo_and_backup() {
+    let temp = tempfile::tempdir().unwrap();
+    let catalog = temp.path().join("catalog.sqlite");
+    let source = temp.path().join("rating.json");
+    let snapshot = temp.path().join("backup.sqlite");
+    let backend = Backend::open(&catalog).unwrap();
+    let run = |action, payload| backend.run(action, payload).unwrap();
+    run(
+        "importLibraryData",
+        json!({"tracks": [
+            {"path": temp.path().join("First.flac"), "tags": ["Existing"], "rating": 4},
+            {"path": temp.path().join("Second.flac")}
+        ]}),
+    );
+    let import = |entries: Value| {
+        fs::write(&source, entries.to_string()).unwrap();
+        run("importTagsJson", json!({"path": source}))
+    };
+    let tracks = || run("workspaceState", json!({}))["tracks"].clone();
+    let entries = json!([
+        {"filename": "FIRST.flac", "tags": ["New"], "rating": 3},
+        {"filename": "first.FLAC", "rating": 5},
+        {"filename": "First.flac", "rating": null},
+        {"filename": "Second.flac", "tags": [], "rating": 2},
+        {"filename": "Missing.flac", "rating": 4}
+    ]);
+    let result = import(entries.clone());
+    assert_eq!(result["updated"], 2);
+    assert_eq!(result["ratingMatched"], 2);
+    assert_eq!(result["ratingUpdated"], 2);
+    assert_eq!(result["unmatched"], json!(["Missing.flac"]));
+    let original = tracks();
+    assert_eq!(original[0]["rating"], 5);
+    assert_eq!(original[0]["tags"], json!(["Existing", "New"]));
+    assert_eq!(original[1]["rating"], 2);
+    let repeated = import(entries);
+    assert_eq!(repeated["ratingMatched"], 2);
+    assert_eq!(repeated["ratingUpdated"], 0);
+    assert_eq!(repeated["updated"], 0);
+    let changed = import(json!([{"filename": "First.flac", "rating": 3}]));
+    assert_eq!(changed["ratingMatched"], 1);
+    assert_eq!(changed["ratingUpdated"], 1);
+    assert_eq!(tracks()[0]["rating"], 3);
+    assert_eq!(
+        import(json!([{"filename": "First.flac", "tags": [], "rating": null}]))["updated"],
+        0
+    );
+    assert_eq!(tracks()[0]["rating"], 3);
+    run("undo", json!({}));
+    assert_eq!(tracks(), original);
+    for invalid in [json!("high"), json!(0), json!(6), json!(2.5)] {
+        let invalid_entries = json!([
+            {"filename": "First.flac", "rating": 1},
+            {"filename": "Second.flac", "rating": invalid}
+        ]);
+        fs::write(&source, invalid_entries.to_string()).unwrap();
+        assert!(
+            backend
+                .run("importTagsJson", json!({"path": source}))
+                .is_err()
+        );
+    }
+    assert_eq!(tracks(), original);
+
+    let reopened = Backend::open(&catalog).unwrap();
+    assert_eq!(
+        reopened.run("workspaceState", json!({})).unwrap()["tracks"],
+        original
+    );
+    run("backup", json!({"path": snapshot}));
+    run("undo", json!({}));
+    let undone = tracks();
+    assert_eq!(undone[0]["rating"].as_f64(), Some(4.0));
+    assert!(undone[1]["rating"].is_null());
+    assert_eq!(undone[0]["tags"], json!(["Existing"]));
+    run("restore", json!({"path": snapshot}));
+    assert_eq!(tracks(), original);
 }
 
 #[test]

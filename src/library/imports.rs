@@ -8,7 +8,9 @@ type WatchSignatures = HashMap<String, FileSignature>;
 #[derive(Deserialize)]
 struct TrackTags {
     filename: String,
+    #[serde(default)]
     tags: Vec<String>,
+    rating: Option<serde_json::Number>,
 }
 
 impl Library {
@@ -189,7 +191,7 @@ impl Library {
         let data = fs::read_to_string(&source)
             .with_context(|| format!("Could not read {}", source.display()))?;
         let entries: Vec<TrackTags> = serde_json::from_str(data.trim_start_matches('\u{feff}'))
-            .context("The JSON must be a list of objects with a filename and a list of tags.")?;
+            .context("The JSON must be a list of objects with a filename, optional tags, and an optional 1–5 star rating.")?;
         let count = entries.len();
         let mut by_filename = BTreeMap::new();
         for (index, item) in entries.into_iter().enumerate() {
@@ -200,11 +202,26 @@ impl Library {
                 "Entry {} must use a filename without a folder path.",
                 index + 1
             );
-            by_filename
+            if let Some(rating) = &item.rating {
+                ensure!(
+                    rating
+                        .as_f64()
+                        .is_some_and(|value| (1.0..=5.0).contains(&value) && value.fract() == 0.0),
+                    "Entry {} must use a whole-star rating from 1 to 5.",
+                    index + 1
+                );
+            }
+            let merged = by_filename
                 .entry(filename_key(&item.filename))
-                .or_insert_with(|| (item.filename, Vec::new()))
-                .1
-                .extend(item.tags.into_iter().map(Value::String));
+                .or_insert_with(|| TrackTags {
+                    filename: item.filename,
+                    tags: Vec::new(),
+                    rating: None,
+                });
+            merged.tags.extend(item.tags);
+            if item.rating.is_some() {
+                merged.rating = item.rating;
+            }
         }
 
         self.transaction(true, |db| {
@@ -223,32 +240,44 @@ impl Library {
                 }
             }
             let mut matched = 0;
+            let mut rating_matched = 0;
+            let mut rating_updated = 0;
             let mut unmatched = Vec::new();
             let mut ambiguous = Vec::new();
             let mut changes = Vec::new();
             let mut vocab = vocabulary(db)?;
             let initial_size = vocab.len();
-            for (key, (filename, imported)) in by_filename {
+            for (key, imported) in by_filename {
                 let track_id = match candidates.get(&key) {
                     Some(Some(id)) => id,
                     Some(None) => {
-                        ambiguous.push(filename);
+                        ambiguous.push(imported.filename);
                         continue;
                     }
                     None => {
-                        unmatched.push(filename);
+                        unmatched.push(imported.filename);
                         continue;
                     }
                 };
                 matched += 1;
-                if imported.is_empty() {
+                if imported.tags.is_empty() && imported.rating.is_none() {
                     continue;
                 }
                 let old = require(db, Tracks, track_id)?;
-                let mut combined = old["tags"].as_array().cloned().unwrap_or_default();
-                combined.extend(imported);
                 let mut updated = old.clone();
-                updated["tags"] = json!(tags(&Value::Array(combined), &mut vocab)?);
+                if !imported.tags.is_empty() {
+                    let mut combined = old["tags"].as_array().cloned().unwrap_or_default();
+                    combined.extend(imported.tags.into_iter().map(Value::String));
+                    updated["tags"] = json!(tags(&Value::Array(combined), &mut vocab)?);
+                }
+                if let Some(rating) = imported.rating {
+                    rating_matched += 1;
+                    let rating = Value::Number(rating);
+                    if !equal(&old["rating"], &rating) {
+                        updated["rating"] = rating;
+                        rating_updated += 1;
+                    }
+                }
                 record(db, &mut changes, Tracks, Some(&old), Some(&updated))?;
             }
             if vocab.len() != initial_size {
@@ -257,6 +286,7 @@ impl Library {
             history(db, &changes)?;
             Ok(json!({
                 "entries": count, "matched": matched, "updated": changes.len(),
+                "ratingMatched": rating_matched, "ratingUpdated": rating_updated,
                 "unmatched": unmatched, "ambiguous": ambiguous,
             }))
         })

@@ -45,6 +45,13 @@ const CUE_PALETTE = [
 ];
 const CUE_NAME_PRESETS = ['Intro', 'Build', 'Drop', 'Break', 'Vocal', 'Outro'];
 const HOT_CUE_SLOTS = 8;
+const STAR_RATING_MEANINGS = [
+  ['Chill', 'Odpoczynek, rozmowy, brak intensywnego tańca.'],
+  ['Warmup', 'Bujanie się, pierwsze osoby wchodzą na parkiet.'],
+  ['Groove', 'Regularny taniec, umiarkowana aktywność publiki.'],
+  ['High Energy', 'Intensywny taniec, duża aktywność parkietu.'],
+  ['Peak', 'Maksymalna reakcja publiki: skakanie, krzyki, intensywny taniec lub głośne wspólne śpiewanie.'],
+];
 const TRACK_LAYOUT_KEY = 'openlib.trackTable.v1';
 const TRACK_TITLE_COLUMN = { label: 'Title', width: 172, minWidth: 128 };
 const MAX_TRACK_COLUMN_WIDTH = 2400;
@@ -1017,7 +1024,12 @@ function renderTrackCell(track, key) {
     if (value != null && value !== '') {
       const stars = Math.max(0, Math.min(5, Math.round(value)));
       text = `${value} out of 5 stars`;
-      display = `<span class="table-stars" aria-hidden="true"><span class="table-stars-filled">${'★'.repeat(stars)}</span>${'☆'.repeat(5 - stars)}</span><span class="sr-only">${escape(text)}</span>`;
+      const meanings = STAR_RATING_MEANINGS.map(([label, description], index) => {
+        const filled = index < stars;
+        return `<span${filled ? ' class="table-stars-filled"' : ''} title="${escape(`${label} — ${description}`)}">${filled ? '★' : '☆'}</span>`;
+      }).join('');
+      const meaning = STAR_RATING_MEANINGS[stars - 1]?.[0];
+      display = `<span class="table-stars" aria-hidden="true">${meanings}</span><span class="sr-only">${escape(meaning ? `${text} — ${meaning}` : text)}</span>`;
     }
     break;
   }
@@ -1244,10 +1256,14 @@ function renderRatingControlHtml(track) {
   const hasRating = raw !== null && raw !== undefined && raw !== '' && Number(raw) > 0;
   const ratingNum = hasRating ? Math.max(1, Math.min(5, Math.round(Number(raw)))) : 0;
   const readoutText = hasRating ? `${ratingNum} / 5 ★` : 'Unrated';
-  const starsHtml = [1, 2, 3, 4, 5].map(star => {
+  const starsHtml = STAR_RATING_MEANINGS.map(([label, description], index) => {
+    const star = index + 1;
     const lit = hasRating && star <= ratingNum;
     const checkedStar = hasRating && star === ratingNum;
-    return `<button type="button" class="star-btn${lit ? ' lit' : ''}" data-rating-set="${star}" role="radio" aria-checked="${checkedStar}" aria-label="${star} ${star === 1 ? 'star' : 'stars'}" title="${star} ${star === 1 ? 'star' : 'stars'} (click active star or Clear to reset)">${lit ? '★' : '☆'}</button>`;
+    const name = `${star} ${star === 1 ? 'star' : 'stars'} — ${label}`;
+    return `<button type="button" class="star-btn${lit ? ' lit' : ''}" data-rating-set="${star}"
+      role="radio" aria-checked="${checkedStar}" aria-label="${escape(name)}" aria-description="${escape(description)}"
+      title="${escape(`${name}\n${description}`)}">${lit ? '★' : '☆'}</button>`;
   }).join('');
   return `<div class="control-block" id="rating-control">
     <div class="control-head">
@@ -1818,17 +1834,30 @@ async function importFiles(paths) {
 }
 
 async function importTagsJson() {
-  const [path] = await pick({ mode: 'file', title: 'Import tags from JSON', extensions: ['json'] });
+  const [path] = await pick({ mode: 'file', title: 'Import tags and ratings from JSON', extensions: ['json'] });
   if (!path) return;
-  const { matched, updated, unmatched, ambiguous } = await mutate('importTagsJson', { path });
+  const { matched, updated, ratingMatched, ratingUpdated, unmatched, ambiguous } = await mutate('importTagsJson', { path });
   const summary = `${matched} matched · ${updated} updated · ${matched - updated} already up to date`;
+  const ratingSummary = ratingMatched
+    ? `<p class="dialog-note">Ratings: ${ratingUpdated} updated · ${ratingMatched - ratingUpdated} already up to date</p>`
+    : '';
   const skipped = [
     ['No matching track', unmatched],
     ['Multiple tracks with this filename', ambiguous],
   ].filter(([, names]) => names.length).map(([label, names]) =>
     `<h3>${label} (${names.length})</h3><ul class="result-warnings">${names.map(name => `<li>${escape(name)}</li>`).join('')}</ul>`
   ).join('');
-  openDialog('Tag import results', `<p class="dialog-note">${summary}</p>${skipped}`);
+  openDialog('Tag and rating import results', `<p class="dialog-note">${summary}</p>${ratingSummary}${skipped}`, ratingMatched ? () => {
+    if (!trackLayout.visible.includes('rating')) {
+      saveTrackLayout({ ...trackLayout, visible: [...trackLayout.visible, 'rating'] });
+      renderTrackHeader();
+      renderTable();
+    }
+    document.querySelector('#track-head-row [data-key="rating"]')?.scrollIntoView({
+      block: 'nearest', inline: 'nearest',
+    });
+  } : undefined, 'Show Rating column');
+  $('dialog-actions').querySelector('[data-close]').textContent = 'Close';
 }
 
 async function navigate(next) {
@@ -2813,7 +2842,7 @@ function openCommandPalette() {
     { group: 'Import', label: 'Import audio files', hint: 'Choose files to add', run: () => handleAction('import-files') },
     { group: 'Import', label: 'Import music folder', hint: 'Include audio files in subfolders', run: () => handleAction('import-folder') },
     { group: 'Import', label: 'Import DJ library (Rekordbox, Traktor, VirtualDJ, Serato, iTunes, M3U)', hint: 'Read portable library file', run: () => chooseFormat(false) },
-    { group: 'Import', label: 'Import tags from JSON', hint: 'Add tags to tracks by filename', run: () => handleAction('import-tags-json') },
+    { group: 'Import', label: 'Import tags and ratings from JSON', hint: 'Update tracks by filename', run: () => handleAction('import-tags-json') },
     { group: 'Library', label: 'Manage tags', hint: 'Add, rename, or remove library tags', run: () => handleAction('manage-tags') },
     { group: 'Export', label: 'Export DJ library or playlist', hint: 'Save Rekordbox XML, Traktor NML, VirtualDJ, Serato, M3U, CSV', run: () => chooseFormat(true) },
     { group: 'Prep', label: 'Analyze unanalyzed tracks', hint: 'Build waveforms and detect BPM and key', run: () => handleAction('analyze-unanalyzed') },
@@ -3309,7 +3338,7 @@ async function handleAction(action) {
       ['import-files', 'Choose audio files', 'MP3, WAV, FLAC, AIFF, M4A, OGG, AAC'],
       ['import-folder', 'Choose a folder', 'Recursively import supported audio'],
       ['import-library', 'Import an exported DJ library', 'Rekordbox XML, Traktor NML, VirtualDJ, Serato, iTunes, M3U, CSV'],
-      ['import-tags-json', 'Import tags from JSON', 'Add tags to tracks in your library by filename'],
+      ['import-tags-json', 'Import tags and ratings from JSON', 'Update tracks in your library by filename'],
       ['watch-folder', 'Configure watch folder', 'Auto-import new downloads into Incoming'],
       ...(library.tracks.length ? [] : [['demo', 'Load demo tracks', 'Try OpenLib with 10 playable tracks']]),
     ]);
