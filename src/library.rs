@@ -465,7 +465,7 @@ impl Library {
                     .execute("DELETE FROM settings WHERE key = ?", [TABLE_PREFERENCES])?;
                 Ok(table_preferences(&Value::Null))
             }
-            "listTags" | "createTag" | "addTag" | "renameTag" | "deleteTag" => {
+            "listTags" | "createTag" | "addTag" | "renameTag" | "deleteTag" | "setTrackTag" => {
                 self.transaction(true, |db| edits::edit_tags(db, action, payload))
             }
             "commitFileMove" => self.transaction(true, |db| edits::commit_file_move(db, payload)),

@@ -331,6 +331,13 @@ h2 {
   padding: 0;
 }
 
+.cmd-trigger {
+  min-width: min(260px, 36vw);
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+}
+
 kbd {
   white-space: nowrap;
   color: var(--faint);
@@ -2311,7 +2318,14 @@ textarea:focus {
   margin: 4px 6px;
 }
 
-/* ── Command Palette (inside #dialog, zero animation on ⌘K) ──────── */
+/* ── Command Finder ─────────────────────────────────────────────── */
+.cmd-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
 .cmd-search {
   width: 100%;
   background: rgb(0 0 0 / 0.34);
@@ -2320,7 +2334,6 @@ textarea:focus {
   border-radius: 4px;
   padding: 10px 14px;
   font-size: 13.5px;
-  margin-bottom: 10px;
 }
 
 .cmd-search:focus {
@@ -2331,7 +2344,7 @@ textarea:focus {
 .cmd-list {
   display: grid;
   gap: 1px;
-  max-height: 330px;
+  max-height: min(370px, 58vh);
   overflow: auto;
 }
 
@@ -2371,6 +2384,7 @@ textarea:focus {
 }
 
 .cmd-group-tag {
+  flex-shrink: 0;
   font-size: 11px;
   color: var(--faint);
   font-weight: 520;
@@ -2738,6 +2752,19 @@ dialog footer {
   border-radius: 10px;
 }
 
+.rekordbox-sync-changes li {
+  display: grid;
+  align-items: start;
+  gap: 4px;
+  padding-block: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.rekordbox-sync-changes small {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .result-warnings {
   padding-inline-start: 20px;
   color: var(--warm);
@@ -2857,7 +2884,13 @@ body:has(#precision-editor:not([hidden])) #toast {
     grid-template-columns: 154px minmax(0, 1fr);
   }
   .appbar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
     padding-inline: 10px;
+  }
+  .cmd-trigger {
+    min-width: 0;
+    width: min(100%, 260px);
+    justify-self: center;
   }
   .cmd-trigger kbd {
     display: none;

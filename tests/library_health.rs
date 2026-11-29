@@ -163,7 +163,7 @@ fn finds_reencoded_audio_without_copying_timing() -> Result<()> {
     wav(&unrelated, &music(8000, 1, 0.5, 0.0))?;
     app.run("importLibraryData", json!({"tracks": [
         {"path": source, "title": "Song"},
-        {"path": copy, "title": "Retagged", "tags": ["Peak"], "cues": [{"time": 1.5}], "grid": [{"time": 0, "bpm": 120}]},
+        {"path": copy, "title": "Retagged", "tags": ["Peak"], "rating": 4, "cues": [{"time": 1.5}], "grid": [{"time": 0, "bpm": 120}]},
         {"path": unrelated, "title": "Different"}
     ]}))?;
     assert_eq!(app.run("duplicateGroups", json!({}))?, json!([]));
@@ -181,6 +181,7 @@ fn finds_reencoded_audio_without_copying_timing() -> Result<()> {
     )?;
     let keeper = app.run("getTrack", json!({"id": pair[0]["id"]}))?;
     assert_eq!(keeper["tags"], json!(["Peak"]));
+    assert_eq!(keeper["rating"].as_f64(), Some(4.0));
     assert_eq!(keeper["cues"], json!([]));
     assert_eq!(keeper["grid"], json!([]));
     Ok(())

@@ -3,8 +3,9 @@ use std::{
     io::{self, Cursor, Read, Seek, SeekFrom},
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
     },
     thread,
     time::Duration,
@@ -30,6 +31,8 @@ pub struct Server {
     stop: Arc<AtomicBool>,
 }
 
+type CoverJob = (Request, String);
+
 impl Server {
     pub fn start(backend: Backend) -> Result<Self> {
         let server = Arc::new(
@@ -42,6 +45,30 @@ impl Server {
             token: Uuid::new_v4().simple().to_string(),
             stop: Arc::new(AtomicBool::new(false)),
         };
+        let (cover_jobs, pending_covers) = mpsc::sync_channel::<CoverJob>(32);
+        let pending_covers = Arc::new(Mutex::new(pending_covers));
+        for index in 0..2 {
+            let pending = Arc::clone(&pending_covers);
+            let stop = Arc::clone(&running.stop);
+            let backend = backend.clone();
+            thread::Builder::new()
+                .name(format!("openlib-covers-{index}"))
+                .spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let job = pending
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_millis(250));
+                        match job {
+                            Ok((request, id)) => {
+                                let _ = request.respond(cover(&backend, &id));
+                            }
+                            Err(RecvTimeoutError::Timeout) => (),
+                            Err(RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                })?;
+        }
         // Several readers let WebKit seek while a previous range is still closing.
         for index in 0..4 {
             let server = Arc::clone(&server);
@@ -49,12 +76,15 @@ impl Server {
             let backend = backend.clone();
             let address = running.address.clone();
             let prefix = format!("/{}/", running.token);
+            let cover_jobs = cover_jobs.clone();
             thread::Builder::new()
                 .name(format!("openlib-media-{index}"))
                 .spawn(move || {
                     while !stop.load(Ordering::Relaxed) {
                         match server.recv_timeout(Duration::from_millis(250)) {
-                            Ok(Some(request)) => serve(request, &backend, &address, &prefix),
+                            Ok(Some(request)) => {
+                                serve(request, &backend, &address, &prefix, &cover_jobs)
+                            }
                             Ok(None) => (),
                             Err(error) => {
                                 eprintln!("OpenLib media server stopped: {error}");
@@ -82,7 +112,13 @@ impl Drop for Server {
     }
 }
 
-fn serve(request: Request, backend: &Backend, address: &str, prefix: &str) {
+fn serve(
+    request: Request,
+    backend: &Backend,
+    address: &str,
+    prefix: &str,
+    cover_jobs: &SyncSender<CoverJob>,
+) {
     let response = if !matches!(request.method(), Method::Get | Method::Head) {
         empty(405)
     } else if request_header(&request, "Host") != Some(address) {
@@ -93,7 +129,15 @@ fn serve(request: Request, backend: &Backend, address: &str, prefix: &str) {
             Some(("track", id)) => {
                 track(backend, id, request_header(&request, "Range")).unwrap_or_else(|| empty(404))
             }
-            Some(("cover", id)) => cover(backend, id),
+            Some(("cover", id)) => {
+                let id = id.to_owned();
+                if let Err(error) = cover_jobs.try_send((request, id)) {
+                    let (TrySendError::Full((request, _))
+                    | TrySendError::Disconnected((request, _))) = error;
+                    let _ = request.respond(empty(503));
+                }
+                return;
+            }
             _ => empty(404),
         }
     };
@@ -171,13 +215,13 @@ fn track(backend: &Backend, id: &str, range: Option<&str>) -> Option<MediaRespon
 }
 
 fn cover(backend: &Backend, id: &str) -> MediaResponse {
-    if let Some((content_type, data)) = backend.track_cover(id) {
+    if let Some((content_type, data)) = backend.track_cover_thumbnail(id) {
         let length = data.len();
         return response(
             200,
             vec![
                 header("Content-Type", content_type),
-                header("Cache-Control", "private, max-age=3600"),
+                header("Cache-Control", "private, max-age=300"),
             ],
             Cursor::new(data),
             length,
@@ -187,7 +231,7 @@ fn cover(backend: &Backend, id: &str) -> MediaResponse {
         200,
         vec![
             header("Content-Type", "image/svg+xml"),
-            header("Cache-Control", "no-store"),
+            header("Cache-Control", "private, max-age=30"),
         ],
         Cursor::new(NEUTRAL_COVER),
         NEUTRAL_COVER.len(),

@@ -1,8 +1,9 @@
-use crate::library::Library;
+use crate::{filetools, library::Library};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, backup::Backup, params};
 use serde::Serialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, hash_map::Entry},
     fs,
@@ -15,25 +16,40 @@ use unicode_normalization::UnicodeNormalization;
 // The public interoperability key for the Rekordbox 6/7 SQLCipher format.
 const DATABASE_KEY: &str = "402fd482c38817c35ffa8ffb8c7d93143b749e7d315df7a81732a1ff43608497";
 
+const COMMENT_START: &str = "\u{2063}\u{2064}";
+const COMMENT_END: &str = "\u{2064}\u{2063}";
+
+#[derive(Clone, PartialEq, Serialize)]
+struct Metadata {
+    rating: Option<i64>,
+    comment: Option<String>,
+}
+
 #[derive(Serialize)]
-struct RatingChange {
+struct TrackChange {
     id: String,
     title: String,
     path: String,
-    before: Option<i64>,
-    rating: i64,
+    before: Metadata,
+    after: Metadata,
 }
 
 #[derive(Default, Serialize)]
-struct RatingPreview {
-    changes: Vec<RatingChange>,
+struct SyncPreview {
+    changes: Vec<TrackChange>,
     unchanged: usize,
-    unrated: usize,
     unmatched: Vec<String>,
     ambiguous: Vec<String>,
 }
 
-type RatingMatches = HashMap<String, Option<(String, Option<i64>)>>;
+type TrackMatches = HashMap<String, Option<(String, Metadata)>>;
+
+fn preview_token(changes: &[TrackChange]) -> Result<String> {
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(changes)?)
+    ))
+}
 
 fn database_path(value: &Value) -> Result<PathBuf> {
     let path = if value.is_null() {
@@ -91,11 +107,11 @@ fn selection(ids: &Value) -> Result<Vec<&str>> {
     crate::library::unique_track_ids(ids)
 }
 
-fn matching_paths(db: &Connection, selected: &HashMap<String, usize>) -> Result<RatingMatches> {
+fn matching_paths(db: &Connection, selected: &HashMap<String, usize>) -> Result<TrackMatches> {
     let mut matches = HashMap::new();
     let mut query = db
         .prepare(
-            "SELECT CAST(ID AS TEXT), FolderPath, FileNameL, Rating FROM djmdContent
+            "SELECT CAST(ID AS TEXT), FolderPath, FileNameL, Rating, Commnt FROM djmdContent
          WHERE FolderPath IS NOT NULL AND COALESCE(rb_local_deleted, 0) = 0",
         )
         .context("Could not read the local Rekordbox 6 or 7 track database.")?;
@@ -112,7 +128,13 @@ fn matching_paths(db: &Connection, selected: &HashMap<String, usize>) -> Result<
         {
             match matches.entry(key) {
                 Entry::Vacant(entry) => {
-                    entry.insert(Some((row.get(0)?, row.get(3)?)));
+                    entry.insert(Some((
+                        row.get(0)?,
+                        Metadata {
+                            rating: row.get(3)?,
+                            comment: row.get(4)?,
+                        },
+                    )));
                 }
                 Entry::Occupied(mut entry) => {
                     entry.insert(None);
@@ -123,15 +145,39 @@ fn matching_paths(db: &Connection, selected: &HashMap<String, usize>) -> Result<
     Ok(matches)
 }
 
-fn preview(db: &Connection, tracks: &[Value]) -> Result<RatingPreview> {
-    let mut result = RatingPreview::default();
-    let mut rated = Vec::new();
+fn synced_comment(track: &Value, existing: Option<&str>) -> Option<String> {
+    let current = existing.unwrap_or_default();
+    let original = current
+        .strip_suffix(COMMENT_END)
+        .and_then(|value| value.rsplit_once(COMMENT_START))
+        .map_or_else(
+            || filetools::rekordbox_comment_notes(current),
+            |(notes, _)| notes.strip_suffix("\n\n").unwrap_or(notes),
+        );
+    let comment = track["comment"].as_str().unwrap_or_default().trim();
+    let labels = filetools::rekordbox_tag_labels(track);
+    let mut additions = Vec::new();
+    if !comment.is_empty() && comment != original.trim() {
+        additions.push(comment.to_owned());
+    }
+    if !labels.is_empty() {
+        additions.push(labels.join(", "));
+    }
+    if additions.is_empty() {
+        return existing.map(|_| original.to_owned());
+    }
+    let separator = if original.is_empty() { "" } else { "\n\n" };
+    Some(format!(
+        "{original}{separator}{COMMENT_START}{}{COMMENT_END}",
+        additions.join("\n\n")
+    ))
+}
+
+fn preview(db: &Connection, tracks: &[Value]) -> Result<SyncPreview> {
+    let mut result = SyncPreview::default();
+    let mut selected = Vec::new();
     let mut source_counts = HashMap::new();
     for track in tracks {
-        let Some(rating) = track["rating"].as_f64().filter(|rating| *rating > 0.0) else {
-            result.unrated += 1;
-            continue;
-        };
         let title = track["title"].as_str().unwrap_or("Untitled").to_owned();
         let path = track["path"].as_str().unwrap_or_default();
         let Some(key) = audio_path_key(Path::new(path)) else {
@@ -139,10 +185,10 @@ fn preview(db: &Connection, tracks: &[Value]) -> Result<RatingPreview> {
             continue;
         };
         *source_counts.entry(key.clone()).or_insert(0) += 1;
-        rated.push((key, title, path, rating.round().clamp(1.0, 5.0) as i64));
+        selected.push((key, title, path, track));
     }
     let db_paths = matching_paths(db, &source_counts)?;
-    for (key, title, path, rating) in rated {
+    for (key, title, path, track) in selected {
         let Some(matched) = db_paths.get(&key) else {
             result.unmatched.push(title);
             continue;
@@ -151,19 +197,28 @@ fn preview(db: &Connection, tracks: &[Value]) -> Result<RatingPreview> {
             result.ambiguous.push(title);
             continue;
         };
-        ensure!(
-            before.is_none_or(|value| (0..=5).contains(&value)),
-            "This Rekordbox database uses an unsupported rating format."
-        );
-        if *before == Some(rating) {
+        let rating = track["rating"].as_f64().filter(|rating| *rating > 0.0);
+        if rating.is_some() {
+            ensure!(
+                before.rating.is_none_or(|value| (0..=5).contains(&value)),
+                "This Rekordbox database uses an unsupported rating format."
+            );
+        }
+        let after = Metadata {
+            rating: rating
+                .map(|value| value.round().clamp(1.0, 5.0) as i64)
+                .or(before.rating),
+            comment: synced_comment(track, before.comment.as_deref()),
+        };
+        if *before == after {
             result.unchanged += 1;
         } else {
-            result.changes.push(RatingChange {
+            result.changes.push(TrackChange {
                 id: id.clone(),
                 title,
                 path: path.into(),
-                before: *before,
-                rating,
+                before: before.clone(),
+                after,
             });
         }
     }
@@ -186,7 +241,7 @@ fn require_rekordbox_closed() -> Result<()> {
                     .file_name()
                     .is_some_and(|name| name.eq_ignore_ascii_case("rekordbox"))
             }),
-        "Quit Rekordbox before applying ratings, then try again."
+        "Quit Rekordbox before syncing, then try again."
     );
     Ok(())
 }
@@ -205,7 +260,7 @@ fn backup(source: &Path, directory: &Path) -> Result<PathBuf> {
     snapshot.close().map_err(|(_, error)| error)?;
     file.as_file().sync_all()?;
     let name = format!(
-        "master-before-ratings-{}-{}.db",
+        "master-before-sync-{}-{}.db",
         chrono::Local::now().format("%Y%m%d-%H%M%S"),
         uuid::Uuid::new_v4().simple()
     );
@@ -223,15 +278,15 @@ fn apply(
 ) -> Result<Value> {
     ensure!(
         payload["confirmed"] == true,
-        "Confirm the Rekordbox rating preview first."
+        "Review the Rekordbox sync preview first."
     );
     check_closed()?;
     let mut db = open_database(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let plan = preview(&tx, tracks)?;
     ensure!(
-        !plan.changes.is_empty() && payload["changes"] == serde_json::to_value(&plan.changes)?,
-        "The ratings or matched tracks have changed. Refresh the preview."
+        !plan.changes.is_empty() && payload["previewToken"] == preview_token(&plan.changes)?,
+        "The metadata or matched tracks have changed. Refresh the preview."
     );
     let backup_path =
         backup(path, directory).context("Could not back up the Rekordbox database.")?;
@@ -239,10 +294,10 @@ fn apply(
     for change in &plan.changes {
         ensure!(
             tx.execute(
-                "UPDATE djmdContent SET Rating = ? WHERE ID = ? AND Rating IS ?",
-                params![change.rating, change.id, change.before],
+                "UPDATE djmdContent SET Rating = ?, Commnt = ? WHERE ID = ?",
+                params![change.after.rating, change.after.comment, change.id],
             )? == 1,
-            "A Rekordbox track changed during sync. No ratings were applied."
+            "A Rekordbox track changed during sync. No changes were applied."
         );
     }
     tx.commit()?;
@@ -257,9 +312,11 @@ pub(crate) fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<V
         tracks.len() == ids.len(),
         "A selected OpenLib track no longer exists."
     );
-    if action == "previewRekordboxRatings" {
+    if action == "previewRekordboxSync" {
         let db = open_database(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let mut result = serde_json::to_value(preview(&db, &tracks)?)?;
+        let preview = preview(&db, &tracks)?;
+        let mut result = serde_json::to_value(&preview)?;
+        result["previewToken"] = json!(preview_token(&preview.changes)?);
         result["path"] = json!(path);
         return Ok(result);
     }
@@ -270,7 +327,7 @@ pub(crate) fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<V
         .context("Could not locate the OpenLib data folder.")?;
     apply(
         &path,
-        &directory.join("Rekordbox Rating Backups"),
+        &directory.join("Rekordbox Sync Backups"),
         &tracks,
         payload,
         require_rekordbox_closed,
@@ -282,7 +339,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rating_sync_revalidates_and_backs_up_before_updating() -> Result<()> {
+    fn sync_revalidates_and_backs_up_ratings_comments_and_tags_together() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let directory = directory.path().canonicalize()?;
         let path = directory.join("master.db");
@@ -302,11 +359,13 @@ mod tests {
         let file = directory.join("Track.flac");
         let duplicate = directory.join("Duplicate.flac");
         let same = directory.join("Same.flac");
+        let unrated = directory.join("Unrated.flac");
         for (id, path, rating) in [
             ("1", &file, 2),
             ("2", &duplicate, 1),
             ("3", &duplicate, 3),
             ("4", &same, 3),
+            ("5", &unrated, 2),
             ("retired", &file, 1),
         ] {
             db.execute(
@@ -315,29 +374,36 @@ mod tests {
             )?;
         }
         let tracks = [
-            json!({"id": "one", "title": "Track", "path": file, "rating": 4}),
+            json!({"id": "one", "title": "Track", "path": file, "rating": 4,
+                "comment": "Mix notes\nStart on bar two", "tags": ["Peak", "Warm up"]}),
             json!({"id": "two", "title": "Duplicate", "path": duplicate, "rating": 5}),
             json!({"id": "three", "title": "Other", "path": directory.join("elsewhere/Track.flac"), "rating": 5}),
-            json!({"id": "four", "title": "Unrated", "path": directory.join("Unrated.flac")}),
+            json!({"id": "four", "title": "Unrated", "path": unrated, "tags": ["Groove"]}),
             json!({"id": "five", "title": "Same", "path": same, "rating": 3}),
         ];
         let ids = json!(["one", "two", "three", "four", "five"]);
         let plan = preview(&db, &tracks)?;
-        assert_eq!(plan.changes.len(), 1);
+        assert_eq!(plan.changes.len(), 2);
         assert_eq!(plan.ambiguous, ["Duplicate"]);
         assert_eq!(plan.unmatched, ["Other"]);
-        assert_eq!(plan.unrated, 1);
         assert_eq!(plan.unchanged, 1);
-        let payload = json!({"ids": ids, "changes": plan.changes, "confirmed": true});
+        let payload =
+            json!({"ids": ids, "previewToken": preview_token(&plan.changes)?, "confirmed": true});
         let backups = directory.join("backups");
         assert!(apply(&path, &backups, &tracks, &payload, || anyhow::bail!("Open")).is_err());
-        db.execute("UPDATE djmdContent SET Rating = 3 WHERE ID = '1'", [])?;
+        db.execute(
+            "UPDATE djmdContent SET Commnt = 'New note' WHERE ID = '1'",
+            [],
+        )?;
         assert!(apply(&path, &backups, &tracks, &payload, || Ok(())).is_err());
         assert!(!backups.exists());
-        db.execute("UPDATE djmdContent SET Rating = 2 WHERE ID = '1'", [])?;
+        db.execute(
+            "UPDATE djmdContent SET Commnt = 'Keep this' WHERE ID = '1'",
+            [],
+        )?;
 
         let result = apply(&path, &backups, &tracks, &payload, || Ok(()))?;
-        assert_eq!(result["updated"], 1);
+        assert_eq!(result["updated"], 2);
         let backup = PathBuf::from(result["backup"].as_str().context("Backup path missing")?);
         assert!(!fs::read(&backup)?.starts_with(b"SQLite format 3"));
         let saved = open_database(&backup, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -350,8 +416,29 @@ mod tests {
             )
         };
         assert_eq!(read(&saved)?, (2, "Keep this".into(), 1000));
-        assert_eq!(read(&db)?, (4, "Keep this".into(), 1000));
-        assert_eq!(preview(&db, &tracks)?.unchanged, 2);
+        assert_eq!(
+            read(&db)?,
+            (
+                4,
+                format!(
+                    "Keep this\n\n{COMMENT_START}Mix notes\nStart on bar two\n\nPeak, Warm up{COMMENT_END}"
+                ),
+                1000
+            )
+        );
+        let plan = preview(&db, &tracks)?;
+        assert!(plan.changes.is_empty());
+        assert_eq!(plan.unchanged, 3);
+        let rating: i64 =
+            db.query_row("SELECT Rating FROM djmdContent WHERE ID = '5'", [], |row| {
+                row.get(0)
+            })?;
+        assert_eq!(rating, 2);
+        let (_, comment, _) = read(&db)?;
+        assert_eq!(
+            synced_comment(&json!({}), Some(&comment)).as_deref(),
+            Some("Keep this")
+        );
         Ok(())
     }
 }

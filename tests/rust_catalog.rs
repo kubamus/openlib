@@ -54,6 +54,53 @@ fn concurrent_native_import_is_idempotent() {
 }
 
 #[test]
+fn track_tag_sets_and_metadata_retries_preserve_other_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = Library::open(&temp.path().join("catalog.sqlite")).unwrap();
+    let run = |action, payload| call(&library, action, payload);
+    run(
+        "importLibraryData",
+        json!({"tracks": [{"path": temp.path().join("Track.flac"),
+            "tags": ["House"], "comment": "Original", "rating": 4}]}),
+    );
+    let initial = run("state", json!({}))["tracks"][0].clone();
+    let id = &initial["id"];
+    let assign = |tag, assigned| {
+        run(
+            "setTrackTag",
+            json!({"id": id, "tag": tag, "assigned": assigned}),
+        )
+    };
+    assert_eq!(
+        assign("Peak", true),
+        json!({"tag": "Peak", "assigned": true})
+    );
+    assert_eq!(
+        assign("peak", true),
+        json!({"tag": "Peak", "assigned": true})
+    );
+    assign("house", false);
+    assign("Warmup", true);
+    assert_eq!(
+        assign("HOUSE", false),
+        json!({"tag": "House", "assigned": false})
+    );
+
+    let save =
+        json!({"id": id, "changes": {"comment": "Draft"}, "expected": {"comment": "Original"}});
+    run("updateTrack", save.clone());
+    run("updateTrack", save);
+    let stale = json!({"id": id, "changes": {"comment": "Other", "rating": 2}, "expected": {"comment": "Original"}});
+    assert!(library.dispatch("updateTrack", &stale).is_err());
+    let track = run("getTrack", json!({"id": id}));
+    assert_eq!(track["tags"], json!(["Peak", "Warmup"]));
+    assert_eq!(track["comment"], "Draft");
+    assert_eq!(track["rating"].as_f64(), Some(4.0));
+    run("undo", json!({}));
+    assert_eq!(run("getTrack", json!({"id": id}))["comment"], "Original");
+}
+
+#[test]
 fn library_tags_can_be_renamed_removed_and_restored() {
     let temp = tempfile::tempdir().unwrap();
     let backend = Backend::open(&temp.path().join("catalog.sqlite")).unwrap();
@@ -284,8 +331,15 @@ fn json_rating_import_preserves_scores_across_undo_and_backup() {
     assert_eq!(undone[0]["rating"].as_f64(), Some(4.0));
     assert!(undone[1]["rating"].is_null());
     assert_eq!(undone[0]["tags"], json!(["Existing"]));
-    run("restore", json!({"path": snapshot}));
+    let restored = run("restore", json!({"path": snapshot}));
     assert_eq!(tracks(), original);
+    let previous = Path::new(restored["previousBackup"].as_str().unwrap());
+    assert!(previous.is_file());
+    let previous = Backend::open(previous).unwrap();
+    assert_eq!(
+        previous.run("workspaceState", json!({})).unwrap()["tracks"],
+        undone
+    );
 }
 
 #[test]

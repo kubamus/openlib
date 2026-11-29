@@ -125,22 +125,30 @@ fn tags(track: &Value, kind: TagType) -> Value {
     values.into()
 }
 
-fn rekordbox_comment(track: &Value, existing: &str) -> String {
+pub(crate) fn rekordbox_comment_notes(existing: &str) -> &str {
     let (before, last_block) = existing.rsplit_once("\n\n").unwrap_or(("", existing));
     let managed = !last_block.contains(['\r', '\n'])
         && (last_block.ends_with(REKORDBOX_COMMENT_MARKER)
             || last_block
                 .strip_prefix(LEGACY_REKORDBOX_COMMENT_PREFIX)
                 .is_some_and(|line| line.starts_with("Tags: ") || line.starts_with("Rating: ")));
-    let notes = if managed { before } else { existing };
-    let labels = track["tags"]
+    if managed { before } else { existing }
+}
+
+pub(crate) fn rekordbox_tag_labels(track: &Value) -> Vec<String> {
+    track["tags"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .map(|tag| tag.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|tag| !tag.is_empty())
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+fn rekordbox_comment(track: &Value, existing: &str) -> String {
+    let notes = rekordbox_comment_notes(existing);
+    let labels = rekordbox_tag_labels(track);
     let mut fields = Vec::new();
     if !labels.is_empty() {
         fields.push(labels.join(", "));

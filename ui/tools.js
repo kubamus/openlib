@@ -108,53 +108,21 @@
       document.head.append(element("link", { id: "library-tools-style", rel: "stylesheet", href: "tools.css" }));
     }
     const dialog = element("dialog", { id: "library-tools-dialog" });
-    const heading = element("h2", { id: "library-tools-heading", textContent: "Prep & cleanup tools" });
+    const [activeTool, title] = toolDefinitions.find(([id]) => id === initialTool) ?? toolDefinitions[0];
+    const heading = element("h2", { id: "library-tools-heading", textContent: title });
     dialog.setAttribute("aria-labelledby", heading.id);
     const header = element("header", {}, [heading, button("Close", () => dialog.close(), false, "plain")]);
-    const content = element("div", { id: "tools-panel", className: "tools-body" });
-    content.setAttribute("role", "tabpanel");
+    const content = element("div", { className: "tools-body" });
     const status = element("p", { className: "muted", role: "status" });
     const setStatus = (message, error = false) => {
       status.textContent = message;
       status.classList.toggle("status-error", error);
       status.classList.toggle("muted", !error);
     };
-    let activeTool = toolDefinitions.some(([id]) => id === initialTool) ? initialTool : "recipes";
-    const tabButtons = [];
-    const tabs = element("div", { className: "tools-tabs" }, toolDefinitions.map(([id, label]) => {
-      const tab = element("button", { type: "button", id: `tools-tab-${id}`, className: "tools-tab", textContent: label });
-      tab.setAttribute("role", "tab");
-      tab.setAttribute("aria-controls", "tools-panel");
-      tab.dataset.toolTab = id;
-      tab.addEventListener("click", () => {
-        if (busy || activeTool === id) return;
-        activeTool = id;
-        show();
-      });
-      tabButtons.push(tab);
-      return tab;
-    }));
-    tabs.setAttribute("role", "tablist");
-    tabs.setAttribute("aria-label", "Preparation tools");
-    tabs.addEventListener("keydown", event => {
-      if (busy) return;
-      const idx = tabButtons.indexOf(document.activeElement);
-      if (idx < 0) return;
-      let nextIdx = -1;
-      if (event.key === "ArrowRight") nextIdx = (idx + 1) % tabButtons.length;
-      else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
-      else if (event.key === "Home") nextIdx = 0;
-      else if (event.key === "End") nextIdx = tabButtons.length - 1;
-      if (nextIdx < 0) return;
-      event.preventDefault();
-      activeTool = tabButtons[nextIdx].dataset.toolTab;
-      show();
-      tabButtons[nextIdx].focus();
-    });
     const results = element("ul", { className: "tools-results" });
     const controls = element("div", { className: "action-row" });
     dialog.append(header, element("div", { className: "tools-body" }, [
-      tabs, content, controls, status, results,
+      content, controls, status, results,
     ]));
     document.body.append(dialog);
     dialog.addEventListener("close", () => {
@@ -170,7 +138,6 @@
       setStatus("Working…");
       busy = true;
       trigger.disabled = true;
-      tabButtons.forEach(tab => { tab.disabled = true; });
       try {
         const result = await call(action, payload);
         if (view === generation && dialog.open) await showResult(result);
@@ -179,7 +146,6 @@
       } finally {
         busy = false;
         trigger.disabled = false;
-        tabButtons.forEach(tab => { tab.disabled = false; });
       }
     }
 
@@ -540,26 +506,12 @@
       resetResults();
     }
 
-    function show() {
-      generation += 1;
-      content.replaceChildren();
-      controls.replaceChildren();
-      resetResults();
-      for (const tab of tabButtons) {
-        const isCurrent = tab.dataset.toolTab === activeTool;
-        tab.classList.toggle("active", isCurrent);
-        tab.setAttribute("aria-selected", String(isCurrent));
-        tab.tabIndex = isCurrent ? 0 : -1;
-        if (isCurrent) content.setAttribute("aria-labelledby", tab.id);
-      }
-      if (activeTool === "mix") mixForm();
-      else if (activeTool === "cues") cueForm();
-      else if (activeTool === "setlist") setListForm();
-      else recipeForm();
-    }
+    if (activeTool === "mix") mixForm();
+    else if (activeTool === "cues") cueForm();
+    else if (activeTool === "setlist") setListForm();
+    else recipeForm();
 
-    show();
     dialog.showModal();
-    tabButtons.find(tab => tab.dataset.toolTab === activeTool)?.focus({ preventScroll: true });
+    content.querySelector("input, select, textarea")?.focus({ preventScroll: true });
   };
 })();

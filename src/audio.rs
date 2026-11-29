@@ -1,5 +1,7 @@
 mod compatibility;
 mod spectrogram;
+#[cfg(target_os = "macos")]
+mod thumbnail;
 
 use crate::library::{FileSignature, Library, signature_from_metadata};
 use anyhow::{Context, Result, bail, ensure};
@@ -1224,6 +1226,8 @@ struct Cover {
     mime: Option<&'static str>,
     stamp: FileSignature,
     data: Option<Arc<[u8]>>,
+    #[cfg(target_os = "macos")]
+    thumbnail: Arc<std::sync::OnceLock<Option<thumbnail::Image>>>,
 }
 
 type Cache = VecDeque<(String, Cover)>;
@@ -1252,6 +1256,8 @@ fn cover(path: &Path, include_data: bool) -> Option<Cover> {
         mime: None,
         stamp: signature,
         data: None,
+        #[cfg(target_os = "macos")]
+        thumbnail: Arc::default(),
     };
     if let Ok(probe) = Probe::open(path)
         && let Ok(audio) = probe
@@ -1312,9 +1318,16 @@ fn cover_value(cover: Option<Cover>, include_data: bool) -> Value {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn cover_bytes(path: &Path) -> Option<(&'static str, Arc<[u8]>)> {
-    let cover = cover(path, true)?;
-    Some((cover.mime?, cover.data?))
+pub(crate) fn cover_thumbnail(path: &Path) -> Option<thumbnail::Image> {
+    let mut cached = cover(path, false)?;
+    cached.mime?;
+    if cached.thumbnail.get().is_none() && cached.data.is_none() {
+        cached = cover(path, true)?;
+    }
+    cached
+        .thumbnail
+        .get_or_init(|| thumbnail::generate(cached.mime?, cached.data.as_ref()?))
+        .clone()
 }
 
 pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {

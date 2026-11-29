@@ -145,6 +145,20 @@ pub(super) fn edit_tracks(db: &Connection, action: &str, payload: &Value) -> Res
         };
         let mut result = Vec::with_capacity(ids.len());
         let changes_value = &payload["changes"];
+        let expected = match (action, payload.get("expected")) {
+            ("updateTrack", Some(value)) => {
+                ensure!(
+                    single.is_some(),
+                    "Choose one track to check before updating."
+                );
+                Some(
+                    value
+                        .as_object()
+                        .context("Expected track values must be an object.")?,
+                )
+            }
+            _ => None,
+        };
         let update = match action {
             "updateTrack" | "updateTracks" => {
                 let mut vocab = if changes_value.get("tags").is_some() {
@@ -167,6 +181,17 @@ pub(super) fn edit_tracks(db: &Connection, action: &str, payload: &Value) -> Res
         };
         for &identifier in &ids {
             let old = require(db, Tracks, identifier)?;
+            if let Some(expected) = expected {
+                for (field, previous) in expected {
+                    let desired = update
+                        .get(field)
+                        .context("Expected values must correspond to updated track fields.")?;
+                    ensure!(
+                        equal(&old[field], previous) || equal(&old[field], desired),
+                        "The track's {field} changed since editing began. Review the current track before saving."
+                    );
+                }
+            }
             if action == "deleteTracks" {
                 record(db, &mut changes, Tracks, Some(&old), None)?;
                 result.push(old);
@@ -258,6 +283,9 @@ fn apply_track_previews(
 }
 
 pub(super) fn edit_tags(db: &Connection, action: &str, payload: &Value) -> Result<Value> {
+    if action == "setTrackTag" {
+        return set_track_tag(db, payload);
+    }
     if action == "renameTag" {
         return rename_tag(db, payload);
     }
@@ -309,6 +337,37 @@ pub(super) fn edit_tags(db: &Connection, action: &str, payload: &Value) -> Resul
     }
     history(db, &changes)?;
     Ok(json!({"tag": added[0], "added": added, "tags": ordered, "tracks": updated_tracks}))
+}
+
+fn set_track_tag(db: &Connection, payload: &Value) -> Result<Value> {
+    let assigned = payload["assigned"]
+        .as_bool()
+        .context("Choose whether to assign or remove the tag.")?;
+    ensure!(payload["tag"].is_string(), "Choose a tag name.");
+    let name = tag_name(&payload["tag"]);
+    ensure!(!name.is_empty(), "Enter a tag name.");
+    let key = fold(&name);
+    let old = require(db, Tracks, id(&payload["id"])?)?;
+    let mut updated = old.clone();
+    let mut current = old["tags"].as_array().cloned().unwrap_or_default();
+    let mut changes = Vec::new();
+    let mut vocab = vocabulary(db)?;
+    let exists = current.iter().any(|item| fold(&tag_name(item)) == key);
+    if assigned && !exists {
+        let original_size = vocab.len();
+        let canonical = vocab.entry(key.clone()).or_insert_with(|| name.clone());
+        current.push(json!(canonical));
+        if vocab.len() != original_size {
+            record_tag_vocabulary(db, &mut changes)?;
+            save_vocabulary(db, &vocab)?;
+        }
+    } else if !assigned {
+        current.retain(|item| fold(&tag_name(item)) != key);
+    }
+    updated["tags"] = Value::Array(current);
+    record(db, &mut changes, Tracks, Some(&old), Some(&updated))?;
+    history(db, &changes)?;
+    Ok(json!({"tag": vocab.get(&key).unwrap_or(&name), "assigned": assigned}))
 }
 
 fn delete_tag(db: &Connection, payload: &Value) -> Result<Value> {

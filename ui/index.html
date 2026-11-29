@@ -28,8 +28,8 @@
       </span>
       <span class="brand-name">OpenLib</span>
     </span>
-    <button id="command-palette" class="plain cmd-trigger" type="button" title="Find a command or playlist (⌘K)">
-      Commands <kbd>⌘K</kbd>
+    <button id="command-palette" class="cmd-trigger" type="button" title="Find a command or playlist (⌘K)">
+      Find commands… <kbd>⌘K</kbd>
     </button>
     <nav class="appbar-actions" aria-label="Primary workflows">
       <button id="undo" class="plain" type="button" title="Undo last library edit (⌘Z)" aria-label="Undo last library edit">
@@ -37,7 +37,7 @@
           <path d="M5.5 3 2 6.5 5.5 10M2 6.5h7a4 4 0 0 1 0 8"></path>
         </svg>
       </button>
-      <button id="tools" class="plain appbar-btn" type="button" title="Library tools">Tools</button>
+      <button id="rekordbox-sync" class="appbar-btn" type="button" title="Sync comments, ratings, and tags to Rekordbox">Sync Rekordbox</button>
       <button id="quick-export" class="appbar-btn" type="button" title="Export library or playlist to Rekordbox, Traktor, VirtualDJ, Serato, M3U or CSV">
         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
           <path d="M8 2.5v7.5M5 5.5L8 2.5l3 3M3 10.5v2a1 1 0 001 1h8a1 1 0 001-1v-2" stroke-linecap="round" stroke-linejoin="round"></path>
@@ -89,7 +89,7 @@
         </div>
         <div class="collection-actions">
           <div id="context-actions" class="context-actions"></div>
-          <button id="playlist-settings" type="button" hidden>Playlist tools ▾</button>
+          <button id="playlist-settings" type="button" hidden>Playlist commands</button>
         </div>
       </div>
 
@@ -113,7 +113,7 @@
         <button id="clear-filters" class="plain compact-btn" type="button" data-ui="clear" hidden title="Reset search and filters">Clear filters</button>
         <button id="save-smartlist" class="plain compact-btn" type="button" hidden title="Save search, genre, and tag filters as a smart playlist">Save as smartlist</button>
         <span class="spacer"></span>
-        <button id="selection-actions" type="button" class="compact-btn" hidden>Actions</button>
+        <button id="selection-actions" type="button" class="compact-btn" hidden>Selected tracks</button>
         <button id="table-columns-btn" class="plain compact-btn columns-toggle" type="button" title="Choose and reorder columns (or right-click the table header)" aria-label="Customize columns" aria-haspopup="dialog" aria-controls="dialog">
           <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
             <rect x="2" y="2.5" width="3.2" height="11" rx="0.8"></rect>

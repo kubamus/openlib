@@ -55,36 +55,6 @@
   color: inherit;
   font: inherit;
 }
-.tools-tabs {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
-  padding: 3px;
-  background: rgb(0 0 0 / 0.3);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
-  border-radius: 999px;
-}
-.tools-tab {
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-  color: var(--muted);
-  min-height: 30px;
-  padding: 0 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 540;
-}
-.tools-tab:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
-  box-shadow: none;
-}
-.tools-tab.active {
-  background: rgb(255 255 255 / 0.13);
-  color: var(--accent);
-  font-weight: 640;
-}
 .tools-check {
   display: flex;
   align-items: center;

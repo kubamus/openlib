@@ -26,7 +26,9 @@
       setDragState(false);
       assert(dropOverlay.hidden, 'Leaving a native file drag should hide the import overlay.');
       document.querySelector('#import').click();
-      assert(document.querySelector('#dialog [data-ui=import-tags-json]'), 'The Import menu should offer JSON tags.');
+      assert(document.querySelector('#cmd-category').value === 'Import' &&
+        document.querySelector('#cmd-results [data-command=import-tags-json]'),
+      'Import should open the command finder filtered to import options.');
       document.querySelector('#dialog [data-close]').click();
 
       const commandTrigger = document.querySelector('#command-palette');
@@ -47,6 +49,10 @@
       commandInput.value = 'import dj library';
       commandInput.dispatchEvent(new Event('input'));
       assert(activeCommand().textContent.includes('Import DJ library'), 'Filtering should select the first matching command.');
+      commandInput.value = 'rekordbox ratings comments';
+      commandInput.dispatchEvent(new Event('input'));
+      assert(document.querySelectorAll('#cmd-results [data-command=rekordbox-sync]').length === 1 &&
+        activeCommand().textContent.includes('Sync Rekordbox'), 'Metadata should use a single Rekordbox command.');
       pressCommandKey('Escape');
       assert(!document.querySelector('#dialog').open, 'Escape should close Commands with a query entered.');
       await until(() => document.activeElement === commandTrigger, 'Closing Commands did not restore focus');
@@ -115,7 +121,18 @@
       assert(trackShortcut.defaultPrevented && selectAll.checked, 'Command+A should select the visible tracks.');
       assert(document.querySelectorAll('#tracks input[data-check]:checked').length === 10, 'Command+A missed a track.');
       document.querySelector('#selection-actions').click();
-      document.querySelector('[data-ui=copy-song-titles]').click();
+      assert(document.querySelector('#cmd-category').value === 'Selected tracks' &&
+        document.querySelector('#cmd-results [data-command=rekordbox-sync]'),
+      'Selected tracks should open the command finder with the contextual Rekordbox command.');
+      document.querySelector('#cmd-results [data-command=rekordbox-sync]').click();
+      assert(document.querySelector('#rekordbox-sync-path') &&
+        document.querySelector('#dialog select[name=scope]').value === 'selection',
+      'The selected-tracks Rekordbox command should preselect the checked tracks.');
+      document.querySelector('#dialog [data-close]').click();
+      await until(() => !document.querySelector('#selection-actions').disabled,
+        'The selected-tracks command button did not become available.');
+      document.querySelector('#selection-actions').click();
+      document.querySelector('#cmd-results [data-command=copy-song-titles]').click();
       await until(() => document.querySelector('#toast').textContent === 'Copied 10 song titles',
         'Copying selected song titles did not succeed');
       assert(selectAll.checked, 'Copying song titles should keep the selection.');
@@ -296,6 +313,9 @@
       star(5).click();
       await until(() => star(5).getAttribute('aria-checked') === 'true', 'Five-star rating did not save');
       assert(star(5).textContent === '★', 'Five stars should fill the fifth star.');
+      star(5).click();
+      assert((await openlib.run('getTrack', { id: track.id })).rating === 5,
+        'Clicking the selected star should keep the saved rating.');
       player.currentTime = 7;
       await until(() => !player.seeking && player.currentTime >= 7, 'The native player did not seek');
       player.pause();
@@ -458,6 +478,18 @@
 
       document.querySelector('#deck-focus').click();
       await until(() => trackForm()?.dataset.trackId === track.id, 'Track details did not open');
+      const draftKey = `openlib.metadataDraft.v1.${openlib.draftScope}.${track.id}`;
+      const editComment = value => {
+        const comment = trackForm().elements.comment;
+        comment.value = value;
+        comment.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      editComment('Saved automatically');
+      assert(JSON.parse(localStorage.getItem(draftKey)).values.comment === 'Saved automatically',
+        'Typing should save a recoverable draft immediately.');
+      await until(async () => (await openlib.run('getTrack', { id: track.id })).comment === 'Saved automatically',
+        'Metadata should persist while track details stay open.');
+      await until(() => !localStorage.getItem(draftKey), 'A committed draft should leave recovery storage.');
       const nextTrack = document.querySelector('#tracks tr.playing + tr')?.dataset.id;
       assert(nextTrack, 'The demo should have another track to play.');
       trackForm().elements.title.value = '';

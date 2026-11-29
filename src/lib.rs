@@ -51,7 +51,7 @@ impl Backend {
             "previewTagWrite" | "applyTagWrite" | "previewOrganize" | "applyOrganize"
             | "previewRelink" | "applyRelink" => filetools::dispatch(lib, action, &payload),
             #[cfg(target_os = "macos")]
-            "previewRekordboxRatings" | "applyRekordboxRatings" => {
+            "previewRekordboxSync" | "applyRekordboxSync" => {
                 rekordbox::dispatch(lib, action, &payload)
             }
             "reconcileDuplicates" => duplicates::dispatch(lib, action, &payload),
@@ -87,7 +87,7 @@ impl Backend {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn track_cover(&self, id: &str) -> Option<(&'static str, Arc<[u8]>)> {
-        audio::cover_bytes(&self.track_path(id).ok()?)
+    pub fn track_cover_thumbnail(&self, id: &str) -> Option<(&'static str, Arc<[u8]>)> {
+        audio::cover_thumbnail(&self.track_path(id).ok()?)
     }
 }

@@ -33,6 +33,7 @@ window.addEventListener('openlib:prepare-close', async () => {
 });
 Object.defineProperty(window, 'openlib', {
   value: Object.freeze({
+    draftScope,
     run: (action, payload = {}) => call('run', { action, payload }),
     pick: (options = {}) => call('pick', { options }),
     copyText: text => call('copyText', { text }),

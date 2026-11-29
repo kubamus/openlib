@@ -82,7 +82,6 @@ const TRACK_COLUMNS = {
   audioSpecs: { label: 'Audio specs', width: 220 },
 };
 const DEFAULT_TRACK_COLUMNS = ['artist', 'cueCount', 'bpm', 'key', 'genre', 'duration', 'audioSpecs'];
-const COVER_CACHE_MAX = 512;
 const TRACK_WINDOW_THRESHOLD = 160;
 const TRACK_WINDOW_OVERSCAN = 12;
 const trackCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -96,6 +95,12 @@ let view = 'tracks';
 let inspected = null;
 let inspectorTagQuery = '';
 let inspectorSave = null;
+let inspectorSaveTimer;
+let inspectorSavingDraft;
+let inspectorSaveError = '';
+const inspectorDrafts = new Map();
+const inspectorBaselines = new WeakMap();
+const inspectorFields = ['title', 'artist', 'genre', 'bpm', 'key', 'album', 'comment'];
 let steppingPlayback = false;
 let trackLayout = readTrackLayout();
 let playing = null;
@@ -128,15 +133,11 @@ let lastCompactState = window.innerWidth <= COMPACT_BREAKPOINT;
 let inspectorReturnFocus = null;
 let dialogReturnFocus = null;
 let contextMenuReturnFocus = null;
-const coverCache = new Map();
 const trackSearchText = new WeakMap();
 const trackAudioSpecs = new WeakMap();
 const pendingAudioSpecs = new Set();
 let readingAudioSpecs = false;
 const overviewRequests = new WeakSet();
-const pendingCoverIds = new Set();
-const inFlightCoverIds = new Set();
-let coverFlushTimer = null;
 let coverObserver = null;
 const WAVEFORM_VERSION = 1;
 const waveformDetails = new Map();
@@ -251,128 +252,53 @@ function trackCoverCacheKey(track) {
   return `${track.id}\u0001${track.path || ''}\u0001${track.missing ? 1 : 0}`;
 }
 
-function getCachedCoverEntry(track) {
-  if (!track || track.missing || !track.path) {
-    return { status: 'placeholder', url: NEUTRAL_COVER_URL, stamp: '' };
-  }
-  const key = trackCoverCacheKey(track);
-  if (!coverCache.has(key)) return null;
-  const entry = coverCache.get(key);
-  coverCache.delete(key);
-  coverCache.set(key, entry);
-  return entry;
-}
-
-function setCachedCoverEntry(track, info) {
-  if (!track || !track.id) return null;
-  const key = trackCoverCacheKey(track);
-  const hasCover = Boolean(info?.hasCover);
-  const stamp = info?.stamp || '';
-  const url = hasCover && api?.coverURL ? api.coverURL(track.id, stamp) : NEUTRAL_COVER_URL;
-  const entry = { status: hasCover ? 'embedded' : 'placeholder', url, stamp };
-  coverCache.delete(key);
-  coverCache.set(key, entry);
-  while (coverCache.size > COVER_CACHE_MAX) {
-    const oldestKey = coverCache.keys().next().value;
-    coverCache.delete(oldestKey);
-  }
-  return entry;
-}
-
-function queueCoverLookup(trackId) {
-  if (!api || !trackId) return;
-  const track = tracksById.get(trackId);
-  if (!track || track.missing || !track.path) return;
-  if (getCachedCoverEntry(track)) return;
-  if (inFlightCoverIds.has(trackId)) return;
-  pendingCoverIds.add(trackId);
-  if (!coverFlushTimer) {
-    coverFlushTimer = setTimeout(flushCoverLookups, 12);
-  }
-}
-
-async function flushCoverLookups() {
-  coverFlushTimer = null;
-  if (!api || !pendingCoverIds.size) return;
-  const batch = [];
-  for (const id of pendingCoverIds) {
-    pendingCoverIds.delete(id);
-    const track = tracksById.get(id);
-    if (!track || track.missing || getCachedCoverEntry(track) || inFlightCoverIds.has(id)) continue;
-    inFlightCoverIds.add(id);
-    batch.push(id);
-    if (batch.length >= 48) break;
-  }
-  if (pendingCoverIds.size && !coverFlushTimer) {
-    coverFlushTimer = setTimeout(flushCoverLookups, 16);
-  }
-  if (!batch.length) return;
-  try {
-    const results = await api.run('trackCovers', { ids: batch });
-    for (const id of batch) {
-      inFlightCoverIds.delete(id);
-      const track = tracksById.get(id);
-      if (!track) continue;
-      const entry = setCachedCoverEntry(track, results?.[id]);
-      if (!entry) continue;
-      for (const node of document.querySelectorAll(`[data-cover-track="${CSS.escape(id)}"]`)) {
-        node.dataset.coverState = entry.status;
-        const img = node.querySelector('img');
-        if (img && img.getAttribute('src') !== entry.url) img.src = entry.url;
-      }
-    }
-  } catch {
-    for (const id of batch) inFlightCoverIds.delete(id);
-  }
-}
-
-function getTrackCoverInfo(track, { eager = true } = {}) {
-  const cached = getCachedCoverEntry(track);
-  if (cached) return cached;
-  if (eager && track?.id) queueCoverLookup(track.id);
-  return { status: 'placeholder', url: NEUTRAL_COVER_URL, stamp: '', pending: true };
-}
-
 function renderArtHtml(track, extraClass = '', { eager = true } = {}) {
   const cls = `art${extraClass ? ` ${extraClass}` : ''}`;
-  if (!track || !track.id) {
-    return `<span class="${cls}" data-cover-state="placeholder"><img src="${escape(NEUTRAL_COVER_URL)}" alt="" decoding="async"></span>`;
+  let url;
+  if (track?.id && !track.missing && track.path && api?.coverURL) {
+    // Keep browser cache entries stable across renders and invalidate them when a track is relinked.
+    let revision = 2166136261;
+    for (let index = 0; index < track.path.length; index++) {
+      revision = Math.imul(revision ^ track.path.charCodeAt(index), 16777619);
+    }
+    url = api.coverURL(track.id, (revision >>> 0).toString(36));
   }
-  const info = getTrackCoverInfo(track, { eager });
-  return `<span class="${cls}" data-cover-track="${escape(track.id)}" data-cover-state="${info.status}"><img src="${escape(info.url)}" alt="" decoding="async" loading="${eager ? 'eager' : 'lazy'}"></span>`;
+  const deferred = url && !eager ? ` data-cover-src="${escape(url)}"` : '';
+  return `<span class="${cls}"><img src="${escape(deferred ? NEUTRAL_COVER_URL : url || NEUTRAL_COVER_URL)}"${deferred} alt="" decoding="async"></span>`;
 }
 
 function renderSleeveHtml(track = null) {
-  const resolvedTrack = typeof track === 'object' && track?.id ? track : null;
-  return `<span class="sleeve">${renderArtHtml(resolvedTrack, '', { eager: true })}</span>`;
+  return `<span class="sleeve">${renderArtHtml(track)}</span>`;
+}
+
+function loadRowCover(image) {
+  image.src = image.dataset.coverSrc;
+  delete image.dataset.coverSrc;
 }
 
 function observeRowCovers() {
   const container = $('track-list');
-  const tbody = $('tracks');
-  if (!tbody) return;
-  if (!coverObserver && typeof IntersectionObserver === 'function') {
-    coverObserver = new IntersectionObserver(entries => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        const node = entry.target;
-        coverObserver.unobserve(node);
-        if (!node.isConnected) continue;
-        // Fetch the image itself within the scroll margin, including cached cover URLs.
-        node.firstElementChild.loading = 'eager';
-        queueCoverLookup(node.dataset.coverTrack);
-      }
-    }, { root: container, rootMargin: '400px 0px' });
-  }
+  coverObserver ??= typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
+    for (const { isIntersecting, target } of entries) {
+      if (!isIntersecting) continue;
+      coverObserver.unobserve(target);
+      if (target.isConnected) loadRowCover(target);
+    }
+  }, { root: container, rootMargin: '400px 0px' }) : null;
   coverObserver?.disconnect();
-  for (const node of tbody.querySelectorAll('[data-cover-track]')) {
-    if (node.firstElementChild.loading !== 'lazy') continue;
-    const track = tracksById.get(node.dataset.coverTrack);
-    if (!track || getCachedCoverEntry(track)?.status === 'placeholder') continue;
-    if (coverObserver) coverObserver.observe(node);
-    else queueCoverLookup(track.id);
+  for (const image of $('tracks').querySelectorAll('img[data-cover-src]')) {
+    if (coverObserver) coverObserver.observe(image);
+    else loadRowCover(image);
   }
 }
+
+document.addEventListener('error', event => {
+  const image = event.target;
+  if (image instanceof HTMLImageElement && image.parentElement?.classList.contains('art') &&
+      image.getAttribute('src') !== NEUTRAL_COVER_URL) {
+    image.src = NEUTRAL_COVER_URL;
+  }
+}, true);
 
 function clock(seconds, precision = 0) {
   const digits = Number(precision);
@@ -502,6 +428,11 @@ function init() {
   audio.volume = Number($('volume').value);
   guarded(async () => {
     await refresh();
+    const trackWithDraft = findInspectorDraftTrack();
+    if (trackWithDraft) {
+      selectInspectorTrack(trackWithDraft.id, { openDrawer: true });
+      notify('Recovered track metadata draft');
+    }
     await refreshWatchStatus();
     window.monitorWatchFolder?.({
       call: (action, payload = {}) => api.run(action, payload),
@@ -890,7 +821,7 @@ function renderCollection() {
 
   const showHistory = view === 'history' && tracks.length;
   $('playlist-settings').hidden = !playlist && !showHistory;
-  $('playlist-settings').textContent = showHistory ? 'Save history to playlist' : 'Playlist tools ▾';
+  $('playlist-settings').textContent = showHistory ? 'Save history to playlist' : 'Playlist commands';
 
   const ctx = [];
   if (view === 'duplicates') {
@@ -1286,7 +1217,7 @@ function renderEmpty(tracks) {
   const playlist = currentPlaylist();
   const hasFilter = $('search').value || $('genre').value || $('tag-filter')?.value || quickFilter !== 'all';
   let title = 'This playlist is empty';
-  let description = 'Select tracks and choose Add to playlist from Actions.';
+  let description = 'Select tracks, then choose Add selected tracks to playlist from Selected tracks.';
   let buttons = '<button type="button" data-ui="all-tracks">Browse all tracks</button>';
   let hints = '';
   if (playlist?.isFolder) {
@@ -1314,7 +1245,7 @@ function renderEmpty(tracks) {
       buttons = '<button type="button" class="primary" data-ui="import">Import music</button>' +
         '<button type="button" data-ui="import-library">Import DJ library</button>' +
         '<button type="button" data-ui="demo">Load demo tracks</button>';
-      hints = '<div class="empty-hints"><span>Local SQLite catalog</span><span>Drag &amp; drop audio files</span><span>Press <kbd>⌘K</kbd> for quick actions</span></div>';
+      hints = '<div class="empty-hints"><span>Local SQLite catalog</span><span>Drag &amp; drop audio files</span><span>Press <kbd>⌘K</kbd> to find commands</span></div>';
     }
   } else if (view === 'incoming') {
     title = 'No incoming tracks';
@@ -1474,7 +1405,10 @@ async function loadTrackAudioSpecs(tracks) {
 
 function renderInspector() {
   const panel = $('inspector');
-  const draft = captureInspectorDraft();
+  const liveDraft = captureInspectorDraft();
+  const focused = document.activeElement;
+  const caret = focused?.form?.id === 'track-form' && inspectorFields.includes(focused.name) && typeof focused.selectionStart === 'number'
+    ? { name: focused.name, value: focused.value, start: focused.selectionStart, end: focused.selectionEnd } : null;
   const closeLabel = isCompactLayout() ? '× Close' : '×';
   const heading = `<div class="inspector-heading"><h2>Track details</h2><button type="button" data-ui="hide-inspector" class="inspector-close-btn plain" title="Close track details (Esc)" aria-label="Close track details">${closeLabel}</button></div>`;
   const track = tracksById.get(inspected);
@@ -1539,17 +1473,17 @@ function renderInspector() {
     <section>
       <div class="inspector-section-head">
         <h3>Metadata</h3>
-        <span id="inspector-dirty-badge" class="inspector-dirty-badge" hidden>Unsaved</span>
+        <span id="inspector-dirty-badge" class="inspector-dirty-badge" role="status" hidden></span>
       </div>
       <form id="track-form" data-track-id="${escape(track.id)}">
         ${field('title', 'Title', track.title, 'required')}
         <div class="form-row">${field('artist', 'Artist', track.artist)}${field('genre', 'Genre', track.genre)}</div>
-        <div class="form-row">${field('bpm', 'BPM', track.bpm, 'type="number" min="1" max="999" step=".01"')}${field('key', 'Key', track.key)}</div>
+        <div class="form-row">${field('bpm', 'BPM', track.bpm, 'inputmode="decimal"')}${field('key', 'Key', track.key)}</div>
         ${renderRatingControlHtml(track)}
         ${renderTagPickerHtml(track)}
         ${field('album', 'Album', track.album)}
         <label class="form-field"><span class="form-label">Comment</span><textarea name="comment" rows="2">${escape(track.comment)}</textarea></label>
-        <button type="submit" class="primary">Save metadata</button>
+        <button type="submit" class="primary">Save now</button>
       </form>
     </section>
 
@@ -1594,39 +1528,135 @@ function renderInspector() {
     loadTrackAudioSpecs([track]);
   }
   bindInspectorControls(panel, track);
-  restoreInspectorDraft(draft);
+  const draft = liveDraft?.trackId === track.id ? liveDraft : readInspectorDraft(track.id);
+  restoreInspectorDraft(track, draft);
+  if (caret && liveDraft?.trackId === track.id && !document.querySelector('dialog[open]')) {
+    const input = $('track-form').elements.namedItem(caret.name);
+    if (caret.name !== 'comment' && !Object.hasOwn(liveDraft.values, caret.name) && input.value === caret.value.trim()) {
+      input.defaultValue = caret.value;
+      input.value = caret.value;
+    }
+    input?.focus({ preventScroll: true });
+    input?.setSelectionRange(caret.start, caret.end);
+  }
   syncInspectorDirtyBadge();
+  if (draft && liveDraft?.trackId !== track.id) {
+    persistInspectorDraft(captureInspectorDraft());
+    scheduleInspectorSave();
+  }
+}
+
+const inspectorDraftPrefix = () => `openlib.metadataDraft.v1.${api.draftScope}.`;
+const inspectorDraftKey = id => inspectorDraftPrefix() + id;
+
+function findInspectorDraftTrack() {
+  try {
+    const prefix = inspectorDraftPrefix();
+    const ids = Object.keys(localStorage).filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length));
+    return ids.map(id => tracksById.get(id)).find(track => track && readInspectorDraft(track.id));
+  } catch {
+    return null;
+  }
+}
+
+function readInspectorDraft(id) {
+  if (inspectorDrafts.has(id)) return inspectorDrafts.get(id);
+  try {
+    const draft = JSON.parse(localStorage.getItem(inspectorDraftKey(id)));
+    if (draft?.trackId === id && draft.values && draft.expected) return draft;
+  } catch {
+    // An unreadable recovery entry does not prevent opening the track.
+  }
+  return null;
+}
+
+function persistInspectorDraft(draft) {
+  if (!draft) return;
+  const { trackId, values } = draft;
+  const hasDraft = Object.keys(values).length > 0;
+  inspectorDrafts.set(trackId, hasDraft ? draft : null);
+  try {
+    const key = inspectorDraftKey(trackId);
+    if (hasDraft) localStorage.setItem(key, JSON.stringify(draft));
+    else if (localStorage.getItem(key) !== null) localStorage.removeItem(key);
+  } catch {
+    // The live draft still remains available to retry a catalog save.
+  }
 }
 
 function syncInspectorDirtyBadge() {
   const badge = $('inspector-dirty-badge');
   if (!badge) return;
   const draft = captureInspectorDraft();
-  badge.hidden = !draft || !Object.keys(draft.values).length;
+  const dirty = draft && Object.keys(draft.values).length > 0;
+  badge.hidden = !dirty;
+  if (!dirty) return;
+  if (inspectorDraftConflicts(draft)) badge.textContent = 'Review draft · Click Save now';
+  else if (inspectorSaveError) badge.textContent = 'Save failed · Retry';
+  else if (invalidInspectorField(draft.values)) badge.textContent = 'Check title or BPM';
+  else badge.textContent = 'Saving…';
 }
 
 function captureInspectorDraft() {
   const form = $('track-form');
-  if (!form) return null;
+  const baseline = inspectorBaselines.get(form);
+  if (!baseline) return null;
+  const trackId = form.dataset.trackId;
+  const pending = inspectorSavingDraft?.trackId === trackId ? inspectorSavingDraft : null;
   const values = {};
-  for (const name of ['title', 'artist', 'genre', 'bpm', 'key', 'album', 'comment']) {
-    const input = form.elements.namedItem(name);
-    if (input.value !== input.defaultValue || input.validity.badInput) values[name] = input.value;
+  const expected = {};
+  for (const name of inspectorFields) {
+    const field = form.elements.namedItem(name);
+    if (field.value !== field.defaultValue || Object.hasOwn(pending?.values || {}, name)) {
+      values[name] = field.value;
+      expected[name] = baseline[name];
+    }
   }
-  return { trackId: form.dataset.trackId, values };
+  return { trackId, values, expected };
 }
 
-function restoreInspectorDraft(draft) {
-  if (!draft || draft.trackId !== inspected) return;
+function restoreInspectorDraft(track, draft) {
   const form = $('track-form');
-  if (!form) return;
-  for (const [name, value] of Object.entries(draft.values)) {
-    const input = form.elements.namedItem(name);
-    if (input) input.value = value;
+  const baseline = Object.fromEntries(inspectorFields.map(name => [name, track[name] ?? null]));
+  if (draft) {
+    for (const name of inspectorFields) {
+      const value = draft.values[name];
+      if (typeof value !== 'string') continue;
+      const input = form.elements.namedItem(name);
+      if (input.defaultValue !== value) {
+        input.value = value;
+        baseline[name] = draft.expected[name] ?? null;
+      }
+    }
   }
+  inspectorBaselines.set(form, baseline);
+}
+
+function invalidInspectorField(values) {
+  if (Object.hasOwn(values, 'title') && !values.title.trim()) return 'title';
+  const bpm = values.bpm?.trim();
+  if (bpm && (!/^\d+(?:\.\d{1,2})?$/.test(bpm) || Number(bpm) < 1 || Number(bpm) > 999)) return 'bpm';
+  return '';
+}
+
+function inspectorDraftConflicts(draft) {
+  const track = tracksById.get(draft.trackId);
+  return Object.entries(draft.expected).some(([name, expected]) => (track?.[name] ?? null) !== expected);
+}
+
+function scheduleInspectorSave() {
+  clearTimeout(inspectorSaveTimer);
+  inspectorSaveTimer = setTimeout(() => {
+    const draft = captureInspectorDraft();
+    if (!draft || invalidInspectorField(draft.values) || inspectorDraftConflicts(draft)) return;
+    saveInspectorMetadata().catch(error => {
+      notify(error.message || String(error), true);
+    });
+  }, 450);
 }
 
 async function saveInspectorMetadata({ explicit = false, refreshAfterSave = true } = {}) {
+  clearTimeout(inspectorSaveTimer);
   for (;;) {
     if (inspectorSave) {
       await inspectorSave;
@@ -1635,40 +1665,57 @@ async function saveInspectorMetadata({ explicit = false, refreshAfterSave = true
     const form = $('track-form');
     const draft = captureInspectorDraft();
     if (!draft || draft.trackId !== inspected) return;
-    const pendingTags = explicit ? $('tag-picker-input')?.value.trim() : '';
-    const fields = Object.keys(draft.values);
-    if (!fields.length && !pendingTags) return;
-    const invalid = fields.find(name =>
-      !form.elements.namedItem(name).checkValidity() || (name === 'title' && !draft.values.title.trim())
-    );
+    const { trackId, values } = draft;
+    const fields = Object.keys(values);
+    if (!fields.length) return;
+    const invalid = invalidInspectorField(values);
     if (invalid) {
       form.elements.namedItem(invalid).focus();
-      throw new Error('Check the title and BPM before leaving track details.');
+      throw new Error('Check the title and BPM to save track details.');
     }
-    const changes = { ...draft.values };
-    if (Object.hasOwn(changes, 'bpm')) changes.bpm = changes.bpm ? Number(changes.bpm) : null;
-    if (pendingTags) changes.tags = parseTags([...(tracksById.get(draft.trackId)?.tags || []), ...pendingTags.split(',')]);
-    const request = (async () => {
-      await api.run('updateTrack', { id: draft.trackId, changes });
-      const current = $('track-form');
-      if (current?.dataset.trackId === draft.trackId) {
-        for (const [name, value] of Object.entries(draft.values)) {
-          const input = current.elements.namedItem(name);
-          const currentValue = input.value;
-          input.defaultValue = value;
-          input.value = currentValue;
+    const track = tracksById.get(trackId);
+    if (!explicit && inspectorDraftConflicts(draft)) {
+      throw new Error('This track changed while you were editing. Review the draft and click Save now.');
+    }
+    const expected = explicit
+      ? Object.fromEntries(fields.map(name => [name, track?.[name] ?? null]))
+      : draft.expected;
+    const changes = { ...values };
+    if (Object.hasOwn(changes, 'bpm')) changes.bpm = changes.bpm.trim() ? Number(changes.bpm) : null;
+    inspectorSavingDraft = draft;
+    inspectorSaveError = '';
+    persistInspectorDraft(draft);
+    syncInspectorDirtyBadge();
+    inspectorSave = (async () => {
+      try {
+        const saved = await api.run('updateTrack', { id: trackId, changes, expected });
+        inspectorSavingDraft = null;
+        const current = $('track-form');
+        if (current?.dataset.trackId === trackId) {
+          const baseline = inspectorBaselines.get(current);
+          for (const name of fields) {
+            const input = current.elements.namedItem(name);
+            const value = input.value;
+            const stillEditing = document.activeElement === input && value === values[name];
+            input.defaultValue = stillEditing ? value : saved[name] ?? '';
+            input.value = value === values[name] ? input.defaultValue : value;
+            baseline[name] = saved[name] ?? null;
+          }
+          persistInspectorDraft(captureInspectorDraft());
+          syncInspectorDirtyBadge();
         }
-        if (pendingTags && $('tag-picker-input')?.value.trim() === pendingTags) inspectorTagQuery = '';
+      } catch (error) {
+        inspectorSavingDraft = null;
+        inspectorSaveError = error.message || String(error);
+        if (refreshAfterSave) await refresh().catch(() => {});
         syncInspectorDirtyBadge();
+        throw error;
       }
-      if (refreshAfterSave) {
-        await refresh();
-        notify('Metadata saved');
-      }
+
+      if (refreshAfterSave) await refresh();
     })();
-    inspectorSave = request;
     try {
-      await request;
+      await inspectorSave;
     } finally {
       inspectorSave = null;
     }
@@ -1711,20 +1758,16 @@ async function toggleTrackTag(tagName, trackId = inspected) {
   const current = parseTags(track.tags || []);
   const folded = canonical.toLocaleLowerCase();
   const hasTag = current.some(t => t.toLocaleLowerCase() === folded);
-  const nextTags = hasTag
-    ? current.filter(t => t.toLocaleLowerCase() !== folded)
-    : [...current, canonical];
-  await mutate('updateTrack',
-    { id: track.id, changes: { tags: nextTags } },
-    hasTag ? `Tag “${canonical}” removed` : `Tag “${canonical}” assigned`,
+  await mutate('setTrackTag',
+    { id: track.id, tag: canonical, assigned: !hasTag },
+    ({ tag, assigned }) => assigned ? `Tag “${tag}” assigned` : `Tag “${tag}” removed`,
   );
 }
 
 async function setTrackRating(nextRating, trackId = inspected) {
   const track = tracksById.get(trackId);
   if (!track) return;
-  const current = track.rating != null && Number(track.rating) > 0 ? Math.round(Number(track.rating)) : null;
-  const value = nextRating === null || nextRating === current ? null : Math.max(1, Math.min(5, Math.round(Number(nextRating))));
+  const value = nextRating === null ? null : Math.max(1, Math.min(5, Math.round(Number(nextRating))));
   await mutate('updateTrack',
     { id: track.id, changes: { rating: value } },
     value === null ? 'Rating cleared' : `Rated ${value} / 5 ★`,
@@ -1755,9 +1798,13 @@ function bindInspectorControls(panel, track) {
   }
 
   const trackFormEl = panel.querySelector('#track-form');
-  if (trackFormEl) {
-    trackFormEl.addEventListener('input', syncInspectorDirtyBadge);
-  }
+  trackFormEl?.addEventListener('input', event => {
+    if (!inspectorFields.includes(event.target.name)) return;
+    inspectorSaveError = '';
+    persistInspectorDraft(captureInspectorDraft());
+    syncInspectorDirtyBadge();
+    if (!event.isComposing) scheduleInspectorSave();
+  });
 
   const starGroup = panel.querySelector('.star-picker');
   const meaningEl = panel.querySelector('#rating-meaning');
@@ -2030,11 +2077,6 @@ dialog?.addEventListener('close', () => {
     }
   }, 0);
 });
-
-function menu(title, items) {
-  openDialog(title, '<div class="dialog-list">' + items.map(([action, label, sub]) =>
-    `<button type="button" data-ui="${action}"><span>${escape(label)}${sub ? `<span class="dialog-item-sub">${escape(sub)}</span>` : ''}</span></button>`).join('') + '</div>');
-}
 
 function pick(options) { return api.pick(options); }
 
@@ -3179,50 +3221,104 @@ $('waveform-wrap')?.addEventListener('pointerleave', () => {
   if (preview) preview.hidden = true;
 });
 
-/* ── Command Palette (⌘K — Instant Entrance per Emil Skill) ─────── */
-function openCommandPalette() {
-  const actions = [
-    { group: 'Import', label: 'Import audio files', hint: 'Choose files to add', run: () => handleAction('import-files') },
-    { group: 'Import', label: 'Import music folder', hint: 'Include audio files in subfolders', run: () => handleAction('import-folder') },
-    { group: 'Import', label: 'Import DJ library (Rekordbox, Traktor, VirtualDJ, Serato, iTunes, M3U)', hint: 'Read portable library file', run: () => chooseFormat(false) },
-    { group: 'Import', label: 'Import tags and ratings from JSON', hint: 'Update tracks by filename', run: () => handleAction('import-tags-json') },
-    { group: 'Library', label: 'Manage tags', hint: 'Add, rename, or remove library tags', run: () => handleAction('manage-tags') },
-    { group: 'Export', label: 'Export DJ library or playlist', hint: 'Save Rekordbox XML, Traktor NML, VirtualDJ, Serato, M3U, CSV', run: () => chooseFormat(true) },
-    { group: 'Prep', label: 'Analyze unanalyzed tracks', hint: 'Build waveforms and detect BPM and key', run: () => handleAction('analyze-unanalyzed') },
-    { group: 'Prep', label: 'Clean up tags', hint: 'Fix capitalization, remove track numbers, or split artist and title', run: () => openPrepTool('recipes') },
-    { group: 'Prep', label: 'Cue generator', hint: 'Use a template to put hot cues and loops on the beat', run: () => openPrepTool('cues') },
-    { group: 'Prep', label: 'Mixable tracks', hint: 'Find tracks with compatible keys and similar BPM', run: () => openPrepTool('mix') },
-    { group: 'Prep', label: 'Set list matcher', hint: 'Match pasted track lists against your library', run: () => openPrepTool('setlist') },
-    { group: 'Prep', label: 'File tags & audio organizer', hint: 'Write file tags or move/rename audio files', run: () => handleAction('file-tools') },
-    { group: 'Export', label: 'Sync star ratings to Rekordbox', hint: 'Preview changes to the Rekordbox library', run: () => handleAction('rekordbox-ratings') },
-    { group: 'Export', label: 'Write tags and ratings for Rekordbox', hint: 'Write to audio Comments for Reload Tag', run: () => handleAction('rekordbox-comments') },
-    { group: 'Health', label: 'Review duplicate groups', hint: 'Keep preferred copy & update playlists', run: () => handleAction('duplicate-check') },
-    { group: 'Health', label: 'Find missing audio files', hint: 'Locate and relink broken paths', run: () => navigate('missing') },
-    { group: 'Library', label: 'New playlist, smartlist, or folder', hint: 'Organize tracks or build dynamic rules', run: () => playlistForm() },
-    { group: 'Library', label: 'Watch folder & incoming tracks', hint: 'Auto-import new music from a folder', run: () => handleAction('watch-folder') },
-    { group: 'Library', label: 'Back up library', hint: 'Save a copy of your catalog', run: () => handleAction('backup') },
-    { group: 'Library', label: 'Restore library backup', hint: 'Replace the catalog with a saved backup', run: () => handleAction('restore') },
-    { group: 'Tools', label: 'Local API settings', hint: 'Enable loopback HTTP API & token', run: () => handleAction('local-api') },
-    { group: 'Help', label: 'Keyboard shortcuts', hint: 'View playback, cue, and navigation shortcuts', run: () => openShortcutsDialog() },
-    ...library.playlists.map(pl => {
-      const count = pl.trackIds?.length || 0;
-      return {
-        group: 'Playlist',
-        label: pl.name,
-        hint: pl.isFolder ? 'Folder' : `${count} ${count === 1 ? 'track' : 'tracks'}`,
-        run: () => navigate(`playlist:${pl.id}`),
-      };
-    }),
-  ];
+/* ── Command Finder ──────────────────────────────────────────────── */
+function openCommandPalette(initialCategory = 'All commands') {
+  const playlist = currentPlaylist();
+  const actions = [];
+  const add = (group, action, label, hint = '', keywords = '') => {
+    actions.push({ group, action, label, hint, keywords });
+  };
 
-  openDialog('Quick actions', `
-    <input id="cmd-input" class="cmd-search" type="search" role="combobox" aria-label="Search commands"
-      aria-controls="cmd-results" aria-expanded="true" aria-autocomplete="list"
-      placeholder="Type a command, tool, or playlist…" autocomplete="off">
+  add('Import', 'import-files', 'Import audio files', 'MP3, WAV, FLAC, AIFF, M4A, OGG, AAC');
+  add('Import', 'import-folder', 'Import music folder', 'Include audio files in subfolders');
+  add('Import', 'import-library', 'Import DJ library', 'Rekordbox XML, Traktor, VirtualDJ, Serato, iTunes, M3U, CSV');
+  add('Import', 'import-tags-json', 'Import tags and ratings from JSON', 'Update tracks by filename');
+  if (!library.tracks.length) add('Import', 'demo', 'Load demo tracks', 'Try OpenLib with 10 playable tracks');
+
+  const syncScopes = ['Export & sync'];
+  if (checked.size) syncScopes.push('Selected tracks');
+  if (playlist && !playlist.isFolder) syncScopes.push('Current playlist');
+  add(syncScopes, 'rekordbox-sync', 'Sync Rekordbox', 'Sync comments, star ratings, and tags to matched tracks', 'metadata');
+  if (activeTracks().length) {
+    add('Export & sync', 'export-library', 'Export DJ library or playlist', 'Rekordbox XML, Traktor NML, VirtualDJ, Serato, M3U, CSV');
+  }
+
+  const prepScopes = checked.size ? ['Track prep', 'Selected tracks'] : 'Track prep';
+  add('Track prep', 'analyze-unanalyzed', 'Analyze unanalyzed tracks', 'Build waveforms and detect BPM and key');
+  add(prepScopes, 'open-recipes', 'Clean up tags', 'Fix capitalization, remove track numbers, or split artist and title', 'batch recipe');
+  add(prepScopes, 'open-cue-gen', 'Cue generator', 'Use a template to put hot cues and loops on the beat');
+  add('Track prep', 'open-mixable', 'Find mixable tracks', 'Find tracks with compatible keys and similar BPM', 'harmonic mixing');
+  add('Track prep', 'open-setlist', 'Set list matcher', 'Match pasted track lists against your library');
+  add('Track prep', 'file-tools', 'File tags & audio organizer', 'Write file tags or move and rename audio files', 'organize id3');
+  if (inspected && !tracksById.get(inspected)?.missing) {
+    add('Track prep', 'spectrogram', 'Show track spectrogram', 'Inspect frequencies in the current track');
+  }
+
+  add('Library', 'manage-tags', 'Manage tags', 'Add, rename, or remove library tags');
+  add('Library', 'new-playlist', 'New playlist, smartlist, or folder', 'Organize tracks or build dynamic rules');
+  add(['Library', 'Import'], 'watch-folder', 'Watch folder settings', 'Auto-import new music into Incoming');
+  add('Library', 'backup', 'Back up library', 'Save a copy of your catalog');
+  add('Library', 'restore', 'Restore library backup', 'Replace the catalog with a saved backup');
+  add('Library', 'track-columns', 'Track columns', 'Show, hide, or reorder columns', 'table layout');
+  if (view === 'history' && collection().length) add('Library', 'save-history', 'Save history to playlist');
+  if (view === 'incoming' && collection().length) add('Library', 'review-all-incoming', 'Mark all incoming tracks reviewed');
+
+  add('Library health', 'duplicate-check', 'Review duplicate groups', 'Choose which copies to keep and update playlists');
+  add('Library health', 'missing-files', 'Find missing audio files', 'Locate broken audio paths');
+  add('Library health', 'bulk-relink', 'Relink audio files from folder', 'Repair broken audio paths in bulk');
+  add('Settings & help', 'local-api', 'Local API settings', 'Configure the local HTTP API for scripts');
+  add('Settings & help', 'shortcuts', 'Keyboard shortcuts', 'View playback, cue, and navigation shortcuts');
+
+  if (checked.size) {
+    const group = 'Selected tracks';
+    add(group, 'add-to-playlist', 'Add selected tracks to playlist');
+    if (playlist && !playlist.smartRules && !playlist.isFolder) {
+      add(group, 'remove-from-playlist', 'Remove selected tracks from playlist');
+    }
+    add(group, 'queue-selection', 'Add selected tracks to playback queue');
+    add(group, 'copy-song-titles', 'Copy song titles', 'Copy titles of selected tracks to the clipboard');
+    add(group, 'bulk-edit', 'Edit selected track metadata', 'Batch edit track fields, tags, and ratings');
+    add(group, 'analyze-selection', 'Analyze selected tracks', 'Build waveforms and detect BPM and key');
+    add(group, 'reanalyze-selection', 'Re-analyze selected tracks', 'Choose BPM, key, or grid');
+    add(group, 'archive-selection', view === 'archive' ? 'Restore selected tracks to collection' : 'Archive selected tracks');
+    add(group, 'delete-selection', 'Remove selected tracks from library', 'Keep audio files on disk');
+  }
+
+  if (playlist) {
+    const group = 'Current playlist';
+    add(group, 'edit-playlist', 'Edit playlist name, type, and rules');
+    add(group, 'favorite-playlist', playlist.favorite ? 'Remove playlist from favorites' : 'Mark playlist as favorite');
+    if (!playlist.isFolder) {
+      add(group, 'compare-playlists', 'Compare or merge playlists');
+      if (!playlist.smartRules && playlist.trackIds.length > 1) {
+        add(group, 'sort-playlist', 'Sort playlist tracks');
+        add(group, 'shuffle-playlist', 'Shuffle playlist track order');
+        if (sort.field) add(group, 'save-order', 'Save current column order to playlist');
+      }
+    }
+  }
+
+  for (const pl of library.playlists) {
+    const count = pl.trackIds?.length || 0;
+    add('Playlists', `playlist:${pl.id}`, pl.name, pl.isFolder ? 'Folder' : `${count} ${count === 1 ? 'track' : 'tracks'}`);
+  }
+
+  const categories = ['All commands', ...new Set(actions.flatMap(item => item.group))];
+  openDialog('Find commands', `
+    <div class="cmd-filters">
+      <input id="cmd-input" class="cmd-search" type="search" role="combobox" aria-label="Find a command or playlist"
+        aria-controls="cmd-results" aria-expanded="true" aria-autocomplete="list"
+        placeholder="Search commands and playlists…" autocomplete="off">
+      <select id="cmd-category" aria-label="Command category">
+        ${categories.map(category => `<option>${escape(category)}</option>`).join('')}
+      </select>
+    </div>
     <div id="cmd-results" class="cmd-list" role="listbox" aria-label="Commands"></div>
-    <p id="cmd-empty" class="muted" role="status" hidden>No matching actions.</p>`, undefined, 'Save', { instant: true });
+    <p id="cmd-empty" class="muted" role="status" hidden>No commands match your search.</p>`, undefined, 'Save', { instant: true });
 
   const input = $('cmd-input');
+  const category = $('cmd-category');
+  category.value = categories.includes(initialCategory) ? initialCategory : 'All commands';
   const list = $('cmd-results');
   let activeIndex = -1;
 
@@ -3239,32 +3335,47 @@ function openCommandPalette() {
     }
   }
 
-  function drawList(query) {
-    const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-    const matches = actions.filter(item => {
-      const text = `${item.group} ${item.label} ${item.hint}`.toLocaleLowerCase();
-      return terms.every(term => text.includes(term));
-    }).slice(0, 14);
+  function drawList() {
+    const query = input.value.trim().toLocaleLowerCase().replace(/\s+/g, ' ');
+    const terms = query ? query.split(' ') : [];
+    const group = category.value;
+    const matches = actions.flatMap(item => {
+      const groups = [].concat(item.group);
+      if (group !== 'All commands' && !groups.includes(group)) return [];
+      const label = item.label.toLocaleLowerCase();
+      const searchable = `${label} ${item.hint} ${groups.join(' ')} ${item.keywords}`.toLocaleLowerCase();
+      if (!terms.every(term => searchable.includes(term))) return [];
+      const relevance = !query ? 0 :
+        label === query ? 4 : label.startsWith(query) ? 3 :
+          terms.every(term => label.includes(term)) ? 2 : 1;
+      return [{ ...item, category: groups[0], relevance }];
+    }).sort((a, b) => b.relevance - a.relevance);
     list.innerHTML = matches.map((item, i) => `<button type="button" class="cmd-item" id="cmd-result-${i}"
-        role="option" aria-selected="false" tabindex="-1">
-          <span class="cmd-item-main"><strong>${escape(item.label)}</strong><small>${escape(item.hint)}</small></span>
-          <span class="cmd-group-tag">${escape(item.group)}</span>
+        role="option" aria-selected="false" tabindex="-1" data-command="${escape(item.action)}">
+          <span class="cmd-item-main"><strong>${escape(item.label)}</strong>
+            ${item.hint ? `<small>${escape(item.hint)}</small>` : ''}</span>
+          ${group === 'All commands' ? `<span class="cmd-group-tag">${escape(item.category)}</span>` : ''}
         </button>`).join('');
     $('cmd-empty').hidden = matches.length > 0;
-    matches.forEach((item, index) => {
-      const button = list.children[index];
-      // Keep focus in the search field when clicking an option.
-      button.onmousedown = event => event.preventDefault();
-      button.onclick = () => {
-        dialog.close();
-        guarded(() => item.run());
-      };
-    });
+    activeIndex = -1;
     list.scrollTop = 0;
     selectResult(matches.length ? 0 : -1);
   }
 
-  input.oninput = () => drawList(input.value);
+  list.onmousedown = event => {
+    if (event.target.closest('[data-command]')) event.preventDefault();
+  };
+  list.onclick = event => {
+    const button = event.target.closest('[data-command]');
+    if (!button) return;
+    let action = button.dataset.command;
+    if (action === 'rekordbox-sync' && category.value === 'Selected tracks') action = 'selection-rekordbox-sync';
+    if (action === 'rekordbox-sync' && category.value === 'Current playlist') action = 'playlist-rekordbox-sync';
+    dialog.close();
+    guarded(() => action.startsWith('playlist:') ? navigate(action) : handleAction(action));
+  };
+  category.onchange = drawList;
+  input.oninput = drawList;
   input.onkeydown = event => {
     if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.key === 'Enter') {
@@ -3279,7 +3390,7 @@ function openCommandPalette() {
     }
   };
   input.focus();
-  drawList('');
+  drawList();
 }
 
 /* ── Origin-Aware Track Row Context Menu ─────────────────────────── */
@@ -3388,40 +3499,49 @@ function formatNotes(warnings = []) {
     : '';
 }
 
-function openRekordboxRatings(playlist = null) {
-  const ids = [...new Set(playlist ? playlist.trackIds : checked.size ? [...checked] : activeTracks().map(track => track.id))];
-  const scope = playlist ? `Playlist: ${playlist.name}` : checked.size ? 'Selected tracks' : 'Entire active library';
-  const scopeNote = `<p class="dialog-note">${escape(scope)} · ${ids.length} ${ids.length === 1 ? 'track' : 'tracks'}</p>`;
-  const title = 'Sync star ratings to Rekordbox';
-  if (!ids.length) {
-    openDialog(title, `${scopeNote}<p class="dialog-note">There are no tracks to sync.</p>`);
-    return;
-  }
+function openRekordboxSync(initialScope) {
+  const playlist = currentPlaylist();
+  const scopes = [
+    { key: 'library', label: 'Entire active library', ids: activeTracks().map(track => track.id) },
+    ...(playlist && !playlist.isFolder ? [{ key: 'playlist', label: playlist.name, ids: playlist.trackIds }] : []),
+    ...(checked.size ? [{ key: 'selection', label: 'Selected tracks', ids: [...checked] }] : []),
+  ].map(scope => ({ ...scope, ids: [...new Set(scope.ids)] }));
+  const title = 'Sync to Rekordbox';
 
-  function setup(path = '') {
-    openDialog(title, `<div class="dialog-fields">${scopeNote}
-      <p class="dialog-note">Preview the proposed changes, then quit Rekordbox before applying them. OpenLib creates a database backup before writing the star ratings.</p>
-      ${field('path', 'Rekordbox database', path, 'id="rekordbox-ratings-path" placeholder="Use the default Rekordbox database"')}
-      <button type="button" id="rekordbox-ratings-picker">Choose database file…</button>
-      <p id="rekordbox-ratings-status" class="dialog-note" role="status" hidden></p>
+  function setup(selectedScope = initialScope || (checked.size ? 'selection' : playlist?.trackIds.length ? 'playlist' : 'library'), path = '') {
+    if (scopes.every(scope => !scope.ids.length)) {
+      openDialog(title, '<p class="dialog-note">There are no tracks to sync.</p>');
+      return;
+    }
+    openDialog(title, `<div class="dialog-fields">
+      <p class="dialog-note">Sync comments, tags and star ratings to matched tracks in the local Rekordbox 6 or 7 Collection. Tags appear in Comments.</p>
+      <label class="form-field"><span class="form-label">Tracks to sync</span><select name="scope">
+        ${scopes.map(scope => `<option value="${scope.key}" ${scope.key === selectedScope ? 'selected' : ''}
+          ${scope.ids.length ? '' : 'disabled'}>${escape(scope.label)} · ${scope.ids.length}</option>`).join('')}
+      </select></label>
+      ${field('path', 'Rekordbox database', path, 'id="rekordbox-sync-path" placeholder="Use the default Rekordbox database"')}
+      <button type="button" id="rekordbox-sync-picker">Choose database file…</button>
+      <p id="rekordbox-sync-status" class="dialog-note" role="status" hidden></p>
       </div>`, async data => {
-      const path = data.get('path')?.trim() || '';
-      const status = $('rekordbox-ratings-status');
+      const scope = scopes.find(scope => scope.key === data.get('scope'));
+      if (!scope?.ids.length) throw new Error('Choose a group with tracks to sync.');
+      const requestedPath = data.get('path')?.trim() || '';
+      const status = $('rekordbox-sync-status');
       status.hidden = false;
       status.classList.remove('status-error');
-      status.textContent = 'Preparing preview…';
+      status.textContent = 'Matching Rekordbox tracks…';
       try {
         await saveInspectorMetadata();
-        const result = await api.run('previewRekordboxRatings', { ids, ...(path ? { path } : {}) });
-        if (dialog.open && status.isConnected) showPreview(result, path);
+        const result = await api.run('previewRekordboxSync', { ids: scope.ids, ...(requestedPath ? { path: requestedPath } : {}) });
+        if (dialog.open && status.isConnected) showPreview(result, scope, requestedPath);
       } catch (error) {
         status.classList.add('status-error');
         status.textContent = error.message || String(error);
       }
       return false;
-    }, 'Preview ratings');
-    $('rekordbox-ratings-picker').onclick = event => guarded(async () => {
-      const input = $('rekordbox-ratings-path');
+    }, 'Preview sync');
+    $('rekordbox-sync-picker').onclick = event => guarded(async () => {
+      const input = $('rekordbox-sync-path');
       const [file] = await pick({
         mode: 'file', title: 'Choose a Rekordbox database', extensions: ['db'], defaultPath: input.value.trim(),
       });
@@ -3429,49 +3549,51 @@ function openRekordboxRatings(playlist = null) {
     }, event.currentTarget);
   }
 
-  function showPreview({ path, changes, unchanged, unrated, unmatched, ambiguous }, requestedPath) {
+  function showPreview({ path, previewToken, changes, unchanged, unmatched, ambiguous }, scope, requestedPath) {
     const skipped = [['No matching track', unmatched], ['Multiple matching tracks', ambiguous]]
       .filter(([, tracks]) => tracks.length)
       .map(([label, tracks]) => `<details><summary>${label} (${tracks.length})</summary>${formatNotes(tracks)}</details>`)
       .join('');
-    const existingRating = stars => stars > 0 ? `${stars} / 5` : 'Unrated';
-    openDialog('Review Rekordbox rating changes', `<div class="dialog-fields">${scopeNote}
+    const rating = value => value > 0 ? `${value} / 5` : 'Unrated';
+    const comment = value => escape(value?.replace(/[\u2063\u2064]/g, '') || 'Empty');
+    const ratingCount = changes.filter(({ before, after }) => before.rating !== after.rating).length;
+    const commentCount = changes.filter(({ before, after }) => before.comment !== after.comment).length;
+    openDialog('Review Rekordbox sync', `<div class="dialog-fields">
+      <p class="dialog-note">${escape(scope.label)} · ${changes.length} to update · ${unchanged} already up to date</p>
       <p class="dialog-note">Database <code>${escape(path)}</code></p>
-      <p class="dialog-note">${changes.length} to update · ${unchanged} already up to date · ${unrated} unrated in OpenLib</p>
       ${skipped}
-      <button type="button" id="rekordbox-ratings-edit-path">Change database</button>
-      ${changes.length ? `<ul class="order-list">${changes.map(change =>
-        `<li><span title="${escape(change.path)}">${escape(change.title)}</span>
-          <span>${escape(existingRating(change.before))} → ${escape(existingRating(change.rating))}</span></li>`).join('')}</ul>
-        <label><input type="checkbox" name="confirmed" required> Rekordbox is closed. Apply these star rating changes.</label>` : ''}
-      <p id="rekordbox-ratings-status" class="dialog-note" role="status" hidden></p>
-      </div>`, changes.length ? async data => {
-      if (!data.has('confirmed')) return false;
-      const status = $('rekordbox-ratings-status');
-      const editPath = $('rekordbox-ratings-edit-path');
-      const closeButtons = [...dialog.querySelectorAll('[data-close]')];
+      ${changes.length ? `<p class="dialog-note">${ratingCount} star rating updates · ${commentCount} comment or tag updates</p>
+        <details><summary>Review track changes</summary><ul class="order-list rekordbox-sync-changes">${changes.map(({ title, path, before, after }) =>
+          `<li><strong title="${escape(path)}">${escape(title)}</strong>
+            ${before.rating !== after.rating ? `<span>Rating ${rating(before.rating)} → ${rating(after.rating)}</span>` : ''}
+            ${before.comment !== after.comment ? `<span>Previous comment</span><small>${comment(before.comment)}</small>
+              <span>Synced comment</span><small>${comment(after.comment)}</small>` : ''}</li>`).join('')}</ul></details>
+        <p class="dialog-note">Quit Rekordbox before syncing. OpenLib backs up the database before applying changes.</p>` : ''}
+      <button type="button" id="rekordbox-sync-back">Change tracks or database</button>
+      <p id="rekordbox-sync-status" class="dialog-note" role="status" hidden></p>
+      </div>`, changes.length ? async () => {
+      const status = $('rekordbox-sync-status');
+      const controls = [...dialog.querySelectorAll('[data-close], #rekordbox-sync-back')];
       const keepOpen = event => event.preventDefault();
-      editPath.disabled = true;
-      closeButtons.forEach(button => { button.disabled = true; });
+      controls.forEach(button => { button.disabled = true; });
       dialog.addEventListener('cancel', keepOpen);
       status.hidden = false;
       status.classList.remove('status-error');
-      status.textContent = 'Updating Rekordbox ratings…';
+      status.textContent = 'Backing up and updating the Rekordbox database…';
       try {
-        const result = await api.run('applyRekordboxRatings', { ids, path, changes, confirmed: true });
-        openDialog('Rekordbox ratings updated', `<p class="dialog-note">${result.updated} ${result.updated === 1 ? 'rating' : 'ratings'} updated. Reopen Rekordbox to see your stars.</p>
+        const result = await api.run('applyRekordboxSync', { ids: scope.ids, path, previewToken, confirmed: true });
+        openDialog('Rekordbox sync complete', `<p class="dialog-note">${result.updated} ${result.updated === 1 ? 'track' : 'tracks'} updated. Reopen Rekordbox to see your changes.</p>
           <p class="dialog-note">Database backup <code>${escape(result.backup)}</code></p>`);
       } catch (error) {
         status.classList.add('status-error');
         status.textContent = error.message || String(error);
       } finally {
-        editPath.disabled = false;
-        closeButtons.forEach(button => { button.disabled = false; });
+        controls.forEach(button => { button.disabled = false; });
         dialog.removeEventListener('cancel', keepOpen);
       }
       return false;
-    } : undefined, 'Apply ratings');
-    $('rekordbox-ratings-edit-path').onclick = () => setup(requestedPath);
+    } : undefined, 'Sync to Rekordbox');
+    $('rekordbox-sync-back').onclick = () => setup(scope.key, requestedPath);
   }
 
   setup();
@@ -3585,25 +3707,6 @@ function addToPlaylist() {
     <button type="button" data-ui="new-playlist">＋ New playlist</button></div>`);
 }
 
-function playlistMenu() {
-  const playlist = currentPlaylist();
-  if (!playlist) return;
-  const items = [
-    ['edit-playlist', 'Edit name, type and rules'],
-    ['favorite-playlist', playlist.favorite ? 'Remove from favorites' : 'Mark as favorite'],
-  ];
-  if (!playlist.isFolder) {
-    items.push(['playlist-rekordbox-ratings', 'Sync star ratings to Rekordbox', 'Update star ratings for the full playlist']);
-    items.push(['playlist-rekordbox-comments', 'Write tags and ratings for Rekordbox', 'Update audio Comments for every track in this playlist']);
-    items.push(['compare-playlists', 'Compare or merge playlists']);
-    if (!playlist.smartRules && playlist.trackIds.length > 1) {
-      items.push(['sort-playlist', 'Sort tracks'], ['shuffle-playlist', 'Shuffle track order']);
-      if (sort.field) items.push(['save-order', 'Save current column order']);
-    }
-  }
-  menu('Playlist tools', items);
-}
-
 function savePlaybackHistory() {
   const trackIds = collection().map(track => track.id);
   if (!trackIds.length) return;
@@ -3705,7 +3808,7 @@ function confirm(title, message, task, submitLabel, { danger = false } = {}) {
 function openShortcutsDialog() {
   const sections = [
     ['Navigation & Search', [
-      ['Quick actions & playlists', ['⌘K']],
+      ['Find commands and playlists', ['⌘K']],
       ['Search current collection', ['⌘F']],
       ['Show or hide track details', ['⌘I']],
       ['Select all visible tracks', ['⌘A']],
@@ -3842,16 +3945,7 @@ function openPrepTool(initialTool = 'recipes', referenceId = inspected || playin
 async function handleAction(action) {
   switch (action) {
   case 'spectrogram': await showSpectrogram(tracksById.get(inspected)); break;
-  case 'import':
-    menu('Import music', [
-      ['import-files', 'Choose audio files', 'MP3, WAV, FLAC, AIFF, M4A, OGG, AAC'],
-      ['import-folder', 'Choose a folder', 'Recursively import supported audio'],
-      ['import-library', 'Import an exported DJ library', 'Rekordbox XML, Traktor NML, VirtualDJ, Serato, iTunes, M3U, CSV'],
-      ['import-tags-json', 'Import tags and ratings from JSON', 'Update tracks in your library by filename'],
-      ['watch-folder', 'Configure watch folder', 'Auto-import new downloads into Incoming'],
-      ...(library.tracks.length ? [] : [['demo', 'Load demo tracks', 'Try OpenLib with 10 playable tracks']]),
-    ]);
-    break;
+  case 'import': openCommandPalette('Import'); break;
   case 'import-files':
   case 'import-folder':
     if (dialog.open) dialog.close();
@@ -3861,23 +3955,8 @@ async function handleAction(action) {
     if (dialog.open) dialog.close();
     await mutate('loadDemo', {}, 'Demo tracks loaded');
     break;
-  case 'tools':
-    menu('Library tools', [
-      ['analyze-tracks', 'Analyze tracks'],
-      ['manage-tags', 'Manage tags', 'Add, rename, or remove library tags'],
-      ['open-recipes', 'Clean up tags'],
-      ['open-cue-gen', 'Cue generator'],
-      ['open-mixable', 'Mixable tracks'],
-      ['open-setlist', 'Set list matcher'],
-      ['file-tools', 'File tags and organization', 'Write file tags or move/rename audio files with preview'],
-      ['rekordbox-ratings', 'Sync star ratings to Rekordbox', 'Preview changes to the Rekordbox library'],
-      ['rekordbox-comments', 'Write tags and ratings for Rekordbox', 'Write to audio Comments for Reload Tag'],
-      ['backup', 'Create library backup', 'Save local SQLite catalog snapshot'],
-      ['restore', 'Restore library backup', 'Replace catalog from a saved backup'],
-      ['local-api', 'Local API', 'Loopback HTTP API and Bearer token for local scripts'],
-      ['shortcuts', 'Keyboard shortcuts', 'View playback, cue, and navigation shortcuts'],
-    ]);
-    break;
+  case 'track-columns': openTrackLayout(); break;
+  case 'save-history': savePlaybackHistory(); break;
   case 'shortcuts': openShortcutsDialog(); break;
   case 'manage-tags': openTagManager(); break;
   case 'open-recipes': openPrepTool('recipes'); break;
@@ -3885,12 +3964,9 @@ async function handleAction(action) {
   case 'open-mixable': openPrepTool('mix'); break;
   case 'open-setlist': openPrepTool('setlist'); break;
   case 'mix-from-track': openPrepTool('mix', inspected); break;
-  case 'rekordbox-ratings': openRekordboxRatings(); break;
-  case 'playlist-rekordbox-ratings': {
-    const playlist = currentPlaylist();
-    if (playlist && !playlist.isFolder) openRekordboxRatings(playlist);
-    break;
-  }
+  case 'rekordbox-sync': openRekordboxSync(); break;
+  case 'playlist-rekordbox-sync': openRekordboxSync('playlist'); break;
+  case 'selection-rekordbox-sync': openRekordboxSync('selection'); break;
   case 'watch-folder': {
     const onClose = captureStandaloneReturnFocus();
     if (dialog.open) dialog.close();
@@ -3903,19 +3979,12 @@ async function handleAction(action) {
     break;
   }
   case 'file-tools':
-  case 'bulk-relink':
-  case 'rekordbox-comments':
-  case 'playlist-rekordbox-comments': {
-    const playlist = action === 'playlist-rekordbox-comments' ? currentPlaylist() : null;
-    if (action === 'playlist-rekordbox-comments' && (!playlist || playlist.isFolder)) break;
-    const initialTool = action === 'bulk-relink' ? 'relink'
-      : action === 'file-tools' ? undefined : 'rekordbox';
-    if (initialTool === 'rekordbox') await saveInspectorMetadata();
+  case 'bulk-relink': {
     const onClose = captureStandaloneReturnFocus();
     if (dialog.open) dialog.close();
     window.openFileTools({
       call: (action, payload = {}) => api.run(action, payload),
-      pick, playlist, initialTool,
+      pick, initialTool: action === 'bulk-relink' ? 'relink' : undefined,
       selectedIds: [...checked], selectedTrackId: inspected, tracks: library.tracks, onChanged: refresh,
       onClose,
     });
@@ -3936,17 +4005,24 @@ async function handleAction(action) {
   case 'backup': {
     if (dialog.open) dialog.close();
     const [path] = await pick({ mode: 'save', title: 'Create library backup', extensions: ['sqlite'], defaultPath: 'OpenLib-backup.sqlite' });
-    if (path) { await api.run('backup', { path }); notify('Library backup saved'); }
+    if (path) {
+      await saveInspectorMetadata();
+      await api.run('backup', { path });
+      notify('Library backup saved');
+    }
     break;
   }
   case 'restore': {
     if (dialog.open) dialog.close();
     const [path] = await pick({ mode: 'file', title: 'Choose library backup', extensions: ['sqlite', 'db'] });
-    if (path) confirm('Restore library backup', 'The current library will be replaced with this backup. Audio files are kept on disk.', async () => {
+    if (path) confirm('Restore library backup', 'OpenLib saves a copy of the current catalog before restoring. Audio files are kept on disk.', async () => {
+      await saveInspectorMetadata();
       unloadAudio();
       waveformDetails.clear();
       analysisFailures.clear();
-      await mutate('restore', { path }, 'Library restored');
+      const { previousBackup } = await mutate('restore', { path });
+      openDialog('Library restored', `<p class="dialog-note">Previous library backup <code>${escape(previousBackup)}</code></p>`);
+      return false;
     }, 'Restore', { danger: true });
     break;
   }
@@ -3965,19 +4041,6 @@ async function handleAction(action) {
   case 'review-all-incoming': {
     const ids = activeTracks().filter(track => track.incoming).map(track => track.id);
     if (ids.length) await mutate('reviewIncoming', { ids }, result => `${result.reviewed} incoming ${result.reviewed === 1 ? 'track' : 'tracks'} reviewed`);
-    break;
-  }
-  case 'analyze-tracks': {
-    if (dialog.open) dialog.close();
-    const target = tracksById.get(inspected);
-    if (checked.size) await analyze([...checked]);
-    else if (target && needsWaveform(target)) await analyze([target.id]);
-    else {
-      const unanalyzed = activeTracks().filter(needsWaveform).map(track => track.id);
-      if (unanalyzed.length) await analyze(unanalyzed);
-      else if (inspected || playing) await analyze([inspected || playing]);
-      else notify('All active tracks are already analyzed');
-    }
     break;
   }
   case 'analyze-unanalyzed': {
@@ -4014,21 +4077,7 @@ async function handleAction(action) {
       mutate('deletePlaylist', { id: playlist.id }, 'Playlist deleted'), 'Delete playlist', { danger: true });
     break;
   }
-  case 'selection-actions':
-    menu('Selected tracks', [
-      ['add-to-playlist', 'Add to playlist'],
-      ...(currentPlaylist() && !currentPlaylist().smartRules && !currentPlaylist().isFolder ? [['remove-from-playlist', 'Remove from playlist']] : []),
-      ['queue-selection', 'Add to playback queue'],
-      ['copy-song-titles', 'Copy song titles'],
-      ['bulk-edit', 'Edit metadata'],
-      ['analyze-selection', 'Analyze tracks'],
-      ['reanalyze-selection', 'Re-analyze BPM, key or grid'],
-      ['open-recipes', 'Run batch recipe on selection'],
-      ['open-cue-gen', 'Generate cue template on selection'],
-      ['archive-selection', view === 'archive' ? 'Restore to collection' : 'Archive tracks'],
-      ['delete-selection', 'Remove from library'],
-    ]);
-    break;
+  case 'selection-actions': openCommandPalette('Selected tracks'); break;
   case 'add-to-playlist': addToPlaylist(); break;
   case 'remove-from-playlist': {
     const playlist = currentPlaylist();
@@ -4283,7 +4332,7 @@ function updateSelection() {
     : `${total} ${total === 1 ? 'track' : 'tracks'}`;
   $('footer-count').textContent = `${countLabel}${checked.size ? ` · ${checked.size} selected` : ''}`;
   $('selection-actions').hidden = !checked.size;
-  $('selection-actions').textContent = `Actions (${checked.size})`;
+  $('selection-actions').textContent = `Selected tracks (${checked.size})`;
   const selected = checked.size ? tableTracks.reduce((count, track) => count + Number(checked.has(track.id)), 0) : 0;
   $('select-all').checked = total > 0 && selected === total;
   $('select-all').indeterminate = selected > 0 && selected < total;
@@ -4321,7 +4370,7 @@ document.addEventListener('submit', event => {
 });
 
 /* ── Control Bindings ────────────────────────────────────────────── */
-for (const name of ['tools', 'import', 'new-playlist', 'selection-actions']) {
+for (const name of ['import', 'new-playlist', 'selection-actions', 'rekordbox-sync']) {
   $(name).onclick = event => guarded(() => handleAction(name), event.currentTarget);
 }
 $('command-palette').onclick = () => openCommandPalette();
@@ -4329,7 +4378,7 @@ $('quick-export').onclick = () => chooseFormat(true);
 
 $('playlist-settings').onclick = () => {
   if (view === 'history') savePlaybackHistory();
-  else playlistMenu();
+  else openCommandPalette('Current playlist');
 };
 $('save-smartlist').onclick = saveFilterAsSmartlist;
 $('table-columns-btn').onclick = openTrackLayout;
@@ -4518,7 +4567,7 @@ document.addEventListener('keydown', event => {
     guarded(toggleInspector);
     return;
   }
-  if (mod && event.key.toLowerCase() === 'k' && !inDialog) {
+  if (mod && event.key.toLowerCase() === 'k' && (!inDialog || (dialog.open && $('cmd-input')))) {
     event.preventDefault();
     openCommandPalette();
     return;

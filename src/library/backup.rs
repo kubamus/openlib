@@ -5,6 +5,11 @@ impl Library {
     pub(super) fn backup(&self, target: &Value) -> Result<Value> {
         let destination = path(target)?;
         self.ensure_output_path(&destination)?;
+        self.write_snapshot(&destination, true)?;
+        Ok(json!({"path": destination}))
+    }
+
+    fn write_snapshot(&self, destination: &Path, replace: bool) -> Result<()> {
         let parent = destination.parent().context("Choose a backup file path.")?;
         fs::create_dir_all(parent)?;
         let temporary = tempfile::NamedTempFile::new_in(parent)?;
@@ -17,11 +22,18 @@ impl Library {
                 None,
             )?;
             snapshot.pragma_update(None, "journal_mode", "DELETE")?;
+            let integrity: String =
+                snapshot.pragma_query_value(None, "quick_check", |row| row.get(0))?;
+            ensure!(integrity == "ok", "The backup did not pass validation.");
             snapshot.close().map_err(|(_, error)| error)?;
         }
         temporary.as_file().sync_all()?;
-        temporary.persist(&destination)?;
-        Ok(json!({"path": destination}))
+        if replace {
+            temporary.persist(destination)?;
+        } else {
+            temporary.persist_noclobber(destination)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn ensure_output_path(&self, destination: &Path) -> Result<()> {
@@ -77,7 +89,20 @@ impl Library {
         let has_waveform = has_table(&snapshot, "waveform_details")?;
         let has_plays = has_table(&snapshot, "play_events")?;
 
+        let previous_backup = self
+            .db_path
+            .parent()
+            .context("The catalog folder is unavailable.")?
+            .join("OpenLib Restore Backups")
+            .join(format!(
+                "catalog-before-restore-{}-{}.sqlite",
+                chrono::Local::now().format("%Y%m%d-%H%M%S"),
+                uuid::Uuid::new_v4().simple()
+            ));
         self.transaction(true, |db| {
+            // The writer lock keeps the backup and the restore at the same catalog revision.
+            self.write_snapshot(&previous_backup, false)
+                .context("Could not back up the current library before restoring.")?;
             db.execute_batch("DELETE FROM tracks; DELETE FROM playlists; DELETE FROM waveform_details; DELETE FROM play_events;")?;
             for track in &tracks {
                 save(db, Tracks, track)?;
@@ -104,7 +129,9 @@ impl Library {
             self.analysis_generation.fetch_add(1, Ordering::Relaxed);
             Ok(())
         })?;
-        Ok(json!({"path": path, "tracks": tracks.len(), "playlists": playlists.len()}))
+        Ok(
+            json!({"path": path, "tracks": tracks.len(), "playlists": playlists.len(), "previousBackup": previous_backup}),
+        )
     }
 }
 

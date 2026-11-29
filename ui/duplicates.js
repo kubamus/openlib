@@ -75,13 +75,14 @@
           const name = [track.artist, track.title].filter(Boolean).join(" · ");
           input.setAttribute("aria-label", `Keep ${name} at ${track.path}`);
           const cueLabel = `${track.cues.length} ${track.cues.length === 1 ? "cue" : "cues"}`;
-          const subtitle = [track.path, track.missing && "Missing audio", cueLabel].filter(Boolean).join(" · ");
+          const rating = track.rating > 0 ? `${track.rating} / 5 stars` : "Unrated";
+          const subtitle = [track.path, track.missing && "Missing audio", rating, cueLabel].filter(Boolean).join(" · ");
           const label = node("label", { className: "tools-result" }, [input, node("span", { className: "tools-result-label" }, [
             node("strong", { textContent: name }), node("small", { className: "muted", textContent: subtitle }),
           ])]);
           choices.append(node("li", {}, [label]));
         }
-        const metadata = node("input", { type: "checkbox" });
+        const metadata = node("input", { type: "checkbox", checked: true });
         const confirm = node("input", { type: "checkbox" });
         const merge = node("button", { type: "button", className: "primary", disabled: true,
           textContent: "Keep selected track and archive duplicates" });
@@ -90,7 +91,9 @@
         const matchDetail = group.method === "file"
           ? "These files are identical. Static playlists will point to the track you keep."
           : "Compare these versions before merging. Static playlists will point to the track you keep, and cue and beatgrid timing stays with its original version.";
-        const copyLabel = group.method === "file" ? "Copy tags and fill empty cue and beatgrid fields" : "Copy tags";
+        const copyLabel = group.method === "file"
+          ? "Keep all tags and fill missing rating, cues, and beatgrid"
+          : "Keep all tags and fill a missing rating";
         groupBody.append(node("p", { className: "muted", textContent: matchDetail }),
           choices, node("label", { className: "tools-check" }, [metadata, copyLabel]),
           node("label", { className: "tools-check" }, [confirm, "Archive the other catalog entries and keep their files"]), controls);

@@ -19,6 +19,21 @@ pub(crate) fn merge_metadata(keeper: &Value, discarded: &[Value], copy_timing: b
         }
     }
     result["tags"] = Value::Array(tags);
+    if keeper["rating"].as_f64().is_none_or(|rating| rating <= 0.0)
+        && let Some(rating) = discarded
+            .iter()
+            .map(|track| &track["rating"])
+            .filter_map(|value| {
+                value
+                    .as_f64()
+                    .filter(|rating| *rating > 0.0)
+                    .map(|rating| (rating, value))
+            })
+            .max_by(|left, right| left.0.total_cmp(&right.0))
+            .map(|(_, value)| value)
+    {
+        result["rating"] = rating.clone();
+    }
     if copy_timing {
         for field in ["cues", "grid"] {
             if result[field].as_array().is_none_or(Vec::is_empty)

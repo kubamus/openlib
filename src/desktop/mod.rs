@@ -5,6 +5,8 @@ mod resources;
 use std::{
     cell::{Cell, RefCell},
     env,
+    fs::{self, File, OpenOptions, TryLockError},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
     rc::Rc,
@@ -19,6 +21,7 @@ use openlib::Backend;
 use rfd::{FileDialog, MessageDialog, MessageLevel};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -127,8 +130,17 @@ fn run() -> Result<()> {
         })?;
     #[cfg(not(debug_assertions))]
     let directory = data_directory()?;
-    std::fs::create_dir_all(&directory)
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)
         .with_context(|| format!("Could not create {}", directory.display()))?;
+    let directory = directory.canonicalize()?;
+    let instance_lock = lock_catalog(&directory)?;
+    let draft_scope = format!(
+        "{:x}",
+        Sha256::digest(directory.as_os_str().as_encoded_bytes())
+    );
     let backend = Backend::open(&directory.join("library.sqlite"))?;
     let media = media::Server::start(backend.clone())?;
     let event_loop = EventLoopBuilder::<DesktopEvent>::with_user_event().build();
@@ -144,6 +156,7 @@ fn run() -> Result<()> {
     let actions = Rc::new(RefCell::new(Some(actions)));
     let requests = Rc::clone(&actions);
     let mut regular_worker = Some(regular_worker);
+    let mut draining_worker = None;
     let mut close_pending = false;
     let quit = proxy.clone();
 
@@ -160,8 +173,9 @@ fn run() -> Result<()> {
     let external_drag = Cell::new(false);
     let origin = media.origin();
     let initialization = format!(
-        "(() => {{ const media = {}; {} }})();",
+        "(() => {{ const media = {}; const draftScope = {}; {} }})();",
         json!(media.base_url()),
+        json!(draft_scope),
         include_str!("preload.js")
     );
 
@@ -230,6 +244,8 @@ fn run() -> Result<()> {
                         | "previewOrganize"
                         | "matchSetList"
                         | "generateSpectrogram"
+                        | "trackCover"
+                        | "trackCovers"
                         | "trackAudioSpecsBatch" => &scans,
                         _ => regular,
                     };
@@ -292,6 +308,7 @@ fn run() -> Result<()> {
     event_loop.run(move |event, _, control| {
         let _keep_media_alive = &media;
         let _keep_menu_actions_alive = &menu_actions;
+        let _keep_instance_lock_alive = &instance_lock;
         *control = ControlFlow::Wait;
         let preparing_close = matches!(
             &event,
@@ -301,6 +318,15 @@ fn run() -> Result<()> {
             }
         );
         let script = match event {
+            Event::LoopDestroyed => {
+                // macOS can terminate directly (for example from the Dock), without
+                // delivering a window CloseRequested event first.
+                actions.borrow_mut().take();
+                if let Some(worker) = regular_worker.take().or_else(|| draining_worker.take()) {
+                    join_library_worker(worker);
+                }
+                return;
+            }
             #[cfg(debug_assertions)]
             Event::UserEvent(DesktopEvent::SmokeFinished(error)) if smoke => {
                 let cleanup = smoke_directory.take().map(|directory| directory.close());
@@ -337,12 +363,10 @@ fn run() -> Result<()> {
                     actions.borrow_mut().take();
                     window.set_title("OpenLib — Finishing library changes");
                     let quit = quit.clone();
-                    thread::spawn(move || {
-                        if worker.join().is_err() {
-                            eprintln!("The OpenLib library worker stopped unexpectedly.");
-                        }
+                    draining_worker = Some(thread::spawn(move || {
+                        join_library_worker(worker);
                         let _ = quit.send_event(DesktopEvent::LibraryDrained);
-                    });
+                    }));
                 }
                 return;
             }
@@ -393,6 +417,43 @@ fn run() -> Result<()> {
             eprintln!("Could not deliver an OpenLib desktop event: {error}");
         }
     });
+}
+
+fn lock_catalog(directory: &Path) -> Result<File> {
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(directory.join(".openlib-instance"))
+        .context("Could not open the OpenLib instance lock.")?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(TryLockError::WouldBlock) => anyhow::bail!("This OpenLib library is already open."),
+        Err(TryLockError::Error(error)) => {
+            Err(error).context("Could not lock the OpenLib library.")
+        }
+    }
+}
+
+fn join_library_worker(worker: JoinHandle<()>) {
+    if worker.join().is_err() {
+        eprintln!("The OpenLib library worker stopped unexpectedly.");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_one_desktop_can_open_each_catalog() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let other = tempfile::tempdir()?;
+    let lock = lock_catalog(directory.path())?;
+    assert!(lock_catalog(directory.path()).is_err());
+    let _other_lock = lock_catalog(other.path())?;
+    drop(lock);
+    let _reopened = lock_catalog(directory.path())?;
+    Ok(())
 }
 
 fn data_directory() -> Result<PathBuf> {

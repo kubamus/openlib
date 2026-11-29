@@ -2,6 +2,7 @@ use crate::library::Library;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Map, Value, json};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -38,6 +39,7 @@ struct State {
 
 struct Server {
     port: u16,
+    token: String,
     stopped: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -89,7 +91,10 @@ impl LocalApi {
                     state.enabled,
                     "Enable the local API before requesting a token."
                 );
-                let token = read_or_create_token(&self.credentials_path)?;
+                let token = match &state.server {
+                    Some(server) => server.token.clone(),
+                    None => read_or_create_token(&self.credentials_path)?,
+                };
                 return Ok(json!({"token": token}));
             }
             "localApiConfigure" => {
@@ -130,21 +135,15 @@ impl LocalApi {
 }
 
 fn read_or_create_token(path: &Path) -> Result<String> {
-    match std::fs::read(path) {
-        Ok(bytes) => {
-            if let Ok(text) = std::str::from_utf8(&bytes) {
-                let text = text.trim();
-                if text.len() == 43
-                    && text
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-                {
-                    return Ok(text.to_owned());
-                }
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+    let existing = match fs::symlink_metadata(path) {
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
+    };
+    if let Some(metadata) = &existing
+        && let Some(token) = read_private_token(path, metadata)?
+    {
+        return Ok(token);
     }
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes)
@@ -154,8 +153,45 @@ fn read_or_create_token(path: &Path) -> Result<String> {
         tempfile::NamedTempFile::new_in(path.parent().context("The token has no parent folder.")?)?;
     file.write_all(token.as_bytes())?;
     file.as_file().sync_all()?;
-    file.persist(path)?;
+    if existing.is_some() {
+        // Old credentials with broad permissions may already have been read.
+        // Replacing the file rotates the token and leaves symlink targets alone.
+        file.persist(path)?;
+    } else if let Err(error) = file.persist_noclobber(path) {
+        if error.error.kind() == io::ErrorKind::AlreadyExists {
+            return read_private_token(path, &fs::symlink_metadata(path)?)?
+                .context("Could not read the local API token created by another instance.");
+        }
+        return Err(error.into());
+    }
     Ok(token)
+}
+
+fn read_private_token(path: &Path, metadata: &Metadata) -> Result<Option<String>> {
+    if !is_private_token_file(metadata) {
+        return Ok(None);
+    }
+    let file = File::open(path)?;
+    if !is_private_token_file(&file.metadata()?) {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.take(65).read_to_end(&mut bytes)?;
+    let token = std::str::from_utf8(&bytes).ok().map(str::trim);
+    Ok(token
+        .filter(|text| text.len() == 43 && URL_SAFE_NO_PAD.decode(text).is_ok())
+        .map(str::to_owned))
+}
+
+fn is_private_token_file(metadata: &Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.mode() & 0o077 != 0 || metadata.nlink() != 1 {
+            return false;
+        }
+    }
+    metadata.is_file() && metadata.len() <= 64
 }
 
 impl Server {
@@ -194,6 +230,7 @@ impl Server {
             })?;
         Ok(Self {
             port,
+            token,
             stopped,
             thread: Some(thread),
         })
@@ -662,6 +699,30 @@ fn body(request: &Request) -> HttpResult<&Map<String, Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn replaces_exposed_or_symlinked_api_credentials() -> Result<()> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = tempfile::tempdir()?;
+        let credentials = root.path().join("credentials");
+        let exposed = "A".repeat(43);
+        fs::write(&credentials, &exposed)?;
+        fs::set_permissions(&credentials, fs::Permissions::from_mode(0o644))?;
+        let token = read_or_create_token(&credentials)?;
+        assert_ne!(token, exposed);
+        assert_eq!(read_or_create_token(&credentials)?, token);
+
+        let symlink_target = root.path().join("other-file");
+        fs::rename(&credentials, &symlink_target)?;
+        symlink(&symlink_target, &credentials)?;
+        let new_token = read_or_create_token(&credentials)?;
+        assert_ne!(new_token, token);
+        assert_eq!(fs::read_to_string(&symlink_target)?, token);
+        assert!(is_private_token_file(&fs::symlink_metadata(&credentials)?));
+        Ok(())
+    }
 
     fn fetch(
         address: &str,
