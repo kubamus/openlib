@@ -18,6 +18,13 @@
       assert(initial.tracks.length === 0, 'Smoke test catalog must start empty.');
       await until(() => document.querySelector('[data-ui=demo]'), 'Demo action did not render');
       assert(document.querySelector('#collection-title').textContent === 'All tracks', 'Workspace did not initialize.');
+      const dropOverlay = document.querySelector('#drop-overlay');
+      const setDragState = detail => window.dispatchEvent(new CustomEvent('openlib:drag-state', { detail }));
+      assert(dropOverlay.hidden, 'The import overlay should be hidden at startup.');
+      setDragState(true);
+      assert(!dropOverlay.hidden, 'A native file drag should reveal the import overlay.');
+      setDragState(false);
+      assert(dropOverlay.hidden, 'Leaving a native file drag should hide the import overlay.');
       document.querySelector('#import').click();
       assert(document.querySelector('#dialog [data-ui=import-tags-json]'), 'The Import menu should offer JSON tags.');
       document.querySelector('#dialog [data-close]').click();
@@ -54,6 +61,17 @@
 
       document.querySelector('[data-ui=demo]').click();
       await until(() => document.querySelectorAll('#tracks [data-play]').length === 10, 'Demo tracks did not render');
+      assert(document.querySelector('#track-head-row [data-key="audioSpecs"]')?.textContent === 'Audio specs',
+        'The Audio specs column should be shown by default.');
+      await until(() => {
+        const cells = [...document.querySelectorAll('#tracks [data-column="audioSpecs"]')];
+        return cells.length === 10 && cells.every(cell => cell.textContent === 'WAV (PCM) · 16-bit · 22.05 kHz');
+      }, 'Track rows did not show their source audio specs');
+      const audioSpecsSort = document.querySelector('[data-sort=audioSpecs]');
+      audioSpecsSort.click();
+      assert(audioSpecsSort.closest('th').getAttribute('aria-sort') === 'ascending', 'Audio specs should sort ascending.');
+      audioSpecsSort.click();
+      assert(audioSpecsSort.closest('th').getAttribute('aria-sort') === 'descending', 'Audio specs should sort descending.');
       const { tracks } = await openlib.run('state');
       assert(tracks.length === 10, 'The demo should contain ten persisted tracks.');
       document.querySelector('#manage-tags').click();
@@ -83,8 +101,12 @@
       prepFilter.dispatchEvent(new Event('change'));
       assert(document.querySelectorAll('#tracks tr[data-id]').length === tracks.filter(track => !track.cues?.length).length,
         'The prep status selector should filter the track list.');
-      prepFilter.value = 'all';
-      prepFilter.dispatchEvent(new Event('change'));
+      const clearFilters = document.querySelector('#clear-filters');
+      assert(!clearFilters.hidden, 'Active prep filters should show a clear action.');
+      clearFilters.click();
+      await until(() => prepFilter.value === 'all' && clearFilters.hidden &&
+        document.querySelectorAll('#tracks tr[data-id]').length === tracks.length,
+      'Clearing filters should restore all tracks and reset the prep selector');
       const selectAll = document.querySelector('#select-all');
       const collection = document.querySelector('#main-canvas');
       const selectAllKey = () => new KeyboardEvent('keydown', { key: 'a', metaKey: true, bubbles: true, cancelable: true });
@@ -92,9 +114,21 @@
       collection.dispatchEvent(trackShortcut);
       assert(trackShortcut.defaultPrevented && selectAll.checked, 'Command+A should select the visible tracks.');
       assert(document.querySelectorAll('#tracks input[data-check]:checked').length === 10, 'Command+A missed a track.');
+      document.querySelector('#selection-actions').click();
+      document.querySelector('[data-ui=copy-song-titles]').click();
+      await until(() => document.querySelector('#toast').textContent === 'Copied 10 song titles',
+        'Copying selected song titles did not succeed');
+      assert(selectAll.checked, 'Copying song titles should keep the selection.');
       selectAll.click();
 
       const search = document.querySelector('#search');
+      search.value = 'zz-no-matching-track';
+      search.dispatchEvent(new Event('input'));
+      assert(document.querySelectorAll('#tracks tr[data-id]').length === 0, 'A nonmatching search should filter out all tracks.');
+      search.value = tracks[0].title;
+      search.dispatchEvent(new Event('input'));
+      assert(document.querySelector(`#tracks tr[data-id="${tracks[0].id}"]`), 'Editing the search should show the matching track.');
+      clearFilters.click();
       search.focus();
       search.value = 'Test search';
       search.setSelectionRange(1, 1);
@@ -151,6 +185,8 @@
       const keyHandle = keyColumn.querySelector('.track-column-resize');
       const layoutKey = 'openlib.trackTable.v1';
       const storedLayout = localStorage.getItem(layoutKey);
+      const trackList = document.querySelector('#track-list');
+      const originalListWidth = trackList.style.width;
       try {
         const width = keyColumn.getBoundingClientRect().width;
         const key = width > 800 ? 'ArrowLeft' : 'ArrowRight';
@@ -162,7 +198,18 @@
         badge.textContent = 'A-flat major';
         assert(badge.getBoundingClientRect().right < badge.parentElement.getBoundingClientRect().right,
           'A long key badge should stay inside its column.');
+        const titleHandle = document.querySelector('[data-key="title"] .track-column-resize');
+        titleHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+        assert(JSON.parse(localStorage.getItem(layoutKey)).widths.title, 'Title should have a saved width.');
+        trackList.style.width = '1800px';
+        const trackTable = document.querySelector('#track-table');
+        assert(trackTable.getBoundingClientRect().width >= trackList.clientWidth - 14,
+          'The table should fill a wider window after the title column is resized.');
+        trackList.style.width = '400px';
+        assert(trackList.scrollWidth > trackList.clientWidth,
+          'The table should scroll horizontally when its columns exceed the available width.');
       } finally {
+        trackList.style.width = originalListWidth;
         if (storedLayout === null) localStorage.removeItem(layoutKey);
         else localStorage.setItem(layoutKey, storedLayout);
       }
@@ -178,6 +225,39 @@
       const trackForm = () => document.querySelector('#track-form');
       const inspector = document.querySelector('#inspector');
       assert(!inspector.hidden && trackForm()?.dataset.trackId === track.id, 'Play should show details for the playing track.');
+      await until(() => document.querySelector('#inspector-audio-specs')?.textContent === 'WAV (PCM) · 16-bit · 22.05 kHz',
+        'Track details should show the audio file’s source specs');
+      inspector.querySelector('[data-ui=spectrogram]').click();
+      await until(() => {
+        const chart = document.querySelector('.spectrogram canvas');
+        if (!chart) return false;
+        const bounds = chart.getBoundingClientRect();
+        if (getComputedStyle(chart.closest('dialog')).opacity !== '1' ||
+          document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2) !== chart) return false;
+        const rgba = chart.getContext('2d').getImageData(0, 0, chart.width, chart.height).data;
+        return rgba.some((level, offset) => offset % 4 === 0 && level > 40);
+      }, 'Spectrogram did not show frequency content');
+      assert(document.querySelector('.spectrogram-frequencies span').textContent.includes('kHz'),
+        'Spectrogram should label the frequency axis.');
+      assert(document.querySelector('#spectrogram-track-specs').textContent === 'WAV (PCM) · 16-bit · 22.05 kHz',
+        'Spectrogram should show file specs beside the track title.');
+      const plot = document.querySelector('.spectrogram canvas');
+      const plotBounds = plot.getBoundingClientRect();
+      const dialogBounds = plot.closest('dialog').getBoundingClientRect();
+      plot.dispatchEvent(new PointerEvent('pointermove', {
+        clientX: plotBounds.left + plotBounds.width / 2,
+        clientY: plotBounds.top + plotBounds.height / 2,
+      }));
+      assert(document.querySelector('.spectrogram-position').textContent.includes('kHz'),
+        'Hovering should show the frequency readout.');
+      assert(plot.getBoundingClientRect().top === plotBounds.top &&
+        plot.closest('dialog').getBoundingClientRect().height === dialogBounds.height,
+        'The hover readout should leave the plot and dialog in place.');
+      plot.dispatchEvent(new PointerEvent('pointerleave'));
+      assert(document.querySelector('.spectrogram-position').textContent === '' &&
+        plot.getBoundingClientRect().top === plotBounds.top,
+        'Clearing the hover readout should leave the plot in place.');
+      document.querySelector('#dialog [data-close]').click();
       player.pause();
       inspector.querySelector('[data-ui=hide-inspector]').click();
       await until(() => inspector.hidden, 'Track details did not close before testing the double-click');
@@ -192,6 +272,22 @@
       doubleClickTitle();
       await delay(100);
       assert(!player.paused, 'Double-clicking the playing track should keep it playing.');
+
+      const menuTrigger = document.querySelector(`#tracks [data-inspect="${track.id}"]`);
+      menuTrigger.focus();
+      menuTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }));
+      const trackMenu = document.querySelector('#context-menu');
+      const trackMenuItems = () => trackMenu.querySelectorAll('[role=menuitem]');
+      await until(() => !trackMenu.hidden && document.activeElement === trackMenuItems()[0],
+        'The track context menu should focus its first action');
+      const pressMenuKey = key => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+        key, bubbles: true, cancelable: true,
+      }));
+      pressMenuKey('ArrowDown');
+      assert(document.activeElement === trackMenuItems()[1], 'Arrow Down should move to the next track action.');
+      pressMenuKey('Escape');
+      assert(trackMenu.hidden && document.activeElement.dataset.inspect === track.id,
+        'Closing the track context menu should return focus to the track.');
 
       const star = number => inspector.querySelector(`[data-rating-set="${number}"]`);
       star(4).click();

@@ -80,6 +80,19 @@ body:has(#precision-editor:not([hidden])) {
   border-radius: 4px;
   font-size: 12px;
   cursor: pointer;
+  background: var(--surface);
+  transition: background-color var(--quick) ease, border-color var(--quick) ease;
+}
+
+.precision-settings summary:hover {
+  background: var(--surface-hi);
+  border-color: var(--border-hi);
+}
+
+.precision-settings[open] summary {
+  background: var(--selected);
+  border-color: var(--accent-border);
+  color: var(--accent);
 }
 
 .precision-settings summary::-webkit-details-marker {
@@ -89,20 +102,36 @@ body:has(#precision-editor:not([hidden])) {
 .precision-settings summary::after {
   content: '⌄';
   color: var(--muted);
+  transition: transform var(--quick) var(--ease-out);
+}
+
+.precision-settings[open] summary::after {
+  transform: rotate(180deg);
+  color: var(--accent);
 }
 
 .precision-settings-panel {
   position: absolute;
-  z-index: 1;
+  z-index: 6;
   top: calc(100% + 6px);
   right: 0;
   display: grid;
   gap: 8px;
-  min-width: 168px;
+  min-width: 196px;
   padding: 10px;
   border: 1px solid var(--border-hi);
-  border-radius: 4px;
+  border-radius: 5px;
   background: var(--over);
+  box-shadow: var(--lift-3);
+}
+
+.precision-settings-panel > label:has(select) {
+  display: grid;
+  gap: 4px;
+}
+
+.precision-settings-panel > label:has(input[type="checkbox"]) {
+  cursor: pointer;
 }
 
 .precision-settings:not([open]) .precision-settings-panel {
@@ -206,8 +235,11 @@ body:has(#precision-editor:not([hidden])) {
 
 #precision-status.has-error {
   position: static;
+  display: block;
   width: auto;
   height: auto;
+  margin-top: 6px;
+  font-size: 12px;
   clip-path: none;
   white-space: normal;
   color: var(--danger);

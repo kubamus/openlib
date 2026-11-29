@@ -583,10 +583,13 @@ impl Library {
             !selected.iter().any(|track| truthy(&track["archived"])),
             "An entry has already been archived. Scan for duplicates again."
         );
-        let signatures: Vec<_> = selected
-            .iter()
-            .map(|track| track["path"].as_str().and_then(file_signature))
-            .collect();
+        let signature = |track: &Value| {
+            track["path"]
+                .as_str()
+                .map(Path::new)
+                .and_then(crate::audio::media_file_signature)
+        };
+        let signatures: Vec<_> = selected.iter().map(signature).collect();
         let matches = duplicate_groups(&selected, match_audio);
         let matched = matches
             .iter()
@@ -599,11 +602,10 @@ impl Library {
         let copy_timing = copy_timing && matched["method"] == "file";
 
         self.transaction(true, |db| {
-            for (old, signature) in selected.iter().zip(signatures) {
+            for (old, original) in selected.iter().zip(signatures) {
                 let current = require(db, Tracks, id(&old["id"])?)?;
                 ensure!(
-                    equal(old, &current)
-                        && current["path"].as_str().and_then(file_signature) == signature,
+                    equal(old, &current) && signature(&current) == original,
                     "The tracks changed during review. Scan for duplicates again."
                 );
             }

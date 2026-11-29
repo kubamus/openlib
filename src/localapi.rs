@@ -537,11 +537,6 @@ fn track_result(track: &Value) -> Value {
     )
 }
 
-fn page(items: &[Value], offset: usize, limit: usize, map: impl Fn(&Value) -> Value) -> Value {
-    let page: Vec<_> = items.iter().skip(offset).take(limit).map(map).collect();
-    json!({"items": page, "total": items.len(), "offset": offset, "limit": limit})
-}
-
 fn route(request: &Request, library: &Library) -> HttpResult<(u16, Value)> {
     let dispatch =
         |action: &str, payload: Value| library.dispatch(action, &payload).map_err(catalog_error);
@@ -579,26 +574,21 @@ fn route(request: &Request, library: &Library) -> HttpResult<(u16, Value)> {
                             .map_err(|_| bad("Use integer offset and limit values."))
                     })
             };
-            let offset = parse("offset", 0)?.max(0) as usize;
-            let limit = parse("limit", 100)?.clamp(1, 200) as usize;
-            let result = if path == "/v1/tracks" {
-                let tracks = dispatch("listTracks", json!({}))?;
-                page(
-                    tracks.as_array().map_or(&[][..], Vec::as_slice),
-                    offset,
-                    limit,
-                    track_result,
-                )
+            let offset = parse("offset", 0)?.max(0);
+            let limit = parse("limit", 100)?.clamp(1, 200);
+            let (mut items, total) = if path == "/v1/tracks" {
+                library.tracks_page(offset, limit)
             } else {
-                let state = dispatch("state", json!({}))?;
-                page(
-                    state["playlists"].as_array().map_or(&[][..], Vec::as_slice),
-                    offset,
-                    limit,
-                    Value::clone,
-                )
-            };
-            Ok((200, result))
+                library.playlists_page(offset, limit)
+            }
+            .map_err(catalog_error)?;
+            if path == "/v1/tracks" {
+                items = items.iter().map(track_result).collect();
+            }
+            Ok((
+                200,
+                json!({"items": items, "total": total, "offset": offset, "limit": limit}),
+            ))
         }
         ("POST", "/v1/playlists") => {
             let changes = playlist_changes(body(request)?)?;
@@ -635,13 +625,12 @@ fn route(request: &Request, library: &Library) -> HttpResult<(u16, Value)> {
                 return Ok((200, track_result(&updated)));
             }
             if let Some(id) = id_from_path(path, "/v1/playlists/") {
-                let state = dispatch("state", json!({}))?;
-                let current = state["playlists"]
-                    .as_array()
-                    .and_then(|items| items.iter().find(|item| item["id"] == id))
+                let current = library
+                    .playlist_by_id(id)
+                    .map_err(catalog_error)?
                     .ok_or_else(|| HttpError(404, "Playlist no longer exists.".into()))?;
                 if method == "GET" {
-                    return Ok((200, current.clone()));
+                    return Ok((200, current));
                 }
                 if current["isFolder"] == true
                     || current["smartRules"]
@@ -754,6 +743,18 @@ mod tests {
         );
         let tracks = fetch(address, "GET", "/tracks?limit=1", token, "", None)?.1;
         assert!(tracks["items"][0].get("path").is_none());
+        assert_eq!(
+            fetch(
+                address,
+                "GET",
+                "/tracks?offset=9223372036854775807&limit=1",
+                token,
+                "",
+                None
+            )?
+            .1,
+            json!({"items":[],"total":1,"offset":i64::MAX,"limit":1})
+        );
         let id = tracks["items"][0]["id"].as_str().unwrap();
         assert_eq!(
             fetch(
@@ -777,17 +778,31 @@ mod tests {
         )?;
         assert_eq!(status, 200);
         assert_eq!(track["genre"], "House");
+        let (status, playlist) = fetch(
+            address,
+            "POST",
+            "/playlists",
+            token,
+            "",
+            Some(json!({"name":"Friday","trackIds":[id]})),
+        )?;
+        assert_eq!(status, 201);
+        let playlist_id = playlist["id"].as_str().unwrap();
+        assert_eq!(
+            fetch(address, "GET", "/playlists?limit=1", token, "", None)?.1,
+            json!({"items":[playlist],"total":1,"offset":0,"limit":1})
+        );
         assert_eq!(
             fetch(
                 address,
-                "POST",
-                "/playlists",
+                "GET",
+                &format!("/playlists/{playlist_id}"),
                 token,
                 "",
-                Some(json!({"name":"Friday","trackIds":[id]}))
+                None
             )?
-            .0,
-            201
+            .1,
+            playlist
         );
         drop(api);
         let restarted = LocalApi::new(library)?;

@@ -1,6 +1,7 @@
 mod compatibility;
+mod spectrogram;
 
-use crate::library::{Library, file_signature};
+use crate::library::{FileSignature, Library, signature_from_metadata};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use lofty::{
@@ -19,17 +20,21 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     path::Path,
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
 };
 use symphonia::core::{
+    codecs::audio::well_known::*,
     errors::Error as DecodeError,
-    formats::{TrackType, probe::Hint},
+    formats::{FormatReader, TrackType, probe::Hint},
     io::MediaSourceStream,
 };
 use tempfile::NamedTempFile;
 
 const RATE: f64 = 11025.0;
 const RESOLUTION: u32 = 100;
+const MAX_ANALYSIS_SECONDS: u32 = 7200;
+const KEY_SAMPLE_SECONDS: u32 = 1800;
+const TEMPO_SAMPLE_SECONDS: u32 = 60;
 const MAX_COVER: usize = 15 * 1024 * 1024;
 const DEMO_TRACKS: [(&str, &str, &str, &str, u32, &str, u32); 10] = [
     (
@@ -131,7 +136,11 @@ pub fn metadata(path: &Path) -> Value {
         .unwrap_or_default();
     let (artist, title) = stem.split_once(" - ").unwrap_or(("", stem));
     let mut result = json!({"title": title, "artist": artist});
-    let Ok(audio) = lofty::read_from_path(path) else {
+    let Ok(audio) = Probe::open(path).and_then(|probe| {
+        probe
+            .options(ParseOptions::new().read_cover_art(false))
+            .read()
+    }) else {
         if path
             .extension()
             .and_then(|extension| extension.to_str())
@@ -170,8 +179,7 @@ pub fn metadata(path: &Path) -> Value {
         ] {
             if let Some(value) = keys
                 .iter()
-                .find_map(|key| tag.get_string(*key))
-                .filter(|value| !value.is_empty())
+                .find_map(|key| tag.get_string(*key).filter(|value| !value.is_empty()))
             {
                 result[field] = json!(value);
             }
@@ -180,10 +188,15 @@ pub fn metadata(path: &Path) -> Value {
             ("bpm", &[ItemKey::Bpm, ItemKey::IntegerBpm][..]),
             ("trackNumber", &[ItemKey::TrackNumber]),
         ] {
-            if let Some(value) = keys.iter().find_map(|key| tag.get_string(*key))
-                && let Ok(number) = value.split('/').next().unwrap_or_default().parse::<f64>()
-                && number.is_finite()
-            {
+            if let Some(number) = keys.iter().find_map(|key| {
+                tag.get_string(*key)?
+                    .split('/')
+                    .next()?
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|number| number.is_finite())
+            }) {
                 result[field] = json!(number);
             }
         }
@@ -197,7 +210,6 @@ pub fn metadata(path: &Path) -> Value {
 struct Waveform {
     rate: f64,
     bins: Vec<u8>,
-    metadata: Vec<f32>,
     count: usize,
     end: usize,
     low_alpha: f32,
@@ -214,7 +226,6 @@ impl Waveform {
         Self {
             rate,
             bins: Vec::new(),
-            metadata: Vec::new(),
             count: 0,
             end: (rate / f64::from(RESOLUTION)).ceil() as usize,
             low_alpha: (1.0 - (-TAU * 220.0 / rate).exp()) as f32,
@@ -238,9 +249,6 @@ impl Waveform {
     }
 
     fn push(&mut self, value: f32) {
-        if self.metadata.len() < (self.rate * 1800.0).round() as usize {
-            self.metadata.push(value);
-        }
         self.low_first += self.low_alpha * (value - self.low_first);
         self.low += self.low_alpha * (self.low_first - self.low);
         self.upper_first += self.upper_alpha * (value - self.upper_first);
@@ -258,8 +266,12 @@ impl Waveform {
         }
     }
 
-    fn duration(&self) -> f64 {
-        self.count as f64 / self.rate
+    fn finish(&mut self) {
+        if self.count
+            != ((self.bins.len() / 4) as f64 * self.rate / f64::from(RESOLUTION)).ceil() as usize
+        {
+            self.flush();
+        }
     }
 
     fn overview(&self) -> Vec<f64> {
@@ -277,18 +289,41 @@ impl Waveform {
     }
 }
 
+#[derive(Clone, Copy)]
+enum DecodePurpose {
+    Verify,
+    Fingerprint,
+    Analyze { sample_seconds: u32 },
+}
+
+impl DecodePurpose {
+    fn sample_seconds(self) -> u32 {
+        match self {
+            Self::Verify => 0,
+            Self::Fingerprint => KEY_SAMPLE_SECONDS,
+            Self::Analyze { sample_seconds } => sample_seconds,
+        }
+    }
+}
+
+struct DecodedAudio {
+    duration: f64,
+    rate: f64,
+    samples: Vec<f32>,
+    waveform: Option<Waveform>,
+}
+
 pub(crate) fn decode_first_audio(path: &Path) -> Result<()> {
-    decode(path, true).map(|_| ())
+    decode(path, DecodePurpose::Verify).map(|_| ())
 }
 
 pub(crate) fn fingerprint_samples(path: &Path) -> Result<(Vec<f32>, f64, f64)> {
-    let waveform = decode(path, false)?;
-    let duration = waveform.duration();
-    Ok((waveform.metadata, waveform.rate, duration))
+    let audio = decode(path, DecodePurpose::Fingerprint)?;
+    Ok((audio.samples, audio.rate, audio.duration))
 }
 
-fn decode(path: &Path, first_packet: bool) -> Result<Waveform> {
-    match decode_native(path, first_packet) {
+fn decode(path: &Path, purpose: DecodePurpose) -> Result<DecodedAudio> {
+    match decode_native(path, purpose) {
         Err(error)
             if matches!(
                 error.downcast_ref::<DecodeError>(),
@@ -297,27 +332,81 @@ fn decode(path: &Path, first_packet: bool) -> Result<Waveform> {
         {
             let temporary = tempfile::tempdir()?;
             let wave = temporary.path().join("converted.wav");
-            compatibility::convert(path, &wave, first_packet).with_context(|| {
+            let seconds = if matches!(purpose, DecodePurpose::Verify) {
+                1
+            } else {
+                MAX_ANALYSIS_SECONDS
+            };
+            compatibility::convert(path, &wave, seconds).with_context(|| {
                 format!("The native decoder does not support this audio format ({error})")
             })?;
-            decode_native(&wave, first_packet)
+            decode_native(&wave, purpose)
         }
         result => result,
     }
 }
 
-fn decode_native(path: &Path, first_packet: bool) -> Result<Waveform> {
+fn open_audio_container(path: &Path) -> Result<Box<dyn FormatReader>> {
     let stream = MediaSourceStream::new(Box::new(File::open(path)?), Default::default());
     let mut hint = Hint::new();
     if let Some(extension) = path.extension().and_then(|extension| extension.to_str()) {
         hint.with_extension(extension);
     }
-    let mut container = symphonia::default::get_probe().probe(
+    Ok(symphonia::default::get_probe().probe(
         &hint,
         stream,
         Default::default(),
         Default::default(),
-    )?;
+    )?)
+}
+
+fn audio_specs(path: &Path) -> Result<Value> {
+    let container = open_audio_container(path)?;
+    let parameters = container
+        .default_track(TrackType::Audio)
+        .and_then(|track| track.codec_params.as_ref())
+        .and_then(|params| params.audio())
+        .context("The audio format is unknown.")?;
+    let pcm = (CODEC_ID_PCM_S32LE..=CODEC_ID_PCM_F64BE_PLANAR).contains(&parameters.codec);
+    let codec = match parameters.codec {
+        CODEC_ID_FLAC => "FLAC",
+        CODEC_ID_ALAC => "ALAC",
+        CODEC_ID_MP3 => "MP3",
+        CODEC_ID_AAC => "AAC",
+        CODEC_ID_VORBIS => "Vorbis",
+        CODEC_ID_OPUS => "Opus",
+        _ if pcm => match container.format_info().short_name {
+            "wave" => "WAV (PCM)",
+            "aiff" => "AIFF (PCM)",
+            _ => "PCM",
+        },
+        _ => bail!("The audio format is unsupported."),
+    };
+    let lossless = pcm || matches!(parameters.codec, CODEC_ID_FLAC | CODEC_ID_ALAC);
+    // Lossy codecs can expose a decoder's output precision, which is not a source bit depth.
+    let bit_depth = parameters
+        .bits_per_coded_sample
+        .or(parameters.bits_per_sample)
+        .filter(|&bits| lossless && bits > 0);
+    let mut sample_rate = parameters.sample_rate.filter(|&rate| rate > 0);
+    let mut bitrate = None;
+    if (!lossless || sample_rate.is_none())
+        && let Ok(audio) = Probe::open(path)
+            .and_then(|probe| probe.options(ParseOptions::new().read_tags(false)).read())
+    {
+        let properties = audio.properties();
+        sample_rate = sample_rate.or(properties.sample_rate().filter(|&rate| rate > 0));
+        if !lossless {
+            bitrate = properties.audio_bitrate().filter(|&rate| rate > 0);
+        }
+    }
+    Ok(
+        json!({"codec": codec, "sampleRate": sample_rate, "bitDepth": bit_depth, "bitrateKbps": bitrate}),
+    )
+}
+
+fn decode_native(path: &Path, purpose: DecodePurpose) -> Result<DecodedAudio> {
+    let mut container = open_audio_container(path)?;
     let track = container
         .default_track(TrackType::Audio)
         .context("The file contains no audio track.")?;
@@ -330,10 +419,13 @@ fn decode_native(path: &Path, first_packet: bool) -> Result<Waveform> {
     let mut decoder =
         symphonia::default::get_codecs().make_audio_decoder(params, &Default::default())?;
     let mut interleaved = Vec::<f32>::new();
-    let mut waveform: Option<Waveform> = None;
-    let mut frame_position = 0usize;
-    let mut original_rate = None;
-    'packets: while let Some(packet) = container.next_packet()? {
+    let mut decoded = None;
+    let mut source_rate = 0;
+    let mut frame_count = 0usize;
+    let mut step = 1usize;
+    let mut frame_limit = 0usize;
+    let mut sample_limit = 0usize;
+    while let Some(packet) = container.next_packet()? {
         if packet.track_id != track_id {
             continue;
         }
@@ -342,43 +434,67 @@ fn decode_native(path: &Path, first_packet: bool) -> Result<Waveform> {
             Err(DecodeError::DecodeError(_)) => continue,
             Err(error) => return Err(error.into()),
         };
+        if audio.is_empty() {
+            continue;
+        }
         let rate = audio.spec().rate();
         ensure!(
-            rate > 0 && original_rate.is_none_or(|source| source == rate),
+            rate > 0 && (source_rate == 0 || source_rate == rate),
             "The audio sample rate changed during decoding."
         );
-        original_rate = Some(rate);
-        let step = (f64::from(rate) / RATE).round().max(1.0) as usize;
-        let waveform = waveform.get_or_insert_with(|| Waveform::new(f64::from(rate) / step as f64));
         let channels = audio.spec().channels().count();
         ensure!(channels > 0, "The audio track contains no channels.");
-        interleaved.resize(audio.samples_interleaved(), 0.0);
-        audio.copy_to_slice_interleaved(&mut interleaved);
-        for frame in interleaved.chunks_exact(channels) {
-            if frame_position == 0 {
+        let result = decoded.get_or_insert_with(|| {
+            source_rate = rate;
+            step = (f64::from(rate) / RATE).round().max(1.0) as usize;
+            frame_limit = (rate as usize).saturating_mul(MAX_ANALYSIS_SECONDS as usize);
+            let rate = f64::from(rate) / step as f64;
+            sample_limit = (rate * f64::from(purpose.sample_seconds())).round() as usize;
+            DecodedAudio {
+                duration: 0.0,
+                rate,
+                samples: Vec::new(),
+                waveform: matches!(purpose, DecodePurpose::Analyze { .. })
+                    .then(|| Waveform::new(rate)),
+            }
+        });
+        if matches!(purpose, DecodePurpose::Verify) {
+            break;
+        }
+        let frames = audio.frames().min(frame_limit - frame_count);
+        let start = (step - frame_count % step) % step;
+        if start < frames && (result.waveform.is_some() || result.samples.len() < sample_limit) {
+            audio.copy_to_vec_interleaved(&mut interleaved);
+            for frame in interleaved[..frames * channels]
+                .chunks_exact(channels)
+                .skip(start)
+                .step_by(step)
+            {
                 let mono = frame.iter().sum::<f32>() / channels as f32;
-                waveform.push(if mono.is_finite() {
+                let sample = if mono.is_finite() {
                     mono.clamp(-1.0, 1.0)
                 } else {
                     0.0
-                });
-                if first_packet || waveform.count >= (waveform.rate * 7200.0) as usize {
-                    break 'packets;
+                };
+                if let Some(waveform) = result.waveform.as_mut() {
+                    waveform.push(sample);
+                }
+                if result.samples.len() < sample_limit {
+                    result.samples.push(sample);
                 }
             }
-            frame_position = (frame_position + 1) % step;
+        }
+        frame_count += frames;
+        if frame_count == frame_limit {
+            break;
         }
     }
-    let mut waveform = waveform
-        .filter(|waveform| waveform.count > 0)
-        .context("The track contains no decodable audio.")?;
-    if waveform.count
-        != ((waveform.bins.len() / 4) as f64 * waveform.rate / f64::from(RESOLUTION)).ceil()
-            as usize
-    {
-        waveform.flush();
+    let mut audio = decoded.context("The track contains no decodable audio.")?;
+    audio.duration = frame_count as f64 / f64::from(source_rate);
+    if let Some(waveform) = audio.waveform.as_mut() {
+        waveform.finish();
     }
-    Ok(waveform)
+    Ok(audio)
 }
 
 fn round(value: f64, factor: f64) -> f64 {
@@ -398,7 +514,9 @@ fn array(value: &Value) -> &[Value] {
 
 fn tempo(samples: &[f32], rate: f64, hint: f64) -> Option<(f64, f64)> {
     let frame = (rate / 100.0).round().max(1.0) as usize;
-    let scan = samples.len().min((rate * 60.0).round() as usize);
+    let scan = samples
+        .len()
+        .min((rate * f64::from(TEMPO_SAMPLE_SECONDS)).round() as usize);
     let mut previous = 0.0;
     let mut envelope: Vec<f64> = samples[..scan]
         .chunks_exact(frame)
@@ -521,12 +639,16 @@ fn musical_key(samples: &[f32], rate: f64) -> Option<(String, f64)> {
     if samples.len() < 3 * WINDOW {
         return None;
     }
-    let fft = FftPlanner::new().plan_fft_forward(WINDOW);
+    static FFT: LazyLock<Arc<dyn rustfft::Fft<f32>>> =
+        LazyLock::new(|| FftPlanner::new().plan_fft_forward(WINDOW));
+    static WEIGHTS: LazyLock<Vec<f32>> = LazyLock::new(|| {
+        (0..WINDOW)
+            .map(|index| (0.5 - 0.5 * (TAU * index as f64 / (WINDOW - 1) as f64).cos()) as f32)
+            .collect()
+    });
     let mut spectrum = vec![Complex32::default(); WINDOW];
     let mut mags = vec![0.0f32; WINDOW / 2];
-    let window: Vec<f32> = (0..WINDOW)
-        .map(|index| (0.5 - 0.5 * (TAU * index as f64 / (WINDOW - 1) as f64).cos()) as f32)
-        .collect();
+    let mut scratch = vec![Complex32::default(); FFT.get_inplace_scratch_len()];
     let bin_hz = rate / WINDOW as f64;
     let lower = ((55.0 / bin_hz).round() as usize).max(2);
     let upper = ((1500.0 / bin_hz).round() as usize).min(WINDOW / 2 - 1);
@@ -538,11 +660,11 @@ fn musical_key(samples: &[f32], rate: f64) -> Option<(String, f64)> {
     for offset in offsets(samples.len(), WINDOW, 12) {
         for (output, (sample, weight)) in spectrum
             .iter_mut()
-            .zip(samples[offset..offset + WINDOW].iter().zip(&window))
+            .zip(samples[offset..offset + WINDOW].iter().zip(WEIGHTS.iter()))
         {
             *output = Complex32::new(sample * weight, 0.0);
         }
-        fft.process(&mut spectrum);
+        FFT.process_with_scratch(&mut spectrum, &mut scratch);
         for (magnitude, sample) in mags.iter_mut().zip(&spectrum) {
             *magnitude = sample.norm();
         }
@@ -628,13 +750,11 @@ fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
         .as_str()
         .context("Track could not be found.")?;
     let path = Path::new(location);
-    let signature = file_signature(path);
+    let signature = media_file_signature(path);
     ensure!(
-        signature.is_some() && path.is_file(),
+        signature.is_some(),
         "The track file is missing. Relink it before analyzing."
     );
-    let waveform = decode(path, false)
-        .with_context(|| format!("Could not decode {} for audio analysis.", path.display()))?;
     let existing_bpm = number(&track["bpm"]).unwrap_or(0.0);
     let wants = |field, default| {
         fields
@@ -644,10 +764,22 @@ fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
     let bpm_wanted = wants("bpm", existing_bpm == 0.0);
     let grid_wanted = wants("grid", array(&track["grid"]).is_empty());
     let key_wanted = wants("key", track["key"].as_str().unwrap_or_default().is_empty());
+    let sample_seconds = if key_wanted {
+        KEY_SAMPLE_SECONDS
+    } else if bpm_wanted || grid_wanted {
+        TEMPO_SAMPLE_SECONDS
+    } else {
+        0
+    };
+    let audio = decode(path, DecodePurpose::Analyze { sample_seconds })
+        .with_context(|| format!("Could not decode {} for audio analysis.", path.display()))?;
+    let waveform = audio
+        .waveform
+        .context("Audio analysis did not produce a waveform.")?;
     let mut changes = json!({"peaks": waveform.overview()});
     let hint = if bpm_wanted { 0.0 } else { existing_bpm };
     if (bpm_wanted || grid_wanted)
-        && let Some((bpm, anchor)) = tempo(&waveform.metadata, waveform.rate, hint)
+        && let Some((bpm, anchor)) = tempo(&audio.samples, audio.rate, hint)
     {
         if bpm_wanted {
             changes["bpm"] = json!(bpm);
@@ -658,10 +790,10 @@ fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
         }
     }
     if number(&track["duration"]).unwrap_or(0.0) == 0.0 {
-        changes["duration"] = json!(waveform.duration());
+        changes["duration"] = json!(audio.duration);
     }
     let mut confidence = None;
-    if key_wanted && let Some((key, score)) = musical_key(&waveform.metadata, waveform.rate) {
+    if key_wanted && let Some((key, score)) = musical_key(&audio.samples, audio.rate) {
         changes["key"] = json!(key);
         confidence = Some(score);
     }
@@ -678,7 +810,7 @@ fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
         signature,
         generation,
         &changes,
-        waveform.duration(),
+        audio.duration,
         RESOLUTION,
         &waveform.bins,
         background,
@@ -1079,37 +1211,46 @@ fn image_mime(data: &[u8]) -> Option<&'static str> {
     }
 }
 
+pub(crate) fn media_file_signature(path: &Path) -> Option<FileSignature> {
+    let metadata = path.metadata().ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    signature_from_metadata(&metadata)
+}
+
 #[derive(Clone)]
 struct Cover {
     mime: Option<&'static str>,
-    stamp: String,
-    data: Option<std::sync::Arc<str>>,
+    stamp: FileSignature,
+    data: Option<Arc<[u8]>>,
 }
 
-type Cache = VecDeque<(String, crate::library::FileSignature, Cover)>;
+type Cache = VecDeque<(String, Cover)>;
 static COVER_CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
 
-fn cover(path: &str, include_data: bool) -> Option<Cover> {
-    if !Path::new(path).is_absolute() {
+fn cover(path: &Path, include_data: bool) -> Option<Cover> {
+    if !path.is_absolute() {
         return None;
     }
-    let signature = file_signature(path)?;
+    let signature = media_file_signature(path)?;
+    let path = path.to_str()?;
     {
         let mut cache = COVER_CACHE.lock().ok()?;
-        if let Some(index) = cache.iter().position(|(cached, stamp, cover)| {
+        if let Some(index) = cache.iter().position(|(cached, cover)| {
             cached == path
-                && stamp == &signature
+                && cover.stamp == signature
                 && (!include_data || cover.mime.is_none() || cover.data.is_some())
         }) {
             let entry = cache.remove(index)?;
-            let result = entry.2.clone();
+            let result = entry.1.clone();
             cache.push_back(entry);
             return Some(result);
         }
     }
     let mut cover = Cover {
         mime: None,
-        stamp: format!("{:x}-{:x}-{:x}", signature[2], signature[3], signature[4]),
+        stamp: signature,
         data: None,
     };
     if let Ok(probe) = Probe::open(path)
@@ -1131,26 +1272,27 @@ fn cover(path: &str, include_data: bool) -> Option<Cover> {
             .min_by_key(|item| item.0);
         if let Some((_, mime, image)) = image {
             cover.mime = Some(mime);
-            if include_data {
-                cover.data = Some(STANDARD.encode(image).into());
-            }
+            cover.data = Some(Arc::from(image));
         }
     }
     if let Ok(mut cache) = COVER_CACHE.lock() {
-        // Cache stamps separately from large image buffers.
-        let total: usize = cache
-            .iter()
-            .filter_map(|entry| entry.2.data.as_ref())
-            .map(|data| data.len())
-            .sum();
-        let mut stored = cover.clone();
-        if total + stored.data.as_ref().map_or(0, |data| data.len()) > 32 * 1024 * 1024 {
-            stored.data = None;
-        }
-        cache.retain(|(cached, _, _)| cached != path);
-        cache.push_back((path.into(), signature, stored));
+        cache.retain(|(cached, _)| cached != path);
+        cache.push_back((path.into(), cover.clone()));
         if cache.len() > 256 {
             cache.pop_front();
+        }
+        let mut total: usize = cache
+            .iter()
+            .filter_map(|(_, cover)| cover.data.as_ref())
+            .map(|data| data.len())
+            .sum();
+        for (_, entry) in cache.iter_mut() {
+            if total <= 32 * 1024 * 1024 {
+                break;
+            }
+            if let Some(data) = entry.data.take() {
+                total -= data.len();
+            }
         }
     }
     Some(cover)
@@ -1160,16 +1302,48 @@ fn cover_value(cover: Option<Cover>, include_data: bool) -> Value {
     let Some(cover) = cover else {
         return json!({"hasCover": false, "mime": null, "stamp": ""});
     };
-    let mut result =
-        json!({"hasCover": cover.mime.is_some(), "mime": cover.mime, "stamp": cover.stamp});
+    let [device, inode, size, modified, changed] = cover.stamp;
+    let stamp = format!("{device:x}-{inode:x}-{size:x}-{modified:x}-{changed:x}");
+    let mut result = json!({"hasCover": cover.mime.is_some(), "mime": cover.mime, "stamp": stamp});
     if include_data && let Some(data) = cover.data {
-        result["data"] = json!(&*data);
+        result["data"] = json!(STANDARD.encode(data));
     }
     result
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn cover_bytes(path: &Path) -> Option<(&'static str, Arc<[u8]>)> {
+    let cover = cover(path, true)?;
+    Some((cover.mime?, cover.data?))
+}
+
 pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
     match action {
+        "generateSpectrogram" => {
+            let id = payload["id"].as_str().context("Track ID is required.")?;
+            spectrogram::generate(&lib.track_path(id)?)
+        }
+        "trackAudioSpecs" => {
+            let id = payload["id"].as_str().context("Track ID is required.")?;
+            audio_specs(&lib.track_path(id)?)
+        }
+        "trackAudioSpecsBatch" => {
+            let ids = payload["ids"]
+                .as_array()
+                .context("Track IDs must be a list.")?;
+            let paths = lib.track_paths(ids.iter().take(16).filter_map(Value::as_str))?;
+            let specs = paths
+                .into_iter()
+                .filter_map(|(id, path)| {
+                    let path = Path::new(&path);
+                    if !path.is_absolute() || !path.is_file() {
+                        return None;
+                    }
+                    audio_specs(path).ok().map(|specs| (id.to_owned(), specs))
+                })
+                .collect::<serde_json::Map<_, _>>();
+            Ok(Value::Object(specs))
+        }
         "analyzeTrack" => analyze(lib, payload),
         "loadDemo" => load_demo(lib, payload),
         "generateCues" | "previewCues" | "applyCuePreview" => generate_cues(lib, action, payload),
@@ -1181,7 +1355,9 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
             let include_data = payload["includeData"] == true;
             let paths = lib.track_paths([id])?;
             let mut result = cover_value(
-                paths.get(id).and_then(|path| cover(path, include_data)),
+                paths
+                    .get(id)
+                    .and_then(|path| cover(Path::new(path), include_data)),
                 include_data,
             );
             result["id"] = json!(id);
@@ -1196,7 +1372,10 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
             let mut result = serde_json::Map::new();
             for id in ids {
                 result.entry(id).or_insert_with(|| {
-                    cover_value(paths.get(id).and_then(|path| cover(path, false)), false)
+                    cover_value(
+                        paths.get(id).and_then(|path| cover(Path::new(path), false)),
+                        false,
+                    )
                 });
             }
             Ok(result.into())
@@ -1208,6 +1387,67 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_source_bit_depth_and_rate_from_a_24_bit_wave() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("24-bit.wav");
+        let mut file = File::create(&path)?;
+        file.write_all(b"RIFF")?;
+        file.write_all(&42u32.to_le_bytes())?;
+        file.write_all(b"WAVEfmt ")?;
+        file.write_all(&16u32.to_le_bytes())?;
+        file.write_all(&1u16.to_le_bytes())?; // PCM
+        file.write_all(&2u16.to_le_bytes())?;
+        file.write_all(&44_100u32.to_le_bytes())?;
+        file.write_all(&264_600u32.to_le_bytes())?;
+        file.write_all(&6u16.to_le_bytes())?;
+        file.write_all(&24u16.to_le_bytes())?;
+        file.write_all(b"data")?;
+        file.write_all(&6u32.to_le_bytes())?;
+        file.write_all(&[0; 6])?;
+        drop(file);
+        assert_eq!(
+            audio_specs(&path)?,
+            json!({"codec": "WAV (PCM)", "sampleRate": 44_100, "bitDepth": 24, "bitrateKbps": null})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn waveform_only_decode_omits_samples_without_losing_duration() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("Pulse.wav");
+        write_demo(&path, 118, 43, 0)?;
+        let audio = decode(&path, DecodePurpose::Analyze { sample_seconds: 0 })?;
+        let fingerprint = decode(&path, DecodePurpose::Fingerprint)?;
+        assert!(audio.samples.is_empty());
+        assert_eq!(audio.duration, fingerprint.duration);
+        assert!(audio.duration > 0.0);
+        assert!(
+            audio
+                .waveform
+                .is_some_and(|waveform| !waveform.bins.is_empty())
+        );
+        assert!(fingerprint.waveform.is_none());
+        assert!(!fingerprint.samples.is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn media_signatures_track_changes_to_symlink_targets() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("Pulse.wav");
+        let link = directory.path().join("Link.wav");
+        fs::write(&path, b"original")?;
+        std::os::unix::fs::symlink(&path, &link)?;
+        let original = media_file_signature(&link).context("Missing signature for linked file.")?;
+        assert_eq!(Some(original), media_file_signature(&path));
+        fs::write(&path, b"new contents")?;
+        assert_ne!(Some(original), media_file_signature(&link));
+        Ok(())
+    }
 
     #[test]
     fn explicit_reanalysis_replaces_only_requested_fields() -> Result<()> {

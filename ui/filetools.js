@@ -26,7 +26,7 @@
     return node("li", { className: "tools-result" }, control ? [text, control] : [text]);
   }
 
-  window.openFileTools = function openFileTools({ call, tracks, selectedIds = [], selectedTrackId, playlist, initialTool, onChanged }) {
+  window.openFileTools = function openFileTools({ call, tracks, selectedIds = [], selectedTrackId, playlist, initialTool, onChanged, onClose }) {
     const prior = document.getElementById("library-tools-dialog");
     if (prior?.open) return;
     prior?.remove();
@@ -42,7 +42,7 @@
     const dialog = node("dialog", { id: "library-tools-dialog" });
     const title = node("h2", { id: "file-tools-heading", textContent: "Audio files" });
     dialog.setAttribute("aria-labelledby", title.id);
-    const close = node("button", { type: "button", textContent: "Close" });
+    const close = node("button", { type: "button", className: "plain", textContent: "Close" });
     const tool = select([
       ["tags", "Write file tags"], ["rekordbox", "Write tags and ratings for Rekordbox"],
       ["organize", "Organize and rename audio"], ["relink", "Relink missing tracks"],
@@ -55,12 +55,19 @@
       ["genre", "Genre / Artist - Title"],
       ["flat", "Artist - Title"],
     ]);
-    const folder = node("button", { type: "button", textContent: "Choose folder" });
+    const folderPath = node("span", { className: "tools-folder-path", textContent: "No folder selected" });
+    const folder = node("button", { type: "button", textContent: "Choose folder…" });
     const folderLabel = node("span", { className: "form-label" });
-    const folderField = node("label", { className: "form-field" }, [folderLabel, folder]);
+    const folderRow = node("div", { className: "tools-folder-row" }, [folderPath, folder]);
+    const folderField = node("div", { className: "form-field" }, [folderLabel, folderRow]);
     const patternField = field("Folder layout", pattern);
     const note = node("p", { className: "muted" });
     const status = node("p", { className: "muted", role: "status" });
+    const setStatus = (message, error = false) => {
+      status.textContent = message;
+      status.classList.toggle("status-error", error);
+      status.classList.toggle("muted", !error);
+    };
     const results = node("ul", { className: "tools-results" });
     const preview = node("button", { type: "button", className: "primary", textContent: "Preview" });
     const confirmed = node("input", { type: "checkbox" });
@@ -102,6 +109,7 @@
       for (const control of [tool, scope, pattern, folder, confirmed]) control.disabled = busy;
       preview.disabled = busy || (!tags() && !folders[tool.value]) || !selectedScope().length;
       apply.disabled = busy || !plan || !confirmed.checked || !chosen.size;
+      apply.textContent = plan && chosen.size ? `Confirm and apply (${chosen.size})` : "Confirm and apply";
       for (const input of results.querySelectorAll("input")) input.disabled = busy;
     }
 
@@ -112,11 +120,15 @@
       check.hidden = true;
       apply.hidden = true;
       results.replaceChildren();
-      status.textContent = "";
+      setStatus("");
       folderField.hidden = tags();
       patternField.hidden = tags() || relink();
       folderLabel.textContent = relink() ? "New music folder" : "Destination";
-      folder.textContent = folders[tool.value] || "Choose folder";
+      const currentFolder = folders[tool.value];
+      folderPath.textContent = currentFolder || "No folder selected";
+      folderPath.title = currentFolder || "";
+      folderPath.classList.toggle("has-path", Boolean(currentFolder));
+      folder.textContent = currentFolder ? "Change folder…" : "Choose folder…";
       confirmLabel.data = rekordbox() ? "Update the Comment field in the original audio files"
         : relink() ? "Update the catalog to use these replacement files" : "Apply these changes to the original audio files";
       if (rekordbox()) {
@@ -134,13 +146,13 @@
     async function run(operation, handle) {
       if (busy) return;
       busy = true;
-      status.textContent = "Working…";
+      setStatus("Working…");
       sync();
       try {
         const result = await operation();
         if (dialog.open) await handle(result);
       } catch (error) {
-        status.textContent = error.message || String(error);
+        setStatus(error.message || String(error), true);
       } finally {
         busy = false;
         sync();
@@ -149,7 +161,10 @@
 
     close.addEventListener("click", () => dialog.close());
     dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
-    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      onClose?.();
+    }, { once: true });
     tool.addEventListener("change", () => {
       setScope();
       reset();
@@ -170,7 +185,7 @@
       run(() => call(tags() ? "previewTagWrite" : relink() ? "previewRelink" : "previewOrganize", payload), result => {
         plan = { payload, entries: result.entries };
         chosen = new Set(result.entries.map(entry => entry.id));
-        status.textContent = `${result.entries.length} ready · ${result.skipped.length} skipped`;
+        setStatus(`${result.entries.length} ready · ${result.skipped.length} skipped`);
         for (const entry of result.entries) {
           const checkbox = node("input", { type: "checkbox", checked: true });
           checkbox.setAttribute("aria-label", `Include ${entry.title}`);
@@ -194,9 +209,9 @@
       const payload = { ...plan.payload, entries: plan.entries.filter(entry => chosen.has(entry.id)), confirmed: true };
       run(() => call(tags() ? "applyTagWrite" : relink() ? "applyRelink" : "applyOrganize", payload), async result => {
         reset();
-        status.textContent = relink()
+        setStatus(relink()
           ? `${result.completed.length} relinked · Undo available`
-          : `${result.completed.length} completed · ${result.errors.length} failed`;
+          : `${result.completed.length} completed · ${result.errors.length} failed`, result.errors.length > 0 && !result.completed.length);
         for (const entry of result.completed) {
           const detail = entry.backup ? `Original saved to ${entry.backup}` : [entry.path, entry.warning].filter(Boolean).join(" · ");
           results.append(resultLine(entry.title, detail));
@@ -209,5 +224,6 @@
     setScope();
     reset();
     dialog.showModal();
+    tool.focus({ preventScroll: true });
   };
 })();

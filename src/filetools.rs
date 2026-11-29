@@ -1,6 +1,6 @@
 use crate::{
     audio,
-    library::{Library, file_signature},
+    library::{Library, file_signature, public_track},
 };
 use anyhow::{Context, Result, bail, ensure};
 use lofty::{
@@ -46,6 +46,13 @@ fn string(value: &Value) -> String {
 
 fn normalized(path: &Path) -> String {
     path.to_string_lossy().nfc().case_fold().collect()
+}
+
+fn catalog_paths(lib: &Library) -> Result<Vec<(String, String)>> {
+    let db = lib.connect()?;
+    let mut query = db.prepare("SELECT id, path FROM tracks ORDER BY rowid")?;
+    let paths = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(paths.collect::<rusqlite::Result<_>>()?)
 }
 
 fn safe_component(value: &str, fallback: &str) -> String {
@@ -238,33 +245,28 @@ fn preview(lib: &Library, payload: &Value, options: Option<(&Path, &[&str])>) ->
         .as_array()
         .filter(|ids| !ids.is_empty() && ids.iter().all(Value::is_string))
         .context("Select one or more tracks.")?;
-    let tracks = lib.dispatch("listTracks", &json!({}))?;
-    let tracks: HashMap<_, _> = tracks
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|track| Some((track["id"].as_str()?, track)))
+    let mut seen = HashSet::new();
+    let ids: Vec<_> = ids
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|id| seen.insert(*id))
         .collect();
+    let tracks = lib.tracks_by_id(&ids)?;
+    ensure!(
+        tracks.len() == ids.len(),
+        "A selected track is no longer in the library."
+    );
     let mut indexed: HashSet<_> = if options.is_some() {
-        tracks
-            .values()
-            .filter_map(|track| track["path"].as_str().map(Path::new))
-            .map(normalized)
+        catalog_paths(lib)?
+            .iter()
+            .map(|(_, path)| normalized(Path::new(path)))
             .collect()
     } else {
         HashSet::new()
     };
-    let mut seen = HashSet::new();
     let mut entries = Vec::new();
     let mut skipped = Vec::new();
-    for id in ids
-        .iter()
-        .filter_map(Value::as_str)
-        .filter(|id| seen.insert(*id))
-    {
-        let track = tracks
-            .get(id)
-            .context("A selected track is no longer in the library.")?;
+    for (id, track) in ids.into_iter().zip(&tracks) {
         let path = Path::new(track["path"].as_str().context("The track has no path.")?);
         let result = (|| -> Result<Value> {
             let mut entry =
@@ -611,18 +613,19 @@ fn preview_relink(lib: &Library, payload: &Value, root: &Path) -> Result<Value> 
         .filter(|ids| !ids.is_empty() && ids.iter().all(Value::is_string))
         .context("Select one or more missing tracks.")?;
     let ids: HashSet<_> = ids.iter().filter_map(Value::as_str).collect();
-    let tracks = lib.dispatch("listTracks", &json!({}))?;
-    let tracks = tracks
-        .as_array()
-        .context("The library could not be read.")?;
-    let indexed: HashSet<_> = tracks
+    let paths = catalog_paths(lib)?;
+    let indexed: HashSet<_> = paths
         .iter()
-        .filter_map(|track| track["path"].as_str())
-        .map(|path| normalized(Path::new(path)))
+        .map(|(_, path)| normalized(Path::new(path)))
         .collect();
-    let sources: Vec<_> = tracks
+    let ids: Vec<_> = paths
         .iter()
-        .filter(|track| track["id"].as_str().is_some_and(|id| ids.contains(id)))
+        .filter_map(|(id, _)| ids.contains(id.as_str()).then_some(id.as_str()))
+        .collect();
+    let sources: Vec<_> = lib
+        .tracks_by_id(&ids)?
+        .into_iter()
+        .map(public_track)
         .collect();
     let mut entries = Vec::new();
     let mut skipped = Vec::new();
@@ -677,18 +680,23 @@ fn preview_relink(lib: &Library, payload: &Value, root: &Path) -> Result<Value> 
                 .take_while(|(a, b)| a == b)
                 .count()
         };
-        let mut ranked = candidates
-            .iter()
-            .map(|(path, parts)| (matches(parts), path))
-            .collect::<Vec<_>>();
-        ranked.sort_unstable_by_key(|candidate| std::cmp::Reverse(candidate.0));
-        let (best, destination) = ranked[0];
-        if ranked.get(1).is_some_and(|(score, _)| *score == best) {
+        let mut best = 0;
+        let mut destination = None;
+        for (path, parts) in candidates {
+            let score = matches(parts);
+            if score > best {
+                best = score;
+                destination = Some(path);
+            } else if score == best {
+                destination = None;
+            }
+        }
+        let Some(destination) = destination else {
             skipped.push(skip(
                 "Multiple files share this filename and folder layout.",
             ));
             continue;
-        }
+        };
         if indexed.contains(&normalized(Path::new(destination))) {
             skipped.push(skip(
                 "The replacement file already belongs to another track.",

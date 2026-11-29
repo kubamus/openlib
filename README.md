@@ -37,6 +37,8 @@ Rekordbox XML carries supported track fields, cues and beatgrids in their standa
 
 For tracks already in Rekordbox, use **Playlist tools → Write tags and ratings for Rekordbox** in OpenLib. Preview and apply the playlist's Comment updates, then select the tracks together in Rekordbox and choose **Reload Tag**. OpenLib preserves the existing file comments and backs up each changed MP3, FLAC, or M4A. Rekordbox displays these labels and scores as text in **Comment**.
 
+To set native Rating stars in Rekordbox 6 or 7 on macOS, choose **Playlist tools → Sync star ratings to Rekordbox**. Preview the matches, quit Rekordbox, and apply. OpenLib matches existing Collection entries by full audio path, skips unrated and ambiguous tracks, and saves an encrypted database backup in its data folder under `Rekordbox Rating Backups`. This is a local database edit. Reopen Rekordbox to see the ratings.
+
 ## Build the Mac application
 
 Run `./scripts/package-macos.sh` on macOS to create `dist/OpenLib.app` for the host architecture. The script signs the app ad hoc by default. Set `OPENLIB_SIGN_IDENTITY` to use a specific signing identity or `OPENLIB_ICON` to use a custom `.icns` file.

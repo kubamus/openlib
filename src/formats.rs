@@ -294,18 +294,24 @@ fn read_csv(source: &str, base: &Path) -> Result<Documents> {
     let mut reader = csv::ReaderBuilder::new()
         .flexible(true)
         .from_reader(source.as_bytes());
-    let headers: Vec<_> = reader
-        .headers()?
-        .iter()
-        .map(|column| column.trim().to_lowercase())
-        .collect();
+    let mut headers = HashMap::<String, Vec<usize>>::new();
+    for (index, column) in reader.headers()?.iter().enumerate() {
+        headers
+            .entry(column.trim().to_lowercase())
+            .or_default()
+            .push(index);
+    }
     let mut tracks = Vec::new();
     let mut groups: Vec<(String, Vec<Value>)> = Vec::new();
     let mut indices = HashMap::new();
-    for row in reader.records() {
-        let row = row?;
-        let row: HashMap<_, _> = headers.iter().map(String::as_str).zip(row.iter()).collect();
-        let value = |key| row.get(key).copied().unwrap_or_default();
+    let mut row = csv::StringRecord::new();
+    while reader.read_record(&mut row)? {
+        let value = |key: &str| {
+            headers
+                .get(key)
+                .and_then(|indices| indices.iter().rev().find_map(|&index| row.get(index)))
+                .unwrap_or_default()
+        };
         let path = value("path");
         let path = if path.is_empty() {
             value("location")
@@ -575,7 +581,11 @@ pub fn read_library(path: &Path, format: Option<&str>) -> Result<Value> {
     } else {
         &[]
     };
-    Ok(json!({"tracks": unique, "playlists": playlists, "warnings": warnings}))
+    Ok(Value::Object(Map::from_iter([
+        ("tracks".into(), Value::Array(unique)),
+        ("playlists".into(), Value::Array(playlists)),
+        ("warnings".into(), json!(warnings)),
+    ])))
 }
 
 const EXPORT_FIELDS: &[(&str, &str)] = &[
@@ -780,21 +790,20 @@ fn export_plan<'a>(lib: &Library, payload: &'a Value) -> Result<ExportPlan<'a>> 
             .as_str()
             .context("Choose an export format.")?,
     );
+    ensure!(is_supported(format), "Unsupported format: {format}");
     let mut playlist_ids = Vec::new();
     if !payload["playlistIds"].is_null() {
         let ids = payload["playlistIds"]
             .as_array()
             .context("Choose playlists to export.")?;
         ensure!(!ids.is_empty(), "Choose at least one playlist to export.");
+        let mut seen = HashSet::new();
         for id in ids {
             let id = id
                 .as_str()
                 .filter(|id| !id.is_empty())
                 .context("Choose a playlist to export.")?;
-            ensure!(
-                !playlist_ids.contains(&id),
-                "Choose each playlist only once."
-            );
+            ensure!(seen.insert(id), "Choose each playlist only once.");
             playlist_ids.push(id);
         }
     } else if let Some(id) = payload["playlistId"].as_str().filter(|id| !id.is_empty()) {
@@ -805,13 +814,7 @@ fn export_plan<'a>(lib: &Library, payload: &'a Value) -> Result<ExportPlan<'a>> 
         supports_multiple || playlist_ids.len() < 2,
         "This format supports exporting only one playlist per file."
     );
-    let mut state = lib.dispatch("workspaceState", &json!({}))?;
-    let Value::Array(mut tracks) = state["tracks"].take() else {
-        bail!("Library tracks are unavailable.");
-    };
-    let Value::Array(mut playlists) = state["playlists"].take() else {
-        bail!("Library playlists are unavailable.");
-    };
+    let (mut tracks, mut playlists) = lib.export_catalog(&playlist_ids)?;
     if playlist_ids.is_empty() {
         tracks.retain(|track| track["archived"] != true);
     } else {
@@ -920,6 +923,8 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
         }
         "previewLibraryExport" => Ok(export_plan(lib, payload)?.summary()),
         "exportLibrary" => {
+            let path = absolute(library_path(payload)?)?;
+            lib.ensure_output_path(&path)?;
             let plan = export_plan(lib, payload)?;
             if let Some(review) = payload.get("review") {
                 ensure!(
@@ -927,7 +932,7 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
                     "The export details changed after review. Review the export again."
                 );
             }
-            plan.write(library_path(payload)?)
+            plan.write(&path)
         }
         _ => bail!("Unsupported format action: {action}"),
     }
@@ -1085,6 +1090,30 @@ mod tests {
             dispatch(&lib, "exportLibrary", &request)?;
             assert_eq!(arr(&read_library(&path, None)?["tracks"]).len(), 1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn exporting_cannot_replace_the_active_catalog_or_audio_files() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let catalog = directory.path().join("catalog.sqlite");
+        let lib = Library::open(&catalog)?;
+        let audio = directory.path().join("Track.wav");
+        fs::write(&audio, b"audio contents")?;
+        lib.dispatch("importLibraryData", &json!({"tracks": [{"path": audio}]}))?;
+        let before = lib.dispatch("state", &json!({}))?;
+        for destination in [catalog, audio.clone()] {
+            assert!(
+                dispatch(
+                    &lib,
+                    "exportLibrary",
+                    &json!({"path": destination, "format": "m3u"}),
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(fs::read(audio)?, b"audio contents");
+        assert_eq!(lib.dispatch("state", &json!({}))?, before);
         Ok(())
     }
 

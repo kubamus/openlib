@@ -35,6 +35,7 @@ Object.defineProperty(window, 'openlib', {
   value: Object.freeze({
     run: (action, payload = {}) => call('run', { action, payload }),
     pick: (options = {}) => call('pick', { options }),
+    copyText: text => call('copyText', { text }),
     audioURL: id => media + '/track/' + encodeURIComponent(id),
     coverURL: (id, stamp = '') => media + '/cover/' + encodeURIComponent(id) +
       (stamp ? '?v=' + encodeURIComponent(stamp) : ''),

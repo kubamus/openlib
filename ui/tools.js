@@ -44,8 +44,8 @@
       element("option", { value, textContent: label, selected: value === selected })));
   }
 
-  function button(text, action, primary = false) {
-    const node = element("button", { type: "button", textContent: text, className: primary ? "primary" : "" });
+  function button(text, action, primary = false, className = "") {
+    const node = element("button", { type: "button", textContent: text, className: primary ? "primary" : className });
     node.addEventListener("click", action);
     return node;
   }
@@ -98,7 +98,7 @@
   }
 
   window.openLibraryTools = function openLibraryTools({
-    call, tracks, selectedTrackId, selectedIds = [], onChanged = async () => {}, onPlay,
+    call, tracks, selectedTrackId, selectedIds = [], onChanged = async () => {}, onPlay, onClose,
     initialTool = "recipes",
   }) {
     const existing = document.getElementById("library-tools-dialog");
@@ -110,13 +110,21 @@
     const dialog = element("dialog", { id: "library-tools-dialog" });
     const heading = element("h2", { id: "library-tools-heading", textContent: "Prep & cleanup tools" });
     dialog.setAttribute("aria-labelledby", heading.id);
-    const header = element("header", {}, [heading, button("Close", () => dialog.close())]);
-    const content = element("div", { className: "tools-body" });
+    const header = element("header", {}, [heading, button("Close", () => dialog.close(), false, "plain")]);
+    const content = element("div", { id: "tools-panel", className: "tools-body" });
+    content.setAttribute("role", "tabpanel");
     const status = element("p", { className: "muted", role: "status" });
+    const setStatus = (message, error = false) => {
+      status.textContent = message;
+      status.classList.toggle("status-error", error);
+      status.classList.toggle("muted", !error);
+    };
     let activeTool = toolDefinitions.some(([id]) => id === initialTool) ? initialTool : "recipes";
     const tabButtons = [];
     const tabs = element("div", { className: "tools-tabs" }, toolDefinitions.map(([id, label]) => {
-      const tab = element("button", { type: "button", className: "tools-tab", textContent: label });
+      const tab = element("button", { type: "button", id: `tools-tab-${id}`, className: "tools-tab", textContent: label });
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-controls", "tools-panel");
       tab.dataset.toolTab = id;
       tab.addEventListener("click", () => {
         if (busy || activeTool === id) return;
@@ -127,20 +135,39 @@
       return tab;
     }));
     tabs.setAttribute("role", "tablist");
+    tabs.setAttribute("aria-label", "Preparation tools");
+    tabs.addEventListener("keydown", event => {
+      if (busy) return;
+      const idx = tabButtons.indexOf(document.activeElement);
+      if (idx < 0) return;
+      let nextIdx = -1;
+      if (event.key === "ArrowRight") nextIdx = (idx + 1) % tabButtons.length;
+      else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
+      else if (event.key === "Home") nextIdx = 0;
+      else if (event.key === "End") nextIdx = tabButtons.length - 1;
+      if (nextIdx < 0) return;
+      event.preventDefault();
+      activeTool = tabButtons[nextIdx].dataset.toolTab;
+      show();
+      tabButtons[nextIdx].focus();
+    });
     const results = element("ul", { className: "tools-results" });
     const controls = element("div", { className: "action-row" });
     dialog.append(header, element("div", { className: "tools-body" }, [
       tabs, content, controls, status, results,
     ]));
     document.body.append(dialog);
-    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      onClose?.();
+    }, { once: true });
     let generation = 0;
     let busy = false;
 
     async function run(action, payload, showResult, trigger) {
       if (busy) return;
       const view = generation;
-      status.textContent = "Working…";
+      setStatus("Working…");
       busy = true;
       trigger.disabled = true;
       tabButtons.forEach(tab => { tab.disabled = true; });
@@ -148,7 +175,7 @@
         const result = await call(action, payload);
         if (view === generation && dialog.open) await showResult(result);
       } catch (error) {
-        if (view === generation && dialog.open) status.textContent = error.message || String(error);
+        if (view === generation && dialog.open) setStatus(error.message || String(error), true);
       } finally {
         busy = false;
         trigger.disabled = false;
@@ -157,7 +184,7 @@
     }
 
     function resetResults() {
-      status.textContent = "";
+      setStatus("");
       results.replaceChildren();
       controls.querySelectorAll("[data-result-action]").forEach(node => node.remove());
     }
@@ -180,45 +207,65 @@
       const value = element("input", { type: "text" });
       const findField = field("Find", find);
       const valueField = field("Text", value);
+      const valueLabel = valueField.querySelector(".form-label");
       const fields = field("Track field", fieldSelect);
+      const hint = element("p", { className: "muted" });
       const updateForm = () => {
         findField.hidden = operation.value !== "replace";
         valueField.hidden = !["replace", "prefix", "suffix"].includes(operation.value);
         fields.hidden = operation.value === "splitArtist";
+        if (operation.value === "replace") valueLabel.textContent = "Replace with";
+        else if (operation.value === "prefix") valueLabel.textContent = "Prefix text";
+        else if (operation.value === "suffix") valueLabel.textContent = "Suffix text";
+        hint.textContent = operation.value === "splitArtist"
+          ? "Splits titles formatted as “Artist - Title” into separate Artist and Title fields."
+          : "";
+        hint.hidden = !hint.textContent;
         invalidateResults();
       };
       operation.addEventListener("change", updateForm);
       [fieldSelect, scope, find, value].forEach(item => item.addEventListener("input", invalidateResults));
-      content.append(field("Apply to", scope), field("Recipe", operation), fields, findField, valueField);
+      content.append(field("Apply to", scope), field("Recipe", operation), fields, findField, valueField, hint);
       const preview = button("Preview changes", () => {
         resetResults();
         run("previewRecipe", {
           ids: scope.value === "selection" ? selectedIds : [], operation: operation.value,
           field: fieldSelect.value, find: find.value, value: value.value,
         }, updates => {
-          status.textContent = updates.length ? `${updates.length} tracks have changes` : "No changes found";
+          setStatus(updates.length
+            ? `${updates.length} ${updates.length === 1 ? "track has" : "tracks have"} changes`
+            : "No changes found");
           const selected = new Set(updates.map(item => item.id));
+          let apply = null;
+          const syncApply = () => {
+            if (!apply) return;
+            apply.disabled = selected.size === 0;
+            apply.textContent = selected.size
+              ? `Apply to ${selected.size} ${selected.size === 1 ? "track" : "tracks"}`
+              : "Apply checked changes";
+          };
           for (const item of updates) {
             const checkbox = element("input", { type: "checkbox", checked: true });
             checkbox.setAttribute("aria-label", `Include edit to ${item.title}`);
             checkbox.addEventListener("change", () => {
               if (checkbox.checked) selected.add(item.id);
               else selected.delete(item.id);
-              apply.disabled = selected.size === 0;
+              syncApply();
             });
             const detail = Object.entries(item.changes).map(([key, after]) =>
               `${key} · ${item.before[key] || "(empty)"} → ${after || "(empty)"}`).join("  |  ");
             results.append(line(item.title, detail, checkbox));
           }
           if (!updates.length) return;
-          const apply = resultButton("Apply checked changes", () => run("applyRecipe", {
+          apply = resultButton("", () => run("applyRecipe", {
             updates: updates.filter(item => selected.has(item.id)),
           }, async result => {
             resetResults();
-            status.textContent = `${result.updated} tracks updated. Undo is available in the library.`;
+            setStatus(`${result.updated} ${result.updated === 1 ? "track" : "tracks"} updated. Undo is available in the library.`);
             await onChanged();
             dialog.close();
           }, apply));
+          syncApply();
         }, preview);
       }, true);
       controls.append(preview);
@@ -227,7 +274,11 @@
 
     function mixForm() {
       const candidates = tracks.filter(track => track.bpm > 0 && !track.archived);
-      const reference = options(candidates.map(track => [track.id, trackName(track)]), selectedTrackId);
+      const reference = options(
+        candidates.length ? candidates.map(track => [track.id, trackName(track)]) : [["", "No tracks with BPM"]],
+        selectedTrackId,
+      );
+      reference.disabled = !candidates.length;
       const tolerance = element("input", { type: "number", value: "6", min: "0.1", max: "100", step: "0.5" });
       const harmonic = element("input", { type: "checkbox", checked: true });
       content.append(field("Reference track", reference), field("BPM tolerance (%)", tolerance),
@@ -236,7 +287,9 @@
         resetResults();
         run("mixableTracks", { id: reference.value, tolerance: Number(tolerance.value),
           harmonicOnly: harmonic.checked }, matches => {
-          status.textContent = matches.length ? `${matches.length} tracks match` : "No tracks match these settings";
+          setStatus(matches.length
+            ? `${matches.length} ${matches.length === 1 ? "track matches" : "tracks match"}`
+            : "No tracks match these settings");
           for (const match of matches) {
             const play = onPlay ? button("Play", () => {
               onPlay(match.track.id);
@@ -250,7 +303,7 @@
       }, true);
       search.disabled = !candidates.length;
       [reference, tolerance, harmonic].forEach(item => item.addEventListener("input", invalidateResults));
-      if (!candidates.length) status.textContent = "Add BPM values or analyze a track to find matches.";
+      if (!candidates.length) setStatus("Add BPM values or analyze a track to find matches.");
       controls.append(search);
     }
 
@@ -275,21 +328,40 @@
       const overwrite = element("input", { type: "checkbox" });
       const template = element("div", { className: "tools-body" });
       const rows = [];
+      const unitSuffix = () => units.value === "beats" ? "beats" : "s";
+      const syncUnitLabels = () => {
+        const suffix = unitSuffix();
+        for (const entry of rows) {
+          entry.offsetLabel.textContent = `Offset (${suffix})`;
+          entry.lengthLabel.textContent = `Loop (${suffix})`;
+        }
+      };
+      units.addEventListener("change", () => {
+        syncUnitLabels();
+        invalidateResults();
+      });
       const add = button("Add marker", () => addMarker("", rows.length * 16));
       function addMarker(nameValue, offsetValue) {
         const name = element("input", { type: "text", value: nameValue });
         const offset = element("input", { type: "number", value: String(offsetValue), step: "any", required: true });
         const length = element("input", { type: "number", min: "0", step: "any", placeholder: "None" });
-        const entry = { name, offset, length };
+        const offsetField = field(`Offset (${unitSuffix()})`, offset);
+        const lengthField = field(`Loop (${unitSuffix()})`, length);
+        const entry = {
+          name, offset, length,
+          offsetLabel: offsetField.querySelector(".form-label"),
+          lengthLabel: lengthField.querySelector(".form-label"),
+        };
         const remove = button("Remove", () => {
           rows.splice(rows.indexOf(entry), 1);
           row.remove();
           add.disabled = false;
           preview.disabled = !rows.length || !eligible.length;
           invalidateResults();
-        });
+        }, false, "plain");
+        remove.setAttribute("aria-label", `Remove marker ${nameValue || rows.length + 1}`);
         const row = element("div", { className: "tools-cue-row" }, [
-          field("Name", name), field("Offset", offset), field("Loop length", length), remove,
+          field("Name", name), offsetField, lengthField, remove,
         ]);
         rows.push(entry);
         template.append(row);
@@ -302,7 +374,7 @@
       }
       const preview = button("Preview cues", () => {
         if (anchor.value === "cue" && !anchorName.value.trim()) {
-          status.textContent = "Enter the cue name to use as an anchor.";
+          setStatus("Enter the cue name to use as an anchor.", true);
           anchorName.focus();
           return;
         }
@@ -321,13 +393,21 @@
           const { entries, skipped, stamp } = result;
           const selected = new Set(entries.map(item => item.id));
           const cueCount = entries.reduce((count, item) => count + item.markers.length, 0);
-          status.textContent = `${cueCount} proposed cues across ${entries.length} tracks · ${skipped.length} skipped`;
-          const apply = entries.length ? resultButton("Apply cues to checked tracks", () =>
+          setStatus(`${cueCount} proposed ${cueCount === 1 ? "cue" : "cues"} across ${entries.length} ${entries.length === 1 ? "track" : "tracks"} · ${skipped.length} skipped`);
+          const apply = entries.length ? resultButton("", () =>
             run("applyCuePreview", { ...request, stamp, selectedIds: [...selected] }, async applied => {
               resetResults();
-              status.textContent = `${applied.generated} cues added across ${applied.updated} tracks. Undo is available in the library.`;
+              setStatus(`${applied.generated} ${applied.generated === 1 ? "cue" : "cues"} added across ${applied.updated} ${applied.updated === 1 ? "track" : "tracks"}. Undo is available in the library.`);
               if (applied.updated) await onChanged();
             }, apply)) : null;
+          const syncApply = () => {
+            if (!apply) return;
+            apply.disabled = !selected.size;
+            apply.textContent = selected.size
+              ? `Apply cues to ${selected.size} ${selected.size === 1 ? "track" : "tracks"}`
+              : "Apply cues to checked tracks";
+          };
+          syncApply();
           const items = [...entries, ...skipped];
           const pageSize = 25;
           let page = 0;
@@ -346,12 +426,12 @@
               include.addEventListener("change", () => {
                 if (include.checked) selected.add(item.id);
                 else selected.delete(item.id);
-                apply.disabled = !selected.size;
+                syncApply();
               });
               const details = item.markers.map(marker => marker.end == null
                 ? `${marker.name} at ${cueTime(marker.time)}`
                 : `${marker.name} from ${cueTime(marker.time)} to ${cueTime(marker.end)}`);
-              if (item.replaced) details.unshift(`Replaces ${item.replaced} existing cues or loops`);
+              if (item.replaced) details.unshift(`Replaces ${item.replaced} existing ${item.replaced === 1 ? "cue or loop" : "cues or loops"}`);
               const row = line(title, details.join(" · "), include);
               if (item.duration > 0) {
                 const canvas = cueWaveform(track?.peaks, item.duration, item.markers);
@@ -401,21 +481,34 @@
       content.append(field("Track requests or artist/title CSV", requests), field("Playlist name", name));
       requests.addEventListener("input", invalidateResults);
       const match = button("Match requests", () => {
+        if (!requests.value.trim()) {
+          setStatus("Paste at least one track request to match.", true);
+          requests.focus();
+          return;
+        }
         resetResults();
         run("matchSetList", { text: requests.value }, matches => {
           const choices = new Map();
-          status.textContent = `${matches.filter(item => item.track).length} of ${matches.length} requests matched`;
-          if (!matches.some(item => item.track)) {
+          const matchedCount = matches.filter(item => item.track).length;
+          setStatus(`${matchedCount} of ${matches.length} ${matches.length === 1 ? "request" : "requests"} matched`);
+          if (!matchedCount) {
             for (const item of matches) results.append(line(item.query, "No match", null));
             return;
           }
-          const save = resultButton("Create playlist", () => run("saveMatchedPlaylist", {
-            name: name.value,
-            trackIds: [...choices.entries()].sort(([first], [second]) => first - second).map(([, id]) => id),
-          }, async () => {
-            await onChanged();
-            dialog.close();
-          }, save));
+          const save = resultButton("Create playlist", () => {
+            if (!name.value.trim()) {
+              setStatus("Enter a playlist name.", true);
+              name.focus();
+              return;
+            }
+            run("saveMatchedPlaylist", {
+              name: name.value.trim(),
+              trackIds: [...choices.entries()].sort(([first], [second]) => first - second).map(([, id]) => id),
+            }, async () => {
+              await onChanged();
+              dialog.close();
+            }, save);
+          });
           matches.forEach((item, index) => {
             if (!item.track) {
               results.append(line(item.query, "No match", null));
@@ -456,6 +549,8 @@
         const isCurrent = tab.dataset.toolTab === activeTool;
         tab.classList.toggle("active", isCurrent);
         tab.setAttribute("aria-selected", String(isCurrent));
+        tab.tabIndex = isCurrent ? 0 : -1;
+        if (isCurrent) content.setAttribute("aria-labelledby", tab.id);
       }
       if (activeTool === "mix") mixForm();
       else if (activeTool === "cues") cueForm();
@@ -465,5 +560,6 @@
 
     show();
     dialog.showModal();
+    tabButtons.find(tab => tab.dataset.toolTab === activeTool)?.focus({ preventScroll: true });
   };
 })();

@@ -52,23 +52,23 @@
     <aside id="sidebar" class="sidebar" aria-label="Library navigation">
       <div class="sidebar-scroll">
         <div class="sidebar-group">
-          <h2>Library</h2>
-          <nav id="sections"></nav>
+          <h2 id="nav-library-heading">Library</h2>
+          <nav id="sections" aria-labelledby="nav-library-heading"></nav>
         </div>
         <div id="favorites-section" class="sidebar-group" hidden>
-          <div class="section-heading"><h2>Favorites</h2></div>
-          <nav id="favorites"></nav>
+          <div class="section-heading"><h2 id="nav-favorites-heading">Favorites</h2></div>
+          <nav id="favorites" aria-labelledby="nav-favorites-heading"></nav>
         </div>
         <div class="sidebar-group">
           <div class="section-heading">
-            <h2>Playlists</h2>
-            <button id="new-playlist" class="icon plain" title="New playlist, smartlist, or folder" aria-label="New playlist">＋</button>
+            <h2 id="nav-playlists-heading">Playlists</h2>
+            <button id="new-playlist" type="button" class="icon plain" title="New playlist, smartlist, or folder" aria-label="New playlist">＋</button>
           </div>
-          <nav id="playlists"></nav>
+          <nav id="playlists" aria-labelledby="nav-playlists-heading"></nav>
         </div>
         <div class="sidebar-group">
-          <h2>Maintenance</h2>
-          <nav id="maintenance"></nav>
+          <h2 id="nav-maintenance-heading">Maintenance</h2>
+          <nav id="maintenance" aria-labelledby="nav-maintenance-heading"></nav>
         </div>
       </div>
       <div class="sidebar-footer">
@@ -89,7 +89,7 @@
         </div>
         <div class="collection-actions">
           <div id="context-actions" class="context-actions"></div>
-          <button id="playlist-settings" hidden>Playlist tools ▾</button>
+          <button id="playlist-settings" type="button" hidden>Playlist tools ▾</button>
         </div>
       </div>
 
@@ -110,9 +110,10 @@
           <option value="cues">Has cues</option>
           <option value="nocues">No cues</option>
         </select>
+        <button id="clear-filters" class="plain compact-btn" type="button" data-ui="clear" hidden title="Reset search and filters">Clear filters</button>
         <button id="save-smartlist" class="plain compact-btn" type="button" hidden title="Save search, genre, and tag filters as a smart playlist">Save as smartlist</button>
         <span class="spacer"></span>
-        <button id="selection-actions" class="compact-btn" hidden>Actions</button>
+        <button id="selection-actions" type="button" class="compact-btn" hidden>Actions</button>
         <button id="table-columns-btn" class="plain compact-btn columns-toggle" type="button" title="Choose and reorder columns (or right-click the table header)" aria-label="Customize columns" aria-haspopup="dialog" aria-controls="dialog">
           <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
             <rect x="2" y="2.5" width="3.2" height="11" rx="0.8"></rect>
@@ -155,7 +156,7 @@
       <div class="now-playing">
         <button id="deck-focus" type="button" class="play-art dock-sleeve" title="Inspect loaded track" aria-label="Inspect loaded track"></button>
         <div class="deck-meta">
-          <strong id="playing-title">Nothing loaded</strong>
+          <strong id="playing-title">No track loaded</strong>
           <div class="deck-sub-row">
             <small id="playing-artist">Load a track to play it or set cues</small>
             <span id="deck-badges" class="deck-badges"></span>
@@ -166,7 +167,7 @@
       <div class="transport-cluster">
         <div class="transport">
           <button id="previous" type="button" class="icon plain" title="Play previous track and show details (⌘⌥↑)" aria-label="Play previous track and show details" aria-keyshortcuts="Meta+Alt+ArrowUp">⏮</button>
-          <button id="play" class="transport-play" title="Play / Pause (Space)" aria-label="Play">▶</button>
+          <button id="play" type="button" class="transport-play" title="Play / Pause (Space)" aria-label="Play">▶</button>
           <button id="next" type="button" class="icon plain" title="Play next track and show details (⌘⌥↓)" aria-label="Play next track and show details" aria-keyshortcuts="Meta+Alt+ArrowDown">⏭</button>
         </div>
         <div class="beat-jump" role="group" aria-label="Beat jump">
@@ -201,7 +202,7 @@
           </svg>
           <input id="volume" class="transport-slider" type="range" min="0" max="1" step=".01" value=".75" aria-label="Volume">
         </label>
-        <button id="queue" class="plain" title="Playback queue">
+        <button id="queue" type="button" class="plain" title="Playback queue">
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
             <path d="M2.5 4h11m-11 4h11m-11 4H9"></path>
           </svg>
@@ -228,14 +229,14 @@
           <output id="precision-position" aria-label="Current position" aria-live="off">0:00.000</output>
         </div>
         <div class="precision-controls">
-          <button type="button" data-precision-nudge="-0.01" aria-label="Nudge backward 10 milliseconds">−10 ms</button>
-          <button type="button" data-precision-nudge="0.01" aria-label="Nudge forward 10 milliseconds">+10 ms</button>
+          <button type="button" data-precision-nudge="-0.01" aria-label="Nudge backward 10 milliseconds" title="Nudge back 10 ms (← · Shift+← for 1 ms)">−10 ms</button>
+          <button type="button" data-precision-nudge="0.01" aria-label="Nudge forward 10 milliseconds" title="Nudge forward 10 ms (→ · Shift+→ for 1 ms)">+10 ms</button>
           <label>
             <span class="sr-only">Position in seconds</span>
-            <input id="precision-seconds" type="number" min="0" step=".001" inputmode="decimal">
+            <input id="precision-seconds" type="number" min="0" step=".001" inputmode="decimal" title="Exact position in seconds (press Enter to seek)">
             <span aria-hidden="true">s</span>
           </label>
-          <button id="precision-go" type="button">Seek</button>
+          <button id="precision-go" type="button" title="Jump to entered time (Enter)">Seek</button>
         </div>
         <div class="precision-controls">
           <label>Zoom
@@ -321,6 +322,13 @@
     </form>
   </dialog>
 
-  <div id="toast" role="status" hidden></div>
+  <div id="drop-overlay" class="drop-overlay" hidden aria-hidden="true">
+    <div class="drop-overlay-card">
+      <strong>Drop audio files to import</strong>
+      <span>MP3, WAV, FLAC, AIFF, M4A, OGG, AAC, and folders</span>
+    </div>
+  </div>
+
+  <div id="toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
 </body>
 </html>

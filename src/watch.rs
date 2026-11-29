@@ -1,7 +1,7 @@
 use crate::library::{FileSignature, Library, file_signature, is_audio};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,7 +21,6 @@ pub const ACTIONS: &[&str] = &[
 ];
 const SETTING: &str = "watchFolder";
 const INTERVAL: Duration = Duration::from_secs(3);
-const INCOMING_FIELDS: &[&str] = &["id", "artist", "title", "path", "addedAt", "missing"];
 const MAX_BATCH: usize = 20;
 
 type ObservationMap = HashMap<String, (FileSignature, Instant)>;
@@ -105,24 +104,7 @@ impl WatchFolder {
                 Ok(self.worker.status())
             }
             "watchScan" => Ok(self.worker.scan()),
-            "incomingTracks" => {
-                let tracks = self.worker.library.dispatch("listTracks", &json!({}))?;
-                let tracks = tracks.as_array().context("Invalid track list.")?;
-                Ok(Value::Array(
-                    tracks
-                        .iter()
-                        .filter(|track| track["incoming"] == true && track["archived"] != true)
-                        .map(|track| {
-                            Value::Object(
-                                INCOMING_FIELDS
-                                    .iter()
-                                    .map(|&key| (key.to_owned(), track[key].clone()))
-                                    .collect::<Map<_, _>>(),
-                            )
-                        })
-                        .collect(),
-                ))
-            }
+            "incomingTracks" => self.worker.library.incoming_tracks(),
             "reviewIncoming" => self.worker.library.dispatch(action, payload),
             _ => bail!("Unknown watch folder action: {action}"),
         }
@@ -250,7 +232,7 @@ impl Worker {
     ) -> Result<(ObservationMap, u64)> {
         let root = Path::new(config["path"].as_str().unwrap_or_default());
         ensure!(root.is_dir(), "The watched folder is unavailable.");
-        let (known, ingested) = self.library.watch_paths()?;
+        let (known, ingested) = self.library.watch_paths_in(root)?;
         let sampled = Instant::now();
         let mut observed = HashMap::new();
         let mut ready = Vec::new();
@@ -336,10 +318,15 @@ mod tests {
         let audio = inbox.join("Pulse - Dawn.wav");
         std::fs::write(&audio, wave)?;
         std::fs::write(inbox.join(".Hidden.wav"), wave)?;
+        let sibling = directory.path().canonicalize()?.join("Inbox Archive.wav");
+        library.dispatch("importLibraryData", &json!({"tracks":[{"path":sibling}]}))?;
         detector.dispatch("watchConfigure", &json!({"path":inbox}))?;
         let track = wait_for_incoming(&detector)?;
         assert_eq!(track["title"], "Dawn");
         assert_eq!(track["artist"], "Pulse");
+        let (known, _) = library.watch_paths_in(&inbox.canonicalize()?)?;
+        assert_eq!(known.len(), 1);
+        assert!(known.contains(track["path"].as_str().unwrap()));
         library.dispatch("deleteTracks", &json!({"ids":[track["id"]]}))?;
         drop(detector);
         std::fs::write(inbox.join("New.wav"), wave)?;

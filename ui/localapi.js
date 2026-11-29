@@ -20,7 +20,7 @@
     ]);
   }
 
-  window.openLocalApi = function openLocalApi({ call }) {
+  window.openLocalApi = function openLocalApi({ call, onClose }) {
     if (document.getElementById("local-api-dialog")?.open) return;
     if (!document.getElementById("local-api-style")) {
       document.head.append(node("link", { id: "local-api-style", rel: "stylesheet", href: "localapi.css" }));
@@ -32,6 +32,11 @@
     const endpoint = node("code");
     const status = node("p", { className: "muted", role: "status" });
     const notice = node("p", { className: "muted", role: "status" });
+    const setNotice = (message, error = false) => {
+      notice.textContent = message;
+      notice.classList.toggle("status-error", error);
+      notice.classList.toggle("muted", !error);
+    };
     const token = node("input", { type: "text", readOnly: true, autocomplete: "off", spellcheck: false });
     const tokenField = field("API token", token);
     tokenField.hidden = true;
@@ -48,11 +53,11 @@
       tokenField.hidden = false;
       try {
         await navigator.clipboard.writeText(result.token);
-        notice.textContent = "API token copied.";
+        setNotice("API token copied.");
       } catch {
         token.focus();
         token.select();
-        notice.textContent = "Press your system copy shortcut to copy the selected token.";
+        setNotice("Press your system copy shortcut to copy the selected token.");
       }
     }));
 
@@ -66,6 +71,9 @@
     function render(value) {
       state = value;
       port.value = String(state.port || (state.url ? new URL(state.url).port : 49312));
+      const hasError = Boolean(state.error);
+      status.classList.toggle("status-error", hasError);
+      status.classList.toggle("muted", !hasError);
       status.textContent = state.error || (state.running ? "Running on this computer" : "Disabled");
       endpoint.textContent = state.url;
       endpoint.hidden = !state.running;
@@ -92,12 +100,12 @@
     async function run(task) {
       if (busy) return;
       busy = true;
-      notice.textContent = "";
+      setNotice("");
       updateControls();
       try {
         await task();
       } catch (error) {
-        notice.textContent = error.message || String(error);
+        setNotice(error.message || String(error), true);
       } finally {
         busy = false;
         updateControls();
@@ -126,9 +134,14 @@
       ]),
     );
     document.body.append(dialog);
-    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      onClose?.();
+    }, { once: true });
     updateControls();
     dialog.showModal();
-    run(async () => render(await call("localApiStatus")));
+    run(async () => render(await call("localApiStatus"))).then(() => {
+      if (dialog.open) toggle.focus({ preventScroll: true });
+    });
   };
 })();

@@ -18,6 +18,9 @@ use std::{
     },
     time::Duration,
 };
+pub(crate) use values::public_track;
+pub(crate) use values::signature_from_metadata;
+pub(crate) use values::unique_ids as unique_track_ids;
 use values::*;
 pub use values::{FileSignature, file_signature, is_audio, path};
 
@@ -181,7 +184,7 @@ impl Library {
                 generation == self.analysis_generation()
                     && current["path"] == path
                     && signature.is_some()
-                    && file_signature(path) == signature,
+                    && crate::audio::media_file_signature(Path::new(path)) == signature,
                 "Track source changed during analysis. Try again."
             );
             let mut updates = Object::new();
@@ -304,6 +307,103 @@ impl Library {
         Ok(paths)
     }
 
+    pub(crate) fn tracks_by_id(&self, ids: &[&str]) -> Result<Vec<Value>> {
+        self.transaction(false, |db| load_tracks_by_id(db, ids))
+    }
+
+    pub(crate) fn incoming_tracks(&self) -> Result<Value> {
+        let db = self.connect()?;
+        let tracks = read_rows(
+            &db,
+            "SELECT json_object(
+                'id', id, 'path', path, 'artist', json_extract(data, '$.artist'),
+                'title', json_extract(data, '$.title'), 'addedAt', json_extract(data, '$.addedAt')
+             ) FROM tracks
+             WHERE json_type(data, '$.incoming') = 'true'
+               AND json_type(data, '$.archived') IS NOT 'true'
+             ORDER BY rowid",
+            [],
+        )?;
+        Ok(Value::Array(tracks.into_iter().map(public_track).collect()))
+    }
+
+    pub(crate) fn lightweight_tracks(&self) -> Result<Vec<Value>> {
+        load_tracks(&self.connect()?, None, false)
+    }
+
+    pub(crate) fn tracks_page(&self, offset: i64, limit: i64) -> Result<(Vec<Value>, i64)> {
+        self.transaction(false, |db| {
+            let total = db.query_row("SELECT COUNT(*) FROM tracks", [], |row| row.get(0))?;
+            if offset >= total {
+                return Ok((Vec::new(), total));
+            }
+            let tracks = read_rows(
+                db,
+                "SELECT json_remove(data, '$.peaks', '$.waveform')
+                 FROM tracks ORDER BY rowid LIMIT ? OFFSET ?",
+                params![limit, offset],
+            )?;
+            Ok((tracks.into_iter().map(public_track).collect(), total))
+        })
+    }
+
+    pub(crate) fn playlists_page(&self, offset: i64, limit: i64) -> Result<(Vec<Value>, i64)> {
+        self.transaction(false, |db| {
+            let total = db.query_row("SELECT COUNT(*) FROM playlists", [], |row| row.get(0))?;
+            if offset >= total {
+                return Ok((Vec::new(), total));
+            }
+            let mut playlists = read_rows(
+                db,
+                "SELECT data FROM playlists ORDER BY rowid LIMIT ? OFFSET ?",
+                params![limit, offset],
+            )?;
+            resolve_playlist_members(db, &mut playlists)?;
+            Ok((playlists, total))
+        })
+    }
+
+    pub(crate) fn playlist_by_id(&self, id: &str) -> Result<Option<Value>> {
+        self.transaction(false, |db| {
+            let mut playlist = one(db, Playlists, id)?;
+            if let Some(playlist) = &mut playlist {
+                resolve_playlist_members(db, std::slice::from_mut(playlist))?;
+            }
+            Ok(playlist)
+        })
+    }
+
+    pub(crate) fn export_catalog(&self, playlist_ids: &[&str]) -> Result<(Vec<Value>, Vec<Value>)> {
+        self.transaction(false, |db| {
+            let mut playlists = rows(db, Playlists)?;
+            if playlist_ids.is_empty() {
+                let tracks = load_tracks(db, None, false)?;
+                populate_playlist_members(&tracks, &mut playlists);
+                return Ok((tracks, playlists));
+            }
+
+            let selected: HashSet<_> = playlist_ids.iter().copied().collect();
+            if playlists.iter().any(|playlist| {
+                selected.contains(playlist["id"].as_str().unwrap_or_default())
+                    && playlist["smartRules"].is_array()
+            }) {
+                let tracks = load_tracks(db, None, false)?;
+                populate_playlist_members(&tracks, &mut playlists);
+                return Ok((tracks, playlists));
+            }
+
+            let track_ids: HashSet<_> = playlists
+                .iter()
+                .filter(|playlist| selected.contains(playlist["id"].as_str().unwrap_or_default()))
+                .filter_map(|playlist| playlist["trackIds"].as_array())
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let tracks = load_tracks_by_id(db, &track_ids.into_iter().collect::<Vec<_>>())?;
+            Ok((tracks.into_iter().map(public_track).collect(), playlists))
+        })
+    }
+
     pub fn dispatch(&self, action: &str, payload: &Value) -> Result<Value> {
         ensure!(payload.is_object(), "A payload object is required.");
         match action {
@@ -350,7 +450,7 @@ impl Library {
                     }
                     _ => {}
                 }
-                Ok(json!(tracks))
+                Ok(Value::Array(tracks))
             }
             "getTablePreferences" => Ok(table_preferences(
                 &self.get_setting(TABLE_PREFERENCES)?.unwrap_or_default(),
@@ -463,9 +563,17 @@ fn migrate_energy(db: &Connection) -> Result<()> {
 }
 
 fn rows(db: &Connection, table: Table) -> Result<Vec<Value>> {
-    let mut statement = db.prepare(&format!("SELECT data FROM {} ORDER BY rowid", table.name()))?;
+    read_rows(
+        db,
+        &format!("SELECT data FROM {} ORDER BY rowid", table.name()),
+        [],
+    )
+}
+
+fn read_rows(db: &Connection, query: &str, params: impl rusqlite::Params) -> Result<Vec<Value>> {
+    let mut statement = db.prepare(query)?;
     let mut result = Vec::new();
-    let mut rows = statement.query([])?;
+    let mut rows = statement.query(params)?;
     while let Some(row) = rows.next()? {
         let data: String = row.get(0)?;
         result.push(serde_json::from_str(&data)?);
@@ -616,6 +724,21 @@ fn public_tracks(db: &Connection, track_id: Option<&str>) -> Result<Vec<Value>> 
     load_tracks(db, track_id, true)
 }
 
+fn load_tracks_by_id(db: &Connection, ids: &[&str]) -> Result<Vec<Value>> {
+    let mut query =
+        db.prepare("SELECT json_remove(data, '$.peaks', '$.waveform') FROM tracks WHERE id = ?")?;
+    let mut tracks = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Some(track) = query
+            .query_row([id], |row| row.get::<_, String>(0))
+            .optional()?
+        {
+            tracks.push(serde_json::from_str(&track)?);
+        }
+    }
+    Ok(tracks)
+}
+
 fn load_tracks(
     db: &Connection,
     track_id: Option<&str>,
@@ -688,7 +811,47 @@ fn track_overviews(db: &Connection, payload: &Value) -> Result<Value> {
 fn state(db: &Connection, include_overview: bool) -> Result<Value> {
     let tracks = load_tracks(db, None, include_overview)?;
     let mut playlists = rows(db, Playlists)?;
-    for playlist in &mut playlists {
+    populate_playlist_members(&tracks, &mut playlists);
+    let can_undo: bool =
+        db.query_row("SELECT EXISTS(SELECT 1 FROM history)", [], |row| row.get(0))?;
+    Ok(Value::Object(Object::from_iter([
+        ("tracks".into(), Value::Array(tracks)),
+        ("playlists".into(), Value::Array(playlists)),
+        ("canUndo".into(), Value::Bool(can_undo)),
+    ])))
+}
+
+fn resolve_playlist_members(db: &Connection, playlists: &mut [Value]) -> Result<()> {
+    let mut rules = playlists
+        .iter()
+        .filter_map(|playlist| playlist["smartRules"].as_array())
+        .peekable();
+    if rules.peek().is_none() {
+        return Ok(());
+    }
+    // Legacy smart playlists may name fields outside the current UI's rule
+    // editor. Only compute waveform and file state when those rules need it.
+    let needs_public_tracks = rules.flatten().any(|rule| {
+        matches!(
+            rule["field"].as_str(),
+            Some("peaks" | "waveform" | "waveformVersion" | "missing")
+        )
+    });
+    let tracks = if needs_public_tracks {
+        load_tracks(db, None, true)?
+    } else {
+        read_rows(
+            db,
+            "SELECT json_remove(data, '$.peaks', '$.waveform') FROM tracks ORDER BY rowid",
+            [],
+        )?
+    };
+    populate_playlist_members(&tracks, playlists);
+    Ok(())
+}
+
+fn populate_playlist_members(tracks: &[Value], playlists: &mut [Value]) {
+    for playlist in playlists {
         if let Some(rules) = playlist["smartRules"].as_array() {
             let any = playlist["match"] == "any";
             let members: Vec<_> = tracks
@@ -708,14 +871,31 @@ fn state(db: &Connection, include_overview: bool) -> Result<Value> {
             playlist["trackIds"] = json!(members);
         }
     }
-    let can_undo: bool =
-        db.query_row("SELECT EXISTS(SELECT 1 FROM history)", [], |row| row.get(0))?;
-    Ok(json!({"tracks": tracks, "playlists": playlists, "canUndo": can_undo}))
 }
 
-// Preserve first-seen group order and only hash files whose sizes collide.
-fn duplicate_groups(tracks: &[Value], audio: bool) -> Vec<Value> {
+fn file_hash(path: &str, size: u64, bytes: u64) -> Option<[u8; 32]> {
     use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let file = File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() != size {
+        return None;
+    }
+    let stamp = signature_from_metadata(&metadata)?;
+    let mut hasher = Sha256::new();
+    let mut reader = file.take(bytes);
+    if std::io::copy(&mut reader, &mut hasher).ok()? != bytes
+        || signature_from_metadata(&reader.get_ref().metadata().ok()?)? != stamp
+    {
+        return None;
+    }
+    Some(hasher.finalize().into())
+}
+
+// Preserve first-seen group order. Confirm any prefix matches with a full hash.
+fn duplicate_groups(tracks: &[Value], audio: bool) -> Vec<Value> {
+    const SAMPLE_BYTES: u64 = 64 * 1024;
     let mut fields = HashMap::<_, Vec<_>>::new();
     let mut sizes = HashMap::<_, Vec<_>>::new();
     for (index, track) in tracks.iter().enumerate() {
@@ -734,24 +914,31 @@ fn duplicate_groups(tracks: &[Value], audio: bool) -> Vec<Value> {
             sizes.entry(info.len()).or_default().push(index);
         }
     }
+    let hash_groups = |indices: Vec<usize>, size, bytes| {
+        let mut hashes = HashMap::<_, Vec<_>>::new();
+        for index in indices {
+            if let Some(path) = tracks[index]["path"].as_str()
+                && let Some(hash) = file_hash(path, size, bytes)
+            {
+                hashes.entry(hash).or_default().push(index);
+            }
+        }
+        hashes.into_values().filter(|bucket| bucket.len() > 1)
+    };
     let buckets: Vec<_> = sizes
-        .into_values()
-        .filter(|bucket| bucket.len() > 1)
+        .into_iter()
+        .filter(|(_, bucket)| bucket.len() > 1)
         .collect();
     let mut exact: Vec<_> = buckets
         .into_par_iter()
-        .flat_map_iter(|bucket| {
-            let mut hashes = HashMap::<_, Vec<_>>::new();
-            for index in bucket {
-                let path = tracks[index]["path"].as_str().unwrap_or_default();
-                if let Ok(mut file) = File::open(path) {
-                    let mut hasher = Sha256::new();
-                    if std::io::copy(&mut file, &mut hasher).is_ok() {
-                        hashes.entry(hasher.finalize()).or_default().push(index);
-                    }
-                }
+        .flat_map_iter(|(size, bucket)| {
+            let prefixes = hash_groups(bucket, size, size.min(SAMPLE_BYTES));
+            if size <= SAMPLE_BYTES {
+                return prefixes.collect::<Vec<_>>();
             }
-            hashes.into_values().filter(|bucket| bucket.len() > 1)
+            prefixes
+                .flat_map(|candidates| hash_groups(candidates, size, size))
+                .collect()
         })
         .collect();
     exact.sort_unstable_by_key(|group| group[0]);

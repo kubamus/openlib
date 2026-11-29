@@ -580,7 +580,10 @@
         setStatus(error.message, true);
       }
     };
-    editGridButton.onclick = () => editGrid?.(state.track);
+    editGridButton.onclick = () => {
+      settings.open = false;
+      editGrid?.(state.track);
+    };
     zoom.onchange = () => { center(deckTime()); scheduleDraw(); };
     grid.onchange = () => {
       gridLegend.hidden = !grid.checked || !segments.length;

@@ -15,10 +15,50 @@ struct TrackTags {
 
 impl Library {
     pub fn watch_paths(&self) -> Result<(HashSet<String>, WatchSignatures)> {
+        self.watch_paths_between("", None)
+    }
+
+    pub(crate) fn watch_paths_in(&self, root: &Path) -> Result<(HashSet<String>, WatchSignatures)> {
+        let mut lower = path_string(root)?;
+        let separator = std::path::MAIN_SEPARATOR;
+        if !lower.ends_with(separator) {
+            lower.push(separator);
+        }
+        // Under SQLite's binary collation, incrementing the trailing separator
+        // gives an exclusive upper bound for paths with this folder prefix.
+        let upper = format!(
+            "{}{}",
+            &lower[..lower.len() - 1],
+            char::from(separator as u8 + 1)
+        );
+        self.watch_paths_between(&lower, Some(&upper))
+    }
+
+    fn watch_paths_between(
+        &self,
+        lower: &str,
+        upper: Option<&str>,
+    ) -> Result<(HashSet<String>, WatchSignatures)> {
         self.transaction(false, |db| {
-            let known = known_paths(db)?;
-            let mut statement = db.prepare("SELECT path, signature FROM watch_ingested")?;
-            let mut rows = statement.query([])?;
+            let (tracks, watched) = if upper.is_some() {
+                (
+                    "SELECT path FROM tracks WHERE path >= ?1 AND path < ?2",
+                    "SELECT path, signature FROM watch_ingested WHERE path >= ?1 AND path < ?2",
+                )
+            } else {
+                (
+                    "SELECT path FROM tracks",
+                    "SELECT path, signature FROM watch_ingested",
+                )
+            };
+            let bounds = [lower, upper.unwrap_or_default()];
+            let bounds = if upper.is_some() { &bounds[..] } else { &[] };
+            let mut statement = db.prepare(tracks)?;
+            let known = statement
+                .query_map(rusqlite::params_from_iter(bounds), |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut statement = db.prepare(watched)?;
+            let mut rows = statement.query(rusqlite::params_from_iter(bounds))?;
             let mut ingested = HashMap::new();
             while let Some(row) = rows.next()? {
                 let encoded: String = row.get(1)?;
@@ -331,12 +371,6 @@ fn filename_key(name: &str) -> String {
     fold(&name.nfc().collect::<String>())
 }
 
-fn known_paths(db: &Connection) -> Result<HashSet<String>> {
-    let mut statement = db.prepare("SELECT path FROM tracks")?;
-    let rows = statement.query_map([], |row| row.get(0))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
 fn file_sources(inputs: &[Value]) -> (BTreeSet<String>, usize, Vec<Value>) {
     let mut seen = BTreeSet::new();
     let mut skipped = 0;
@@ -359,7 +393,11 @@ fn file_sources(inputs: &[Value]) -> (BTreeSet<String>, usize, Vec<Value>) {
         if file.is_dir() {
             for entry in walkdir::WalkDir::new(&file).min_depth(1) {
                 match entry {
-                    Ok(entry) if is_audio(entry.path()) && entry.path().is_file() => {
+                    Ok(entry)
+                        if is_audio(entry.path())
+                            && (entry.file_type().is_file()
+                                || entry.file_type().is_symlink() && entry.path().is_file()) =>
+                    {
                         if let Err(error) = add(entry.path()) {
                             errors.push(json!({"path": entry.path(), "error": error.to_string()}));
                         }
@@ -405,6 +443,8 @@ fn import_playlists(
     let mut remaining: Vec<_> = playlists.iter().collect();
     let mut imported = HashMap::<String, (Value, Value)>::new();
     let mut occurrences = HashMap::<String, usize>::new();
+    let mut path_ids = HashMap::<&str, Option<String>>::new();
+    let mut lookup = db.prepare("SELECT id FROM tracks WHERE path = ?")?;
     let mut result = PlaylistImportResult::default();
     let existing: HashMap<_, _> = if let Some(source) = source.filter(|_| !playlists.is_empty()) {
         rows(db, Playlists)?
@@ -437,8 +477,17 @@ fn import_playlists(
                 .cloned()
                 .collect();
             for path in optional_list(values.get("paths"), "Paths")? {
-                if let Some(track) = by_path(db, &catalog_path(path)?)? {
-                    members.push(id(&track["id"])?.to_owned());
+                let reference = path.as_str().context("Choose a local file or folder.")?;
+                let track = match path_ids.entry(reference) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                        lookup
+                            .query_row([catalog_path(path)?], |row| row.get(0))
+                            .optional()?,
+                    ),
+                };
+                if let Some(track_id) = track {
+                    members.push(track_id.clone());
                 } else {
                     result.warnings.push(format!(
                         "Playlist reference is missing from the catalog: {}",

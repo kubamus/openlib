@@ -4,18 +4,7 @@ use rusqlite::OpenFlags;
 impl Library {
     pub(super) fn backup(&self, target: &Value) -> Result<Value> {
         let destination = path(target)?;
-        ensure!(
-            !same_file(&destination, &self.db_path),
-            "Choose a backup path outside the active database."
-        );
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let mut sidecar = self.db_path.as_os_str().to_os_string();
-            sidecar.push(suffix);
-            ensure!(
-                !same_file(&destination, Path::new(&sidecar)),
-                "Choose a different backup path."
-            );
-        }
+        self.ensure_output_path(&destination)?;
         let parent = destination.parent().context("Choose a backup file path.")?;
         fs::create_dir_all(parent)?;
         let temporary = tempfile::NamedTempFile::new_in(parent)?;
@@ -33,6 +22,27 @@ impl Library {
         temporary.as_file().sync_all()?;
         temporary.persist(&destination)?;
         Ok(json!({"path": destination}))
+    }
+
+    pub(crate) fn ensure_output_path(&self, destination: &Path) -> Result<()> {
+        let destination = path(&json!(path_string(destination)?))?;
+        ensure!(
+            !same_file(&destination, &self.db_path),
+            "Choose a destination outside the active database."
+        );
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = self.db_path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            ensure!(
+                !same_file(&destination, Path::new(&sidecar)),
+                "Choose a destination outside the active database."
+            );
+        }
+        ensure!(
+            !destination.is_file() || !is_audio(&destination),
+            "Choose a destination that will leave the existing audio file intact."
+        );
+        Ok(())
     }
 
     pub(super) fn restore(&self, source: &Value) -> Result<Value> {

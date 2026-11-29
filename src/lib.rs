@@ -5,6 +5,8 @@ mod formats;
 mod history;
 pub mod library;
 mod localapi;
+#[cfg(target_os = "macos")]
+mod rekordbox;
 mod tools;
 mod watch;
 
@@ -48,12 +50,24 @@ impl Backend {
         match action {
             "previewTagWrite" | "applyTagWrite" | "previewOrganize" | "applyOrganize"
             | "previewRelink" | "applyRelink" => filetools::dispatch(lib, action, &payload),
+            #[cfg(target_os = "macos")]
+            "previewRekordboxRatings" | "applyRekordboxRatings" => {
+                rekordbox::dispatch(lib, action, &payload)
+            }
             "reconcileDuplicates" => duplicates::dispatch(lib, action, &payload),
             "importLibrary" | "previewLibraryImport" | "exportLibrary" | "previewLibraryExport" => {
                 formats::dispatch(lib, action, &payload)
             }
-            "analyzeTrack" | "loadDemo" | "generateCues" | "previewCues" | "applyCuePreview"
-            | "trackCover" | "trackCovers" => audio::dispatch(lib, action, &payload),
+            "analyzeTrack"
+            | "loadDemo"
+            | "generateCues"
+            | "previewCues"
+            | "applyCuePreview"
+            | "trackCover"
+            | "trackCovers"
+            | "trackAudioSpecs"
+            | "generateSpectrogram"
+            | "trackAudioSpecsBatch" => audio::dispatch(lib, action, &payload),
             action if history::ACTIONS.contains(&action) => {
                 history::dispatch(lib, action, &payload)
             }
@@ -70,5 +84,10 @@ impl Backend {
 
     pub fn track_path(&self, id: &str) -> Result<PathBuf> {
         self.inner.library.track_path(id)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn track_cover(&self, id: &str) -> Option<(&'static str, Arc<[u8]>)> {
+        audio::cover_bytes(&self.track_path(id).ok()?)
     }
 }

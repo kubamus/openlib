@@ -8,7 +8,7 @@
     return element;
   }
 
-  window.openDuplicateReview = function openDuplicateReview({ call, onChanged }) {
+  window.openDuplicateReview = function openDuplicateReview({ call, onChanged, onClose }) {
     const existing = document.getElementById("library-tools-dialog");
     if (existing?.open) return;
     existing?.remove();
@@ -18,27 +18,43 @@
     const dialog = node("dialog", { id: "library-tools-dialog" });
     const title = node("h2", { id: "duplicates-heading", textContent: "Review duplicates" });
     dialog.setAttribute("aria-labelledby", title.id);
-    const close = node("button", { type: "button", textContent: "Close" });
-    const scanAudio = node("button", { type: "button", textContent: "Scan audio signatures" });
+    const close = node("button", { type: "button", className: "plain", textContent: "Close" });
+    const scanAudio = node("button", {
+      type: "button",
+      textContent: "Scan audio signatures",
+      title: "Compare decoded audio to detect re-encoded copies with different filenames or tags",
+    });
     const status = node("p", { className: "muted", role: "status", textContent: "Scanning duplicate tracks…" });
+    const setStatus = (message, error = false) => {
+      status.textContent = message;
+      status.classList.toggle("status-error", error);
+      status.classList.toggle("muted", !error);
+    };
     const view = node("div", { className: "tools-body" });
     dialog.append(node("header", {}, [title, close]), node("div", { className: "tools-body" }, [
       node("div", { className: "action-row" }, [scanAudio]), status, view,
     ]));
     document.body.append(dialog);
     let busy = false;
+    let scannedAudio = false;
     close.addEventListener("click", () => dialog.close());
     dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
-    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      onClose?.();
+    }, { once: true });
     dialog.showModal();
+    scanAudio.focus({ preventScroll: true });
 
     function render(groups) {
       view.replaceChildren();
       if (!groups.length) {
-        status.textContent = "No unresolved duplicate groups.";
+        setStatus(scannedAudio
+          ? "No unresolved duplicate groups."
+          : "No unresolved duplicate groups. Try Scan audio signatures to check for re-encoded copies.");
         return;
       }
-      status.textContent = `${groups.length} duplicate ${groups.length === 1 ? "group" : "groups"}`;
+      setStatus(`${groups.length} duplicate ${groups.length === 1 ? "group" : "groups"}`);
       const groupSelect = node("select", {}, groups.map((group, index) => {
         const title = group.tracks[0].title;
         return node("option", { value: String(index), textContent: `${title} · ${group.tracks.length} tracks · ${group.reason}` });
@@ -58,7 +74,8 @@
             checked: track.id === preferred.id });
           const name = [track.artist, track.title].filter(Boolean).join(" · ");
           input.setAttribute("aria-label", `Keep ${name} at ${track.path}`);
-          const subtitle = [track.path, track.missing && "Missing audio", `${track.cues.length} cues`].filter(Boolean).join(" · ");
+          const cueLabel = `${track.cues.length} ${track.cues.length === 1 ? "cue" : "cues"}`;
+          const subtitle = [track.path, track.missing && "Missing audio", cueLabel].filter(Boolean).join(" · ");
           const label = node("label", { className: "tools-result" }, [input, node("span", { className: "tools-result-label" }, [
             node("strong", { textContent: name }), node("small", { className: "muted", textContent: subtitle }),
           ])]);
@@ -85,7 +102,7 @@
           const inputs = [groupSelect, close, scanAudio, merge, ...groupBody.querySelectorAll("input")];
           busy = true;
           inputs.forEach(input => { input.disabled = true; });
-          status.textContent = "Reconciling duplicates…";
+          setStatus("Reconciling duplicates…");
           try {
             const result = await call("reconcileDuplicates", {
               keeperId, duplicateIds, copyMetadata: metadata.checked, copyTiming: group.method === "file",
@@ -96,10 +113,10 @@
               ...group, tracks: group.tracks.filter(track => !reviewed.has(track.id)),
             })).filter(group => group.tracks.length > 1);
             render(remaining);
-            status.textContent = `Archived ${result.archived} · Updated ${result.playlists} playlists · Undo available`;
+            setStatus(`Archived ${result.archived} · Updated ${result.playlists} ${result.playlists === 1 ? "playlist" : "playlists"} · Undo available`);
             if (onChanged) await onChanged();
           } catch (error) {
-            status.textContent = error.message || String(error);
+            setStatus(error.message || String(error), true);
           } finally {
             busy = false;
             inputs.forEach(input => { input.disabled = false; });
@@ -114,14 +131,15 @@
     async function scan(audio = false) {
       if (busy) return;
       busy = true;
+      scannedAudio = audio;
       scanAudio.disabled = true;
       view.replaceChildren();
-      status.textContent = audio ? "Scanning audio signatures. Large libraries can take a while." : "Scanning duplicate tracks…";
+      setStatus(audio ? "Scanning audio signatures. Large libraries can take a while." : "Scanning duplicate tracks…");
       try {
         const groups = await call("duplicateGroups", { audio });
         if (dialog.open) render(groups);
       } catch (error) {
-        if (dialog.open) status.textContent = error.message || String(error);
+        if (dialog.open) setStatus(error.message || String(error), true);
       } finally {
         busy = false;
         scanAudio.disabled = false;

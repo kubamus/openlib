@@ -12,7 +12,9 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
+use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+use objc2_foundation::NSString;
 use openlib::Backend;
 use rfd::{FileDialog, MessageDialog, MessageLevel};
 use serde::Deserialize;
@@ -48,6 +50,10 @@ enum Request {
         id: u64,
         options: PickOptions,
     },
+    CopyText {
+        id: u64,
+        text: String,
+    },
 }
 
 #[derive(Default, Deserialize)]
@@ -65,14 +71,16 @@ enum DesktopEvent {
     SelectAll,
     #[cfg(debug_assertions)]
     SmokeFinished(Option<String>),
-    Response {
-        id: u64,
-        result: Result<Value>,
-    },
+    Response(String),
     Pick {
         id: u64,
         options: PickOptions,
     },
+    CopyText {
+        id: u64,
+        text: String,
+    },
+    DragState(bool),
     Import(Vec<PathBuf>),
 }
 
@@ -176,7 +184,11 @@ fn run() -> Result<()> {
         initialization
     };
 
-    let webview = WebViewBuilder::new()
+    let webview = WebViewBuilder::new();
+    #[cfg(debug_assertions)]
+    let webview = webview.with_incognito(smoke);
+
+    let webview = webview
         .with_background_color((27, 28, 30, 255))
         .with_autoplay(true)
         .with_url(WORKSPACE_URL)
@@ -212,8 +224,13 @@ fn run() -> Result<()> {
                     };
                     let worker = match action.as_str() {
                         "analyzeTrack" if payload["background"] == true => &analysis,
-                        "duplicateGroups" if payload["audio"] == true => &scans,
-                        "previewRelink" => &scans,
+                        "duplicateGroups"
+                        | "previewRelink"
+                        | "previewTagWrite"
+                        | "previewOrganize"
+                        | "matchSetList"
+                        | "generateSpectrogram"
+                        | "trackAudioSpecsBatch" => &scans,
                         _ => regular,
                     };
                     enqueue(
@@ -236,24 +253,38 @@ fn run() -> Result<()> {
                 Ok(Request::Pick { id, options }) => {
                     let _ = messages.send_event(DesktopEvent::Pick { id, options });
                 }
+                Ok(Request::CopyText { id, text }) => {
+                    let _ = messages.send_event(DesktopEvent::CopyText { id, text });
+                }
                 Err(error) => eprintln!("Invalid OpenLib desktop request: {error}"),
             }
         })
         .with_drag_drop_handler(move |event| match event {
             DragDropEvent::Enter { paths, .. } => {
-                external_drag.set(!paths.is_empty());
-                external_drag.get()
+                let dragging = !paths.is_empty();
+                if external_drag.replace(dragging) != dragging {
+                    let _ = proxy.send_event(DesktopEvent::DragState(dragging));
+                }
+                dragging
             }
             DragDropEvent::Over { .. } => external_drag.get(),
             DragDropEvent::Drop { paths, .. } => {
-                external_drag.set(false);
+                if external_drag.replace(false) {
+                    let _ = proxy.send_event(DesktopEvent::DragState(false));
+                }
                 if paths.is_empty() {
                     return false;
                 }
                 let _ = proxy.send_event(DesktopEvent::Import(paths));
                 true
             }
-            DragDropEvent::Leave => external_drag.replace(false),
+            DragDropEvent::Leave => {
+                let dragging = external_drag.replace(false);
+                if dragging {
+                    let _ = proxy.send_event(DesktopEvent::DragState(false));
+                }
+                dragging
+            }
             _ => false,
         })
         .build(&window)?;
@@ -322,7 +353,7 @@ fn run() -> Result<()> {
             Event::UserEvent(DesktopEvent::SelectAll) => {
                 "window.dispatchEvent(new Event('openlib:select-all'))".into()
             }
-            Event::UserEvent(DesktopEvent::Response { id, result }) => response_script(id, result),
+            Event::UserEvent(DesktopEvent::Response(script)) => script,
             Event::UserEvent(DesktopEvent::Pick { id, options }) => {
                 if actions.borrow().is_some() {
                     response_script(id, Ok(json!(pick(&window, options))))
@@ -330,6 +361,20 @@ fn run() -> Result<()> {
                     response_script(id, Err(anyhow::anyhow!("OpenLib is closing.")))
                 }
             }
+            Event::UserEvent(DesktopEvent::CopyText { id, text }) => {
+                #[cfg(debug_assertions)]
+                let pasteboard = if smoke {
+                    NSPasteboard::pasteboardWithUniqueName()
+                } else {
+                    NSPasteboard::generalPasteboard()
+                };
+                #[cfg(not(debug_assertions))]
+                let pasteboard = NSPasteboard::generalPasteboard();
+                response_script(id, copy_text(&pasteboard, &text).map(|()| Value::Null))
+            }
+            Event::UserEvent(DesktopEvent::DragState(dragging)) => format!(
+                "window.dispatchEvent(new CustomEvent('openlib:drag-state',{{detail:{dragging}}}))"
+            ),
             Event::UserEvent(DesktopEvent::Import(paths)) if actions.borrow().is_some() => format!(
                 "window.dispatchEvent(new CustomEvent('openlib:import',{{detail:{}}}))",
                 json!(
@@ -390,15 +435,42 @@ fn enqueue(worker: &SyncSender<Job>, proxy: &EventLoopProxy<DesktopEvent>, job: 
 }
 
 fn respond(proxy: &EventLoopProxy<DesktopEvent>, id: u64, result: Result<Value>) {
-    let _ = proxy.send_event(DesktopEvent::Response { id, result });
+    let _ = proxy.send_event(DesktopEvent::Response(response_script(id, result)));
+}
+
+fn copy_text(pasteboard: &NSPasteboard, text: &str) -> Result<()> {
+    pasteboard.clearContents();
+    ensure!(
+        pasteboard.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString }),
+        "OpenLib could not copy text to the clipboard."
+    );
+    Ok(())
 }
 
 fn response_script(id: u64, result: Result<Value>) -> String {
-    let response = match result {
-        Ok(value) => json!({ "id": id, "value": value }),
-        Err(error) => json!({ "id": id, "error": format!("{error:#}") }),
+    #[derive(serde::Serialize)]
+    struct Response {
+        id: u64,
+        #[serde(flatten)]
+        payload: Payload,
+    }
+
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    enum Payload {
+        Value(Value),
+        Error(String),
+    }
+
+    let payload = match result {
+        Ok(value) => Payload::Value(value),
+        Err(error) => Payload::Error(format!("{error:#}")),
     };
-    format!("window.dispatchEvent(new CustomEvent('openlib:response',{{detail:{response}}}))")
+    let mut script = b"window.dispatchEvent(new CustomEvent('openlib:response',{detail:".to_vec();
+    serde_json::to_writer(&mut script, &Response { id, payload })
+        .expect("desktop response is valid JSON");
+    script.extend_from_slice(b"}))");
+    String::from_utf8(script).expect("desktop response is UTF-8")
 }
 
 fn pick(window: &Window, options: PickOptions) -> Vec<String> {

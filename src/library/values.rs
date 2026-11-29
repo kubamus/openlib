@@ -145,10 +145,13 @@ pub(super) fn path_string(path: &Path) -> Result<String> {
 
 pub type FileSignature = [i64; 5];
 
-#[cfg(unix)]
 pub fn file_signature(path: impl AsRef<Path>) -> Option<FileSignature> {
+    signature_from_metadata(&path.as_ref().symlink_metadata().ok()?)
+}
+
+#[cfg(unix)]
+pub(crate) fn signature_from_metadata(info: &std::fs::Metadata) -> Option<FileSignature> {
     use std::os::unix::fs::MetadataExt;
-    let info = path.as_ref().symlink_metadata().ok()?;
     Some([
         info.dev() as i64,
         info.ino() as i64,
@@ -159,9 +162,8 @@ pub fn file_signature(path: impl AsRef<Path>) -> Option<FileSignature> {
 }
 
 #[cfg(not(unix))]
-pub fn file_signature(path: impl AsRef<Path>) -> Option<FileSignature> {
+pub(crate) fn signature_from_metadata(info: &std::fs::Metadata) -> Option<FileSignature> {
     use std::time::UNIX_EPOCH;
-    let info = path.as_ref().symlink_metadata().ok()?;
     let nanos = |time: std::io::Result<std::time::SystemTime>| {
         Some(time.ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos() as i64)
     };
@@ -192,7 +194,7 @@ pub(super) fn id(value: &Value) -> Result<&str> {
         .context("A valid identifier is required.")
 }
 
-pub(super) fn unique_ids(values: &[Value]) -> Result<Vec<&str>> {
+pub(crate) fn unique_ids(values: &[Value]) -> Result<Vec<&str>> {
     let mut seen = HashSet::new();
     let mut ids = Vec::new();
     for entry in values {
@@ -340,7 +342,7 @@ pub(super) fn new_track(path: &str, values: &Value, vocabulary: &mut Vocabulary)
     Ok(merge(&base, track_changes(values, vocabulary)?))
 }
 
-pub(super) fn public_track(mut track: Value) -> Value {
+pub(crate) fn public_track(mut track: Value) -> Value {
     let missing = track["path"].as_str().is_none_or(|name| {
         let path = Path::new(name);
         !path.is_absolute() || !path.is_file()

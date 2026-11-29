@@ -37,7 +37,7 @@
     check();
   };
 
-  window.openWatchFolder = function openWatchFolder({ call, pick, onChanged = async () => {} }) {
+  window.openWatchFolder = function openWatchFolder({ call, pick, onChanged = async () => {}, onClose }) {
     if (document.getElementById("watch-folder-dialog")?.open) return;
     if (!document.getElementById("watch-folder-style")) {
       document.head.append(node("link", { id: "watch-folder-style", rel: "stylesheet", href: "watch.css" }));
@@ -49,6 +49,11 @@
     const folder = node("p", { className: "watch-path" });
     const status = node("p", { className: "muted", role: "status" });
     const detail = node("p", { className: "muted", role: "status" });
+    const setDetail = (message, error = false) => {
+      detail.textContent = message;
+      detail.classList.toggle("status-error", error);
+      detail.classList.toggle("muted", !error);
+    };
     const list = node("ul", { className: "watch-incoming" });
     list.setAttribute("aria-label", "Incoming tracks");
     const selected = new Set();
@@ -57,7 +62,7 @@
     let busy = false;
     let timer;
 
-    const choose = button("Choose folder", () => perform(async () => {
+    const choose = button("Choose folder…", () => perform(async () => {
       const [path] = await pick({ mode: "folder", title: "Choose watch folder" });
       if (path) await call("watchConfigure", { path });
     }));
@@ -71,7 +76,7 @@
       const result = await call("reviewIncoming", { ids: [...selected] });
       selected.clear();
       await onChanged();
-      return `${result.reviewed} tracks reviewed`;
+      return `${result.reviewed} ${result.reviewed === 1 ? "track" : "tracks"} reviewed`;
     }), "primary");
     const selectAll = button("Select all", () => {
       if (selected.size === incoming.length) selected.clear();
@@ -84,18 +89,23 @@
       toggle.disabled = busy || !watcher?.path;
       scan.disabled = busy || !watcher?.enabled;
       review.disabled = busy || !selected.size;
+      review.textContent = selected.size ? `Mark ${selected.size} reviewed` : "Mark selected reviewed";
       selectAll.disabled = busy || !incoming.length;
       selectAll.textContent = selected.size && selected.size === incoming.length ? "Clear selection" : "Select all";
     }
 
     function renderStatus() {
       folder.textContent = watcher.path || "Choose a folder to import new music automatically.";
+      choose.textContent = watcher.path ? "Change folder…" : "Choose folder…";
       toggle.textContent = watcher.enabled ? "Pause" : "Resume";
+      const hasError = Boolean(watcher.error);
+      status.classList.toggle("status-error", hasError);
+      status.classList.toggle("muted", !hasError);
       if (watcher.error) status.textContent = watcher.error;
       else if (!watcher.path) status.textContent = "";
       else if (!watcher.enabled) status.textContent = "Paused";
       else if (watcher.pending) {
-        status.textContent = `Watching · ${watcher.pending} files waiting to settle or import`;
+        status.textContent = `Watching · ${watcher.pending} ${watcher.pending === 1 ? "file" : "files"} waiting to settle or import`;
       } else if (watcher.scanning) status.textContent = "Scanning…";
       else status.textContent = "Watching for new audio";
       updateControls();
@@ -141,14 +151,14 @@
     async function perform(action) {
       if (busy) return;
       busy = true;
-      detail.textContent = "";
+      setDetail("");
       updateControls();
       try {
         const message = await action();
-        if (message) detail.textContent = message;
+        if (message) setDetail(message);
         await refresh(true);
       } catch (error) {
-        detail.textContent = error.message || String(error);
+        setDetail(error.message || String(error), true);
       } finally {
         busy = false;
         updateControls();
@@ -159,7 +169,7 @@
       try {
         if (!busy) await refresh();
       } catch (error) {
-        detail.textContent = error.message || String(error);
+        setDetail(error.message || String(error), true);
       } finally {
         if (dialog.open) timer = window.setTimeout(tick, CHECK_STATUS_MS);
       }
@@ -180,9 +190,11 @@
     dialog.addEventListener("close", () => {
       window.clearTimeout(timer);
       dialog.remove();
+      onClose?.();
     }, { once: true });
     updateControls();
     dialog.showModal();
+    choose.focus({ preventScroll: true });
     tick();
   };
 })();

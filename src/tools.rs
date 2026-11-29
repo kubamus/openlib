@@ -1,5 +1,6 @@
 use crate::library::Library;
 use anyhow::{Context, Result, bail, ensure};
+use rayon::prelude::*;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -408,22 +409,30 @@ impl SearchText {
 }
 
 fn request_lines(text: &str) -> Result<Vec<String>> {
-    let lines: Vec<String> = text
-        .split([
-            '\n', '\r', '\u{0b}', '\u{0c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}',
-            '\u{2029}',
-        ])
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| line.trim_start_matches('\u{feff}').to_owned())
-        .collect();
-    ensure!(lines.len() <= 300, "Match up to 300 requests at a time.");
-    let csv_source = lines.join("\n");
+    const MAX_REQUESTS: usize = 300;
+    let plain_lines = || {
+        let lines: Vec<_> = text
+            .split([
+                '\n', '\r', '\u{0b}', '\u{0c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}',
+                '\u{2029}',
+            ])
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .take(MAX_REQUESTS + 1)
+            .map(|line| line.trim_start_matches('\u{feff}').to_owned())
+            .collect();
+        ensure!(
+            lines.len() <= MAX_REQUESTS,
+            "Match up to 300 requests at a time."
+        );
+        Ok(lines)
+    };
     let mut reader = csv::ReaderBuilder::new()
         .flexible(true)
-        .from_reader(csv_source.as_bytes());
+        .trim(csv::Trim::All)
+        .from_reader(text.trim_start().as_bytes());
     let Ok(header) = reader.headers() else {
-        return Ok(lines);
+        return plain_lines();
     };
     let artist = header
         .iter()
@@ -432,17 +441,21 @@ fn request_lines(text: &str) -> Result<Vec<String>> {
         .iter()
         .position(|column| normalize(column) == "title");
     let (Some(artist), Some(title)) = (artist, title) else {
-        return Ok(lines);
+        return plain_lines();
     };
     let mut requests = Vec::new();
     for record in reader.records() {
         let Ok(record) = record else {
-            return Ok(lines);
+            return plain_lines();
         };
         if let (Some(artist), Some(title)) = (record.get(artist), record.get(title))
             && !title.trim().is_empty()
         {
-            requests.push(format!("{} - {}", artist.trim(), title.trim()));
+            requests.push(format!("{artist} - {title}"));
+            ensure!(
+                requests.len() <= MAX_REQUESTS,
+                "Match up to 300 requests at a time."
+            );
         }
     }
     Ok(requests)
@@ -476,7 +489,7 @@ fn match_set_list(tracks: &[Value], payload: &Value) -> Result<Value> {
         }
         catalog.push((item, SearchText::new(title), full, reverse));
     }
-    let results: Vec<_> = lines.into_iter().map(|line| {
+    let results: Vec<_> = lines.into_par_iter().map(|line| {
         let query = SearchText::new(normalize(&REQUEST_NUMBER.replace(&line, "")));
         let mut shared: HashMap<usize, usize> = HashMap::new();
         for gram in grams(&query.chars) {
@@ -525,10 +538,9 @@ pub fn dispatch(library: &Library, action: &str, payload: &Value) -> Result<Valu
             &json!({"name": payload["name"], "trackIds": payload["trackIds"]}),
         ),
         "previewRecipe" | "mixableTracks" | "matchSetList" => {
-            let tracks = library.dispatch("listTracks", &json!({}))?;
-            let tracks = tracks.as_array().context("Invalid track list.")?;
+            let tracks = library.lightweight_tracks()?;
             if action == "previewRecipe" {
-                return recipe_preview(tracks, payload);
+                return recipe_preview(&tracks, payload);
             }
             let summary: Vec<_> = tracks
                 .iter()
@@ -579,6 +591,15 @@ mod tests {
         assert_eq!(matches[1]["track"]["id"], "first");
         assert_eq!(matches[1]["confidence"].as_f64(), Some(1.));
         assert!(matches[2]["track"].is_null());
+        assert_eq!(
+            request_lines("Artist,Title\r\n\"Dusk, Harbor\",\"Slow\r\nDance\"\r\n")?,
+            vec!["Dusk, Harbor - Slow\r\nDance"]
+        );
+        assert_eq!(
+            request_lines(&format!("Artist,Title\n{}", "A,B\n".repeat(300)))?.len(),
+            300
+        );
+        assert!(request_lines(&format!("Artist,Title\n{}", "A,B\n".repeat(301))).is_err());
         Ok(())
     }
 

@@ -11,9 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use openlib::Backend;
-use serde_json::json;
 use tiny_http::{Header, Method, Request, Response};
 use uuid::Uuid;
 
@@ -131,11 +129,12 @@ fn track(backend: &Backend, id: &str, range: Option<&str>) -> Option<MediaRespon
         return None;
     }
     let content_type = media_type(&path)?;
-    if !path.metadata().ok()?.is_file() {
+    let mut file = File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() {
         return None;
     }
-    let mut file = File::open(path).ok()?;
-    let size = file.metadata().ok()?.len();
+    let size = metadata.len();
     let headers = [
         header("Content-Type", content_type),
         header("Accept-Ranges", "bytes"),
@@ -145,7 +144,7 @@ fn track(backend: &Backend, id: &str, range: Option<&str>) -> Option<MediaRespon
         return Some(response(
             200,
             headers.to_vec(),
-            file,
+            file.take(size),
             usize::try_from(size).ok()?,
         ));
     };
@@ -172,15 +171,7 @@ fn track(backend: &Backend, id: &str, range: Option<&str>) -> Option<MediaRespon
 }
 
 fn cover(backend: &Backend, id: &str) -> MediaResponse {
-    if let Ok(result) = backend.run("trackCover", json!({ "id": id, "includeData": true }))
-        && let (Some(content_type), Some(encoded)) =
-            (result["mime"].as_str(), result["data"].as_str())
-        && matches!(
-            content_type,
-            "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/bmp"
-        )
-        && let Ok(data) = STANDARD.decode(encoded)
-    {
+    if let Some((content_type, data)) = backend.track_cover(id) {
         let length = data.len();
         return response(
             200,
@@ -210,7 +201,9 @@ fn response(
     length: usize,
 ) -> MediaResponse {
     headers.push(header("X-Content-Type-Options", "nosniff"));
-    Response::new(status.into(), headers, Box::new(data), Some(length), None)
+    let data: Box<dyn Read + Send> = Box::new(data);
+    Response::new(status.into(), headers, data, Some(length), None)
+        .with_chunked_threshold(usize::MAX)
 }
 
 fn empty(status: u16) -> MediaResponse {

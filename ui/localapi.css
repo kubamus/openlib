@@ -2,10 +2,19 @@
   width: min(550px, 90vw);
   max-height: 86vh;
 }
+#local-api-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+#local-api-dialog > header {
+  flex-shrink: 0;
+}
 .local-api-body {
   display: grid;
   gap: 11px;
   padding: 16px 20px 20px;
+  overflow: auto;
+  min-height: 0;
 }
 .local-api-routes {
   display: grid;
@@ -17,6 +26,7 @@
   color: var(--accent);
   font-family: var(--mono);
   padding: 7px 11px;
-  border-radius: 9px;
+  border-radius: 4px;
   background: rgb(0 0 0 / 0.28);
+  overflow-wrap: anywhere;
 }

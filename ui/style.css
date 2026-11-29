@@ -78,9 +78,16 @@ body:has(.player.is-idle) {
 input,
 textarea,
 h1,
+code,
 .inspector-title,
+.inspector-path,
+.result-warnings,
 .watch-path {
   user-select: text;
+}
+
+.status-error {
+  color: var(--danger);
 }
 
 /* ── Solid Cobalt-Ink Studio Field (Flat Matte Chassis) ─────────── */
@@ -622,6 +629,14 @@ main.canvas {
   text-overflow: ellipsis;
 }
 
+#genre.is-active,
+#tag-filter.is-active,
+#quick-filters.is-active {
+  background-color: var(--accent-dim);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+  color: var(--accent);
+}
+
 .table-toolbar .spacer {
   min-width: 0;
 }
@@ -954,8 +969,9 @@ td:nth-child(3) .title-button {
   margin-inline-start: 2px;
 }
 
-.cue-none {
-  color: rgb(255 255 255 / 0.22);
+.cue-none,
+.cell-empty {
+  color: var(--dim);
 }
 
 .key-badge {
@@ -1017,6 +1033,26 @@ input[type="radio"] {
   margin-top: 6px;
   justify-content: center;
   flex-wrap: wrap;
+}
+
+.empty-hints {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 14px;
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid rgb(255 255 255 / 0.07);
+  color: var(--faint);
+  font-size: 11.5px;
+  max-width: 520px;
+}
+
+.empty-hints kbd {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--surface);
+  color: var(--text);
 }
 
 /* Collection Footer */
@@ -1148,6 +1184,40 @@ input[type="radio"] {
   font-weight: 600;
   color: var(--text);
   margin: 0;
+}
+
+.inspector-dirty-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-dim);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+  border-radius: 999px;
+  padding: 1px 7px;
+  line-height: 1.4;
+}
+
+.inspector-path {
+  display: block;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.inspector-missing-note {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--danger);
+}
+
+.rating-meaning {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--faint);
+  min-height: 15px;
+  overflow-wrap: anywhere;
 }
 
 .inspector form,
@@ -1757,7 +1827,13 @@ textarea:focus {
 }
 
 .waveform-wrap input:focus-visible {
-  opacity: 1;
+  opacity: 0;
+  outline: none;
+}
+
+.waveform-wrap:has(#seek:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
 .slider-preview {
@@ -1993,7 +2069,7 @@ textarea:focus {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding-inline-end: 37px;
+  padding-inline-end: 41px;
 }
 
 .cue-pad:not(.filled) .cue-pad-top {
@@ -2082,10 +2158,10 @@ textarea:focus {
 }
 
 .cue-pad-action {
-  width: 17px;
-  height: 17px;
-  min-width: 17px;
-  min-height: 17px;
+  width: 19px;
+  height: 19px;
+  min-width: 19px;
+  min-height: 19px;
   padding: 0;
   border-radius: 2px;
   background: transparent;
@@ -2429,6 +2505,176 @@ dialog footer {
   margin-bottom: 10px;
 }
 
+#dialog:has(.spectrogram) {
+  width: min(860px, 92vw);
+}
+
+.spectrogram {
+  display: grid;
+  gap: 12px;
+}
+
+.spectrogram-track {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+}
+
+.spectrogram-track strong {
+  overflow-wrap: anywhere;
+}
+
+.spectrogram-track span {
+  font-size: 12px;
+}
+
+.spectrogram-chart {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 10px;
+}
+
+.spectrogram-chart canvas {
+  display: block;
+  width: 100%;
+  height: clamp(180px, 37vh, 340px);
+  background: #090a15;
+  cursor: crosshair;
+}
+
+.spectrogram-frequencies {
+  position: relative;
+  width: 8ch;
+}
+
+.spectrogram-frequencies span {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}
+
+.spectrogram-times,
+.spectrogram-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.spectrogram-times {
+  grid-column: 2;
+}
+
+.spectrogram-frequencies,
+.spectrogram-times,
+.spectrogram-legend,
+.spectrogram-position {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.spectrogram-gradient {
+  height: 6px;
+  flex: 1;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #090a15, #2a246a, #893378, #e46a44, #ffe794);
+}
+
+.spectrogram-position {
+  block-size: 16px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+#dialog-body code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  background: var(--well);
+  padding: 1px 5px;
+  border-radius: 3px;
+  overflow-wrap: anywhere;
+}
+
+#dialog-body details {
+  display: grid;
+  gap: 6px;
+}
+
+#dialog-body details > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+#dialog-body details > summary:hover {
+  color: var(--text);
+}
+
+#dialog-body label:has(> input[type="checkbox"]),
+.export-playlist-options label {
+  cursor: pointer;
+}
+
+.shortcuts-list {
+  display: grid;
+  gap: 14px;
+}
+
+.shortcuts-group {
+  display: grid;
+  gap: 6px;
+}
+
+.shortcuts-group h3 {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--faint);
+}
+
+.shortcuts-rows {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+
+.shortcuts-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  border-bottom: 1px solid rgb(255 255 255 / 0.06);
+  font-size: 12.5px;
+}
+
+.shortcuts-row:last-child {
+  border-bottom: 0;
+}
+
+.shortcuts-row dt {
+  color: var(--text);
+}
+
+.shortcuts-row dd {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.shortcuts-row kbd {
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--text);
+  font-size: 11px;
+}
+
 .tag-manager {
   display: grid;
   gap: 16px;
@@ -2455,7 +2701,17 @@ dialog footer {
   background: rgb(0 0 0 / 0.3);
   border: 0;
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12);
-  border-radius: 9px;
+  border-radius: 4px;
+}
+
+.rule-row input:focus {
+  background: rgb(0 0 0 / 0.42);
+  box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--accent) 75%, white);
+  outline: none;
+}
+
+.rule-row input:disabled {
+  opacity: 0.42;
 }
 
 .order-list {
@@ -2464,6 +2720,8 @@ dialog footer {
   margin: 8px 0;
   display: grid;
   gap: 6px;
+  max-height: 240px;
+  overflow: auto;
 }
 
 .order-list li {
@@ -2516,6 +2774,45 @@ dialog footer {
 #toast.error {
   background: color-mix(in oklab, #5a1f1f 80%, var(--over));
   color: #ffd5d1;
+}
+
+body:has(#precision-editor:not([hidden])) #toast {
+  top: calc(var(--appbar-row) + 10px);
+  bottom: auto;
+}
+
+.drop-overlay {
+  position: fixed;
+  inset: 10px;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: rgb(16 17 19 / 0.78);
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius-panel);
+  pointer-events: none;
+}
+
+.drop-overlay-card {
+  display: grid;
+  gap: 4px;
+  text-align: center;
+  padding: 16px 24px;
+  border-radius: var(--radius-panel);
+  background: var(--over);
+  border: 1px solid var(--accent-border);
+  box-shadow: var(--lift-3);
+}
+
+.drop-overlay-card strong {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--accent);
+}
+
+.drop-overlay-card span {
+  font-size: 12px;
+  color: var(--muted);
 }
 
 /* ── Accessibility: Reduced Motion ──────────────────────────────── */

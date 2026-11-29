@@ -124,6 +124,33 @@ fn aiff(path: &Path, samples: &[i16]) -> Result<()> {
 }
 
 #[test]
+fn exact_duplicates_check_beyond_the_file_prefix() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let base = dir.path().canonicalize()?;
+    let library = Backend::open(&base.join("catalog.sqlite"))?;
+    let original = base.join("Original.wav");
+    let identical = base.join("Identical.wav");
+    let different = base.join("Different.wav");
+    let mut samples = vec![0; 40_000];
+    wav(&original, &samples)?;
+    fs::copy(&original, &identical)?;
+    samples[39_999] = 1;
+    wav(&different, &samples)?;
+    library.run(
+        "importLibraryData",
+        json!({"tracks": [{"path": original},{"path": identical},{"path": different}]}),
+    )?;
+    let groups = library.run("duplicateGroups", json!({}))?;
+    assert_eq!(groups.as_array().unwrap().len(), 1);
+    assert_eq!(groups[0]["method"], "file");
+    let tracks = groups[0]["tracks"].as_array().unwrap();
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(tracks[0]["path"], json!(original));
+    assert_eq!(tracks[1]["path"], json!(identical));
+    Ok(())
+}
+
+#[test]
 fn finds_reencoded_audio_without_copying_timing() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let base = dir.path().canonicalize()?;
