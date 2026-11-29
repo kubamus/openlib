@@ -2851,6 +2851,7 @@ function openCommandPalette() {
     { group: 'Prep', label: 'Mixable tracks', hint: 'Find tracks with compatible keys and similar BPM', run: () => openPrepTool('mix') },
     { group: 'Prep', label: 'Set list matcher', hint: 'Match pasted track lists against your library', run: () => openPrepTool('setlist') },
     { group: 'Prep', label: 'File tags & audio organizer', hint: 'Write file tags or move/rename audio files', run: () => handleAction('file-tools') },
+    { group: 'Export', label: 'Write tags and ratings for Rekordbox', hint: 'Write to audio Comments for Reload Tag', run: () => handleAction('rekordbox-comments') },
     { group: 'Health', label: 'Review duplicate groups', hint: 'Keep preferred copy & update playlists', run: () => handleAction('duplicate-check') },
     { group: 'Health', label: 'Find missing audio files', hint: 'Locate and relink broken paths', run: () => navigate('missing') },
     { group: 'Library', label: 'New playlist, smartlist, or folder', hint: 'Organize tracks or build dynamic rules', run: () => playlistForm() },
@@ -3129,6 +3130,7 @@ function playlistMenu() {
     ['favorite-playlist', playlist.favorite ? 'Remove from favorites' : 'Mark as favorite'],
   ];
   if (!playlist.isFolder) {
+    items.push(['playlist-rekordbox-comments', 'Write tags and ratings for Rekordbox', 'Update audio Comments for every track in this playlist']);
     items.push(['compare-playlists', 'Compare or merge playlists']);
     if (!playlist.smartRules && playlist.trackIds.length > 1) {
       items.push(['sort-playlist', 'Sort tracks'], ['shuffle-playlist', 'Shuffle track order']);
@@ -3361,6 +3363,7 @@ async function handleAction(action) {
       ['open-mixable', 'Mixable tracks'],
       ['open-setlist', 'Set list matcher'],
       ['file-tools', 'File tags and organization', 'Write file tags or move/rename audio files with preview'],
+      ['rekordbox-comments', 'Write tags and ratings for Rekordbox', 'Write to audio Comments for Reload Tag'],
       ['backup', 'Create library backup', 'Save local SQLite catalog snapshot'],
       ['restore', 'Restore library backup', 'Replace catalog from a saved backup'],
       ['local-api', 'Local API', 'Loopback HTTP API and Bearer token for local scripts'],
@@ -3382,13 +3385,21 @@ async function handleAction(action) {
     break;
   case 'file-tools':
   case 'bulk-relink':
+  case 'rekordbox-comments':
+  case 'playlist-rekordbox-comments': {
+    const playlist = action === 'playlist-rekordbox-comments' ? currentPlaylist() : null;
+    if (action === 'playlist-rekordbox-comments' && (!playlist || playlist.isFolder)) break;
+    const initialTool = action === 'bulk-relink' ? 'relink'
+      : action === 'file-tools' ? undefined : 'rekordbox';
+    if (initialTool === 'rekordbox') await saveInspectorMetadata();
     if (dialog.open) dialog.close();
     window.openFileTools({
       call: (action, payload = {}) => api.run(action, payload),
-      pick, initialTool: action === 'bulk-relink' ? 'relink' : undefined,
+      pick, playlist, initialTool,
       selectedIds: [...checked], selectedTrackId: inspected, tracks: library.tracks, onChanged: refresh,
     });
     break;
+  }
   case 'local-api':
     if (dialog.open) dialog.close();
     window.openLocalApi({ call: (action, payload = {}) => api.run(action, payload) });

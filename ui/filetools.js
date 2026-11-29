@@ -26,7 +26,7 @@
     return node("li", { className: "tools-result" }, control ? [text, control] : [text]);
   }
 
-  window.openFileTools = function openFileTools({ call, tracks, selectedIds = [], selectedTrackId, initialTool, onChanged }) {
+  window.openFileTools = function openFileTools({ call, tracks, selectedIds = [], selectedTrackId, playlist, initialTool, onChanged }) {
     const prior = document.getElementById("library-tools-dialog");
     if (prior?.open) return;
     prior?.remove();
@@ -43,8 +43,11 @@
     const title = node("h2", { id: "file-tools-heading", textContent: "Audio files" });
     dialog.setAttribute("aria-labelledby", title.id);
     const close = node("button", { type: "button", textContent: "Close" });
-    const tool = select([["tags", "Write file tags"], ["organize", "Organize and rename audio"], ["relink", "Relink missing tracks"]]);
-    if (initialTool === "relink") tool.value = initialTool;
+    const tool = select([
+      ["tags", "Write file tags"], ["rekordbox", "Write tags and ratings for Rekordbox"],
+      ["organize", "Organize and rename audio"], ["relink", "Relink missing tracks"],
+    ]);
+    if (initialTool) tool.value = initialTool;
     const scope = node("select");
     const pattern = select([
       ["artistAlbum", "Artist / Album / Artist - Title"],
@@ -73,17 +76,22 @@
     let busy = false;
     let plan = null;
     let chosen = new Set();
-    const tags = () => tool.value === "tags";
+    const rekordbox = () => tool.value === "rekordbox";
+    const tags = () => tool.value === "tags" || rekordbox();
     const relink = () => tool.value === "relink";
     const selected = () => relink() ? selectedMissing : scoped;
     const library = () => relink() ? missing : active;
-    const selectedScope = () => scope.value === "selection" ? selected() : library();
+    const selectedScope = () => {
+      if (scope.value === "playlist") return playlist.trackIds;
+      return scope.value === "selection" ? selected() : library();
+    };
 
     function setScope() {
       const selection = selected();
       const all = library();
       const label = relink() ? "All missing tracks" : "All active tracks";
       scope.replaceChildren(...[
+        ...(rekordbox() && playlist ? [["playlist", `Playlist: ${playlist.name} (${playlist.trackIds.length})`]] : []),
         ...(selection.length ? [["selection", `Selected tracks (${selection.length})`]] : []),
         ["library", `${label} (${all.length})`],
       ].map(([value, textContent]) => node("option", { value, textContent })));
@@ -109,8 +117,11 @@
       patternField.hidden = tags() || relink();
       folderLabel.textContent = relink() ? "New music folder" : "Destination";
       folder.textContent = folders[tool.value] || "Choose folder";
-      confirmLabel.data = relink() ? "Update the catalog to use these replacement files" : "Apply these changes to the original audio files";
-      if (tags()) {
+      confirmLabel.data = rekordbox() ? "Update the Comment field in the original audio files"
+        : relink() ? "Update the catalog to use these replacement files" : "Apply these changes to the original audio files";
+      if (rekordbox()) {
+        note.textContent = "Write tags and ratings as text in the Comment field of MP3, FLAC, and M4A files. OpenLib backs up each original. In Rekordbox, select the tracks and choose Reload Tag to refresh their Comments.";
+      } else if (tags()) {
         note.textContent = "Write catalog metadata to MP3, FLAC, and M4A files. OpenLib saves a copy of each original before writing.";
       } else if (relink()) {
         note.textContent = "OpenLib matches filenames and favors the closest folder layout. Review the paths before applying. Your audio and playlist membership stay in place.";
@@ -155,6 +166,7 @@
     preview.addEventListener("click", () => {
       reset();
       const payload = { ids: selectedScope(), root: folders[tool.value], pattern: pattern.value };
+      if (rekordbox()) payload.rekordboxComments = true;
       run(() => call(tags() ? "previewTagWrite" : relink() ? "previewRelink" : "previewOrganize", payload), result => {
         plan = { payload, entries: result.entries };
         chosen = new Set(result.entries.map(entry => entry.id));
@@ -167,7 +179,7 @@
             else chosen.delete(entry.id);
             sync();
           });
-          const detail = tags()
+          const detail = rekordbox() ? `${entry.path} · Comment: ${entry.tags.comment}` : tags()
             ? `${entry.path} · ${Object.entries(entry.tags).map(([key, value]) => `${key}: ${value}`).join(" · ")}`
             : `${entry.path} → ${entry.destination}`;
           results.append(resultLine(entry.title, detail, checkbox));

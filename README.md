@@ -35,6 +35,8 @@ OpenLib reads and writes Rekordbox XML, Traktor NML, VirtualDJ database XML, App
 
 Rekordbox XML carries supported track fields, cues and beatgrids in their standard XML fields. OpenLib adds custom tags and other extended metadata after your existing text in the Rekordbox **Comments** column. Keep the `OpenLib metadata v1` line intact if you plan to import that XML back into OpenLib.
 
+For tracks already in Rekordbox, use **Playlist tools → Write tags and ratings for Rekordbox** in OpenLib. Preview and apply the playlist's Comment updates, then select the tracks together in Rekordbox and choose **Reload Tag**. OpenLib preserves the existing file comments and backs up each changed MP3, FLAC, or M4A. Rekordbox displays these labels and scores as text in **Comment**.
+
 ## Build the Mac application
 
 Run `./scripts/package-macos.sh` on macOS to create `dist/OpenLib.app` for the host architecture. The script signs the app ad hoc by default. Set `OPENLIB_SIGN_IDENTITY` to use a specific signing identity or `OPENLIB_ICON` to use a custom `.icns` file.

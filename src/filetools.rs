@@ -32,6 +32,9 @@ const TAG_FIELDS: &[(&str, &str, ItemKey)] = &[
     ("year", "date", ItemKey::RecordingDate),
     ("trackNumber", "track", ItemKey::TrackNumber),
 ];
+const LEGACY_REKORDBOX_COMMENT_PREFIX: &str = "OpenLib DJ: ";
+// Invisible separators identify the generated line without a visible prefix.
+const REKORDBOX_COMMENT_MARKER: &str = "\u{2063}\u{2063}";
 
 fn string(value: &Value) -> String {
     match value {
@@ -113,6 +116,66 @@ fn tags(track: &Value, kind: TagType) -> Value {
         values.insert(name.into(), json!(value));
     }
     values.into()
+}
+
+fn rekordbox_comment(track: &Value, existing: &str) -> String {
+    let (before, last_block) = existing.rsplit_once("\n\n").unwrap_or(("", existing));
+    let managed = !last_block.contains(['\r', '\n'])
+        && (last_block.ends_with(REKORDBOX_COMMENT_MARKER)
+            || last_block
+                .strip_prefix(LEGACY_REKORDBOX_COMMENT_PREFIX)
+                .is_some_and(|line| line.starts_with("Tags: ") || line.starts_with("Rating: ")));
+    let notes = if managed { before } else { existing };
+    let labels = track["tags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|tag| tag.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|tag| !tag.is_empty())
+        .collect::<Vec<_>>();
+    let mut fields = Vec::new();
+    if !labels.is_empty() {
+        fields.push(labels.join(", "));
+    }
+    if let Some(rating) = track["rating"].as_f64().filter(|rating| *rating > 0.0) {
+        fields.push(format!("Rating: {}/5", rating.round().clamp(1.0, 5.0)));
+    }
+    if fields.is_empty() {
+        return notes.into();
+    }
+    let separator = if notes.is_empty() { "" } else { "\n\n" };
+    format!(
+        "{notes}{separator}{}{REKORDBOX_COMMENT_MARKER}",
+        fields.join(" · ")
+    )
+}
+
+fn preview_rekordbox_comment(track: &Value, path: &Path, kind: TagType) -> Result<Value> {
+    let audio = lofty::read_from_path(path).context("Could not read the audio tags.")?;
+    ensure!(
+        audio.primary_tag_type() == kind,
+        "The audio content does not match its file extension."
+    );
+    let existing = audio
+        .primary_tag()
+        .map(|tag| {
+            let comments = tag.get_strings(ItemKey::Comment);
+            let key = if kind == TagType::VorbisComments && comments.clone().next().is_none() {
+                // Some FLAC writers, including FFmpeg, use DESCRIPTION for comments.
+                ItemKey::Description
+            } else {
+                ItemKey::Comment
+            };
+            tag.get_strings(key).collect::<Vec<_>>().join("\n")
+        })
+        .unwrap_or_default();
+    let comment = rekordbox_comment(track, &existing);
+    ensure!(
+        comment != existing,
+        "The file comment is already up to date."
+    );
+    Ok(json!({"comment": comment}))
 }
 
 pub(crate) fn stamp(path: &Path) -> Result<Value> {
@@ -250,7 +313,11 @@ fn preview(lib: &Library, payload: &Value, options: Option<(&Path, &[&str])>) ->
                 entry["destination"] = json!(destination);
             } else {
                 let kind = supported(path).context("Tag writing supports MP3, FLAC, and M4A.")?;
-                let values = tags(track, kind);
+                let values = if payload["rekordboxComments"] == true {
+                    preview_rekordbox_comment(track, path, kind)?
+                } else {
+                    tags(track, kind)
+                };
                 ensure!(
                     values.as_object().is_some_and(|values| !values.is_empty()),
                     "There is no metadata to write."
@@ -305,6 +372,10 @@ fn write_tags(entry: &Value) -> Result<Value> {
         .unwrap_or_else(|| Tag::new(kind));
     for &(_, name, key) in TAG_FIELDS {
         if let Some(value) = entry["tags"][name].as_str() {
+            if key == ItemKey::Comment && value.is_empty() {
+                tag.remove_key(key);
+                continue;
+            }
             if key == ItemKey::RecordingDate {
                 let year = value.parse::<f64>().context("Invalid recording year.")?;
                 ensure!((0.0..=9999.0).contains(&year), "Invalid recording year.");
@@ -478,7 +549,11 @@ fn apply(lib: &Library, payload: &Value, options: Option<(&Path, &[&str])>) -> R
     let ids: Vec<_> = chosen.iter().map(|entry| &entry["id"]).collect();
     let distinct: HashSet<_> = ids.iter().filter_map(|id| id.as_str()).collect();
     ensure!(distinct.len() == ids.len(), "Select each track only once.");
-    let fresh = preview(lib, &json!({"ids": ids}), options)?;
+    let fresh = preview(
+        lib,
+        &json!({"ids": ids, "rekordboxComments": payload["rekordboxComments"]}),
+        options,
+    )?;
     let current: HashMap<_, _> = fresh["entries"]
         .as_array()
         .into_iter()
@@ -791,6 +866,8 @@ mod tests {
                     "sine=440:duration=0.15",
                     "-metadata",
                     "title=Original",
+                    "-metadata",
+                    "comment=Keep these notes.",
                 ])
                 .arg(&source)
                 .output()?;
@@ -804,7 +881,8 @@ mod tests {
                 &lib,
                 &source,
                 json!({"title": "Edited É", "artist": "New Artist",
-                "bpm": 126, "key": "8A", "year": 2024, "trackNumber": 12}),
+                "bpm": 126, "key": "8A", "year": 2024, "trackNumber": 12,
+                "tags": ["Party Rap", "Singalong"], "rating": 4}),
             )?;
             let preview = dispatch(&lib, "previewTagWrite", &json!({"ids": [track["id"]]}))?;
             let result = dispatch(
@@ -827,6 +905,27 @@ mod tests {
             }
             assert_eq!(fields["trackNumber"].as_f64(), Some(12.0));
             assert_eq!(fields["bpm"].as_f64(), Some(126.0));
+
+            let payload = json!({"ids": [track["id"]], "rekordboxComments": true});
+            let preview = dispatch(&lib, "previewTagWrite", &payload)?;
+            let comment = "Keep these notes.\n\nParty Rap, Singalong · Rating: 4/5\u{2063}\u{2063}";
+            assert_eq!(
+                preview["entries"][0]["tags"],
+                json!({"comment": comment}),
+                "{extension}"
+            );
+            let result = dispatch(
+                &lib,
+                "applyTagWrite",
+                &json!({"confirmed": true, "rekordboxComments": true, "entries": preview["entries"]}),
+            )?;
+            assert_eq!(result["errors"], json!([]), "{extension}");
+            let reread = lofty::read_from_path(&source)?;
+            let tag = reread.primary_tag().context("missing file tags")?;
+            assert_eq!(tag.comment().as_deref(), Some(comment), "{extension}");
+            assert_eq!(tag.title().as_deref(), Some("Edited É"), "{extension}");
+            let repeated = dispatch(&lib, "previewTagWrite", &payload)?;
+            assert_eq!(repeated["entries"], json!([]), "{extension}");
         }
 
         let corrupt = base.join("bad.mp3");
@@ -842,5 +941,22 @@ mod tests {
         assert_eq!(result["errors"].as_array().unwrap().len(), 1);
         assert_eq!(fs::read(&corrupt)?, b"corrupt audio file");
         Ok(())
+    }
+
+    #[test]
+    fn rekordbox_comment_replaces_only_the_openlib_annotation() {
+        let initial = rekordbox_comment(
+            &json!({"tags": ["Groove"]}),
+            "Notes\n\nOpenLib DJ: Tags: Chill · Rating: 1/5",
+        );
+        assert_eq!(initial, "Notes\n\nGroove\u{2063}\u{2063}");
+        let edited = rekordbox_comment(&json!({"rating": 5}), &initial);
+        assert_eq!(edited, "Notes\n\nRating: 5/5\u{2063}\u{2063}");
+        assert_eq!(rekordbox_comment(&json!({}), &edited), "Notes");
+        assert_eq!(
+            rekordbox_comment(&json!({}), "Personal notes\n\nGroove"),
+            "Personal notes\n\nGroove"
+        );
+        assert!(rekordbox_comment(&json!({}), "OpenLib DJ: Rating: 5/5").is_empty());
     }
 }
