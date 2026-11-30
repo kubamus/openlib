@@ -2335,7 +2335,7 @@ function playlistForm(existing, prefill = null) {
       <option value="">Top level</option>${parentOptions}</select></label>` : ''}
     <label><input type="checkbox" name="favorite" ${existing?.favorite ? 'checked' : ''}> Favorite</label>
     ${ruleFields}${order}
-    ${existing ? '<button type="button" data-ui="delete-playlist" class="danger">Delete playlist</button>' : ''}
+    ${existing ? `<button type="button" data-ui="delete-playlist" class="danger">Delete ${existing.isFolder ? 'folder' : 'playlist'}</button>` : ''}
     </div>`, async data => {
     const smartRules = [];
     if (data.get('kind') === 'smart') {
@@ -3393,7 +3393,7 @@ function openCommandPalette(initialCategory = 'All commands') {
   drawList();
 }
 
-/* ── Origin-Aware Track Row Context Menu ─────────────────────────── */
+/* ── Context Menus ──────────────────────────────────────────────── */
 function closeContextMenu({ restoreFocus = false } = {}) {
   const desc = contextMenuReturnFocus;
   contextMenuReturnFocus = null;
@@ -3405,7 +3405,7 @@ function closeContextMenu({ restoreFocus = false } = {}) {
 async function showTrackContextMenu(trackId, clientX, clientY) {
   const track = tracksById.get(trackId);
   if (!track) return;
-  contextMenuReturnFocus = captureFocusDescriptor(document.activeElement)
+  const returnFocus = captureFocusDescriptor(document.activeElement)
     || { selector: `#tracks tr[data-id="${CSS.escape(trackId)}"] [data-inspect]` };
   await inspect(trackId);
   const isPlaying = playing === trackId && !audio.paused;
@@ -3440,6 +3440,25 @@ async function showTrackContextMenu(trackId, clientX, clientY) {
     },
   ];
 
+  showContextMenu(items, clientX, clientY, returnFocus);
+}
+
+function showPlaylistContextMenu(button, clientX, clientY) {
+  const playlist = library.playlists.find(item => button.dataset.view === `playlist:${item.id}`);
+  if (!playlist) return;
+  const returnFocus = {
+    selector: `#${button.closest('nav').id} [data-view="${CSS.escape(button.dataset.view)}"]`,
+    fallback: '#sidebar [data-view="tracks"]',
+  };
+  showContextMenu([{
+    label: playlist.isFolder ? 'Delete folder' : 'Delete playlist',
+    danger: true,
+    run: () => deletePlaylist(playlist),
+  }], clientX, clientY, returnFocus);
+}
+
+function showContextMenu(items, clientX, clientY, returnFocus) {
+  contextMenuReturnFocus = returnFocus;
   contextMenu.innerHTML = items.map((item, i) =>
     item === 'sep'
       ? '<div class="context-menu-sep" role="separator"></div>'
@@ -3457,7 +3476,7 @@ async function showTrackContextMenu(trackId, clientX, clientY) {
   for (const btn of menuButtons) {
     btn.onclick = () => {
       const action = items[Number(btn.dataset.ctx)];
-      closeContextMenu();
+      closeContextMenu({ restoreFocus: true });
       if (action?.run) guarded(() => action.run());
     };
   }
@@ -3805,6 +3824,15 @@ function confirm(title, message, task, submitLabel, { danger = false } = {}) {
   }
 }
 
+function deletePlaylist(playlist) {
+  if (!playlist) return;
+  const title = playlist.isFolder ? 'Delete folder' : 'Delete playlist';
+  const details = playlist.isFolder ? 'Its contents move up one level.' : 'Its tracks stay in the library.';
+  const success = playlist.isFolder ? 'Folder deleted' : 'Playlist deleted';
+  confirm(title, `Delete “${playlist.name}”? ${details}`,
+    () => mutate('deletePlaylist', { id: playlist.id }, success), title, { danger: true });
+}
+
 function openShortcutsDialog() {
   const sections = [
     ['Navigation & Search', [
@@ -3814,7 +3842,7 @@ function openShortcutsDialog() {
       ['Select all visible tracks', ['⌘A']],
       ['Undo last library edit', ['⌘Z']],
       ['Move between tracks in list', ['↑', '↓']],
-      ['Open track menu from keyboard', ['Shift + F10']],
+      ['Open track or playlist menu from keyboard', ['Shift + F10']],
     ]],
     ['Playback & Deck', [
       ['Play or pause', ['Space']],
@@ -4071,12 +4099,7 @@ async function handleAction(action) {
   case 'sort-playlist':
   case 'shuffle-playlist':
   case 'save-order': reorderPlaylist(action); break;
-  case 'delete-playlist': {
-    const playlist = currentPlaylist();
-    if (playlist) confirm('Delete playlist', `Delete “${playlist.name}”? Its tracks stay in the library.`, () =>
-      mutate('deletePlaylist', { id: playlist.id }, 'Playlist deleted'), 'Delete playlist', { danger: true });
-    break;
-  }
+  case 'delete-playlist': deletePlaylist(currentPlaylist()); break;
   case 'selection-actions': openCommandPalette('Selected tracks'); break;
   case 'add-to-playlist': addToPlaylist(); break;
   case 'remove-from-playlist': {
@@ -4295,6 +4318,12 @@ document.addEventListener('dblclick', event => {
 });
 
 document.addEventListener('contextmenu', event => {
+  const playlist = event.target.closest('#sidebar button[data-view^="playlist:"]');
+  if (playlist) {
+    event.preventDefault();
+    showPlaylistContextMenu(playlist, event.clientX, event.clientY);
+    return;
+  }
   if (event.target.closest('#track-table-head')) {
     event.preventDefault();
     $('table-columns-btn').focus();
@@ -4595,6 +4624,13 @@ document.addEventListener('keydown', event => {
   if (inDialog || inField) return;
 
   if ((event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) && !mod && !event.altKey && contextMenu.hidden) {
+    const playlist = event.target.closest('#sidebar button[data-view^="playlist:"]');
+    if (playlist) {
+      event.preventDefault();
+      const anchor = playlist.getBoundingClientRect();
+      showPlaylistContextMenu(playlist, anchor.left + Math.min(anchor.width, 40), anchor.bottom + 2);
+      return;
+    }
     const row = event.target.closest('#tracks tr[data-id]');
     if (row) {
       event.preventDefault();

@@ -1830,6 +1830,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "block2",
  "chrono",
  "csv",
  "form_urlencoded",
@@ -1840,6 +1841,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "objc2-uniform-type-identifiers",
  "percent-encoding",
  "plist",
  "rayon",

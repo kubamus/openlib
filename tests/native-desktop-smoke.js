@@ -529,6 +529,35 @@
       assert((await openlib.run('getTrack', { id: track.id })).comment === 'Saved on quit',
         'The quit handler should store the active draft.');
 
+      document.querySelector('#tracks input[data-check]').click();
+      document.querySelector('#new-playlist').click();
+      document.querySelector('#dialog input[name=name]').value = 'Delete from sidebar';
+      tagSubmit();
+      await until(() => document.querySelector('#collection-title').textContent === 'Delete from sidebar',
+        'The test playlist did not open');
+      document.querySelector('#sidebar [data-view="tracks"]').click();
+      await until(() => document.querySelector('#collection-title').textContent === 'All tracks',
+        'The collection did not reopen');
+      const findTestPlaylist = () => [...document.querySelectorAll('#playlists [data-view^="playlist:"]')]
+        .find(button => button.querySelector('.nav-label').textContent === 'Delete from sidebar');
+      const playlistButton = findTestPlaylist();
+      playlistButton.querySelector('.nav-label').dispatchEvent(new MouseEvent('contextmenu', {
+        bubbles: true, cancelable: true, clientX: 100, clientY: 200,
+      }));
+      const deleteItem = () => document.querySelector('#context-menu [role=menuitem]');
+      assert(deleteItem()?.textContent === 'Delete playlist' && document.activeElement === deleteItem(),
+        'Right-clicking a playlist should offer deletion');
+      deleteItem().click();
+      assert(document.querySelector('#dialog-body').textContent.includes('“Delete from sidebar”'),
+        'Deletion should name the right-clicked playlist');
+      document.querySelector('#dialog [data-close]').click();
+      await until(() => document.activeElement === playlistButton, 'Canceling deletion should return to the playlist button');
+      playlistButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }));
+      deleteItem().click();
+      tagSubmit();
+      await until(() => !findTestPlaylist(), 'The confirmed deletion did not remove the playlist');
+      assert((await openlib.run('state')).tracks.length === tracks.length, 'Deleting a playlist should keep its tracks');
+
       await openlib.run('importLibraryData', { tracks: Array.from({ length: 220 }, (_, index) => ({
         path: `${track.path}.window-test-${index}.wav`, title: `Window track ${index + 1}`,
       })) });

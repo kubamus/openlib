@@ -1,5 +1,6 @@
 mod media;
 mod menu;
+mod picker;
 mod resources;
 
 use std::{
@@ -18,7 +19,7 @@ use anyhow::{Context, Result, ensure};
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
 use objc2_foundation::NSString;
 use openlib::Backend;
-use rfd::{FileDialog, MessageDialog, MessageLevel};
+use rfd::{MessageDialog, MessageLevel};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -27,7 +28,7 @@ use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
     platform::macos::WindowExtMacOS,
-    window::{Window, WindowBuilder},
+    window::WindowBuilder,
 };
 use wry::{DragDropEvent, NewWindowResponse, WebViewBuilder};
 
@@ -166,6 +167,7 @@ fn run() -> Result<()> {
         .with_min_inner_size(LogicalSize::new(760, 600))
         .build(&event_loop)?;
     let menu_proxy = proxy.clone();
+    let picker_proxy = proxy.clone();
     let menu_actions = menu::install(window.ns_window(), move || {
         let _ = menu_proxy.send_event(DesktopEvent::SelectAll);
     })?;
@@ -379,10 +381,16 @@ fn run() -> Result<()> {
             }
             Event::UserEvent(DesktopEvent::Response(script)) => script,
             Event::UserEvent(DesktopEvent::Pick { id, options }) => {
-                if actions.borrow().is_some() {
-                    response_script(id, Ok(json!(pick(&window, options))))
-                } else {
+                if actions.borrow().is_none() {
                     response_script(id, Err(anyhow::anyhow!("OpenLib is closing.")))
+                } else {
+                    let completion = picker_proxy.clone();
+                    match picker::show(&window, options, move |result| {
+                        respond(&completion, id, result.map(|paths| json!(paths)));
+                    }) {
+                        Ok(()) => return,
+                        Err(error) => response_script(id, Err(error)),
+                    }
                 }
             }
             Event::UserEvent(DesktopEvent::CopyText { id, text }) => {
@@ -532,41 +540,4 @@ fn response_script(id: u64, result: Result<Value>) -> String {
         .expect("desktop response is valid JSON");
     script.extend_from_slice(b"}))");
     String::from_utf8(script).expect("desktop response is UTF-8")
-}
-
-fn pick(window: &Window, options: PickOptions) -> Vec<String> {
-    let mut dialog = FileDialog::new()
-        .set_title(options.title)
-        .set_parent(window);
-    let extensions: Vec<_> = options
-        .extensions
-        .iter()
-        .filter(|ext| !ext.is_empty() && ext.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-        .collect();
-    if !extensions.is_empty() && options.mode != "folder" {
-        dialog = dialog.add_filter("Supported files", &extensions);
-    }
-    if !options.default_path.is_empty() {
-        let default_path = Path::new(&options.default_path);
-        if default_path.is_dir() {
-            dialog = dialog.set_directory(default_path);
-        } else {
-            if let Some(directory) = default_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                dialog = dialog.set_directory(directory);
-            }
-            if let Some(filename) = default_path.file_name().and_then(|name| name.to_str()) {
-                dialog = dialog.set_file_name(filename);
-            }
-        }
-    }
-    let selections = match options.mode.as_str() {
-        "folder" => dialog.pick_folder().into_iter().collect(),
-        "save" => dialog.save_file().into_iter().collect(),
-        "files" => dialog.pick_files().unwrap_or_default(),
-        _ => dialog.pick_file().into_iter().collect(),
-    };
-    selections
-        .iter()
-        .filter_map(|path| path.to_str().map(str::to_owned))
-        .collect()
 }
