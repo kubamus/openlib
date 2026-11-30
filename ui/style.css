@@ -68,6 +68,7 @@ body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: var(--appbar-row) minmax(0, 1fr) var(--deck-row);
+  -webkit-user-select: none;
   user-select: none;
 }
 
@@ -75,14 +76,17 @@ body:has(.player.is-idle) {
   --deck-row: 48px;
 }
 
+body:has(.player.is-browsing:not(.is-idle) #precision-editor[hidden]) {
+  --deck-row: 111px;
+}
+
 input,
 textarea,
-h1,
 code,
-.inspector-title,
 .inspector-path,
 .result-warnings,
 .watch-path {
+  -webkit-user-select: text;
   user-select: text;
 }
 
@@ -317,6 +321,129 @@ h2 {
   gap: 5px;
 }
 
+#library-activity {
+  gap: 5px;
+  padding-inline: 8px;
+}
+
+#library-activity.activity-running,
+#library-activity[aria-expanded="true"] {
+  color: var(--accent);
+}
+
+#activity-badge {
+  min-width: 16px;
+  padding: 1px 3px;
+  border: 1px solid var(--accent-border);
+  border-radius: 9px;
+  color: var(--accent);
+  font-size: 10px;
+}
+
+.activity-panel.queue-panel {
+  position: fixed;
+  inset: calc(var(--appbar-row) + 5px) 12px auto auto;
+  z-index: 31;
+  display: flex;
+  flex-direction: column;
+  width: min(390px, calc(100vw - 24px));
+  max-height: calc(100dvh - var(--appbar-row) - 24px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--raised);
+  box-shadow: var(--lift-3);
+}
+
+.activity-panel header,
+.activity-panel .activity-content {
+  padding: 12px;
+}
+
+.activity-panel header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+}
+
+.activity-panel h2,
+.activity-panel h3,
+.activity-panel p {
+  margin: 0;
+}
+
+.activity-panel h2 {
+  font-size: 15px;
+}
+
+.activity-panel h3,
+.activity-panel p {
+  font-size: 12px;
+}
+
+.activity-panel p,
+.activity-panel small {
+  color: var(--muted);
+}
+
+.activity-content {
+  overflow: auto;
+}
+
+.activity-automatic,
+.activity-job,
+.activity-failure-list {
+  display: grid;
+  gap: 7px;
+  justify-items: start;
+}
+
+.activity-job,
+.activity-failure-list {
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top: 1px solid var(--border);
+}
+
+.activity-job progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.activity-failure-list .plain-list {
+  width: 100%;
+}
+
+.activity-failure-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.activity-failure-list small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.import-split {
+  display: inline-flex;
+}
+
+.import-split #import {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+  white-space: nowrap;
+}
+
+.import-split #import-options {
+  min-height: 28px;
+  padding: 0 6px;
+  border-inline-start: 1px solid rgb(0 0 0 / 0.22);
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+
 .appbar-btn,
 .cmd-trigger,
 #undo,
@@ -348,7 +475,7 @@ kbd {
 .workspace {
   min-height: 0;
   display: grid;
-  grid-template-columns: 184px minmax(0, 1fr) auto;
+  grid-template-columns: var(--sidebar-width, 184px) minmax(0, 1fr) auto;
   grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
   position: relative;
@@ -356,6 +483,7 @@ kbd {
 
 /* Sidebar */
 .sidebar {
+  position: relative;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -696,6 +824,12 @@ main.canvas {
   padding: 0 7px;
   position: relative;
   overflow-anchor: none;
+}
+
+#track-table,
+#track-table * {
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 table {
@@ -1084,7 +1218,7 @@ input[type="radio"] {
 }
 
 .inspector {
-  width: 280px;
+  width: var(--inspector-width, 280px);
   min-width: 0;
   min-height: 0;
   border-inline-start: 1px solid var(--border);
@@ -1395,6 +1529,11 @@ textarea:focus {
   max-height: 118px;
   overflow-y: auto;
   padding: 2px 1px;
+}
+
+#tag-picker-cloud {
+  max-height: none;
+  overflow: visible;
 }
 
 .tag-chip {
@@ -2842,6 +2981,16 @@ body:has(#precision-editor:not([hidden])) #toast {
   color: var(--muted);
 }
 
+#sidebar [data-external-drop-target] {
+  color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.drop-overlay[data-playlist] {
+  left: var(--drag-sidebar-width, 0px);
+}
+
 /* ── Accessibility: Reduced Motion ──────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -2861,10 +3010,10 @@ body:has(#precision-editor:not([hidden])) #toast {
 
 @media (max-width: 1080px) {
   .workspace {
-    grid-template-columns: 166px minmax(0, 1fr) auto;
+    grid-template-columns: var(--sidebar-width, 166px) minmax(0, 1fr) auto;
   }
   .inspector {
-    width: 248px;
+    width: var(--inspector-width, 248px);
   }
   .table-toolbar {
     padding-inline: 10px;
@@ -2986,4 +3135,203 @@ body:has(#precision-editor:not([hidden])) #toast {
   .cue-pad-trigger {
     min-height: 37px;
   }
+}
+
+.selection-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--smoke);
+}
+
+.selection-bar [role="status"] {
+  margin-right: 8px;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.filter-tag-list {
+  display: grid;
+  gap: 5px;
+  max-height: 180px;
+  overflow: auto;
+  padding: 8px 0;
+}
+
+.bulk-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 12px;
+}
+
+.bulk-field > label:last-child:not(:first-child) {
+  padding-bottom: 6px;
+}
+
+.folder-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: center;
+}
+
+.sidebar .folder-row .folder-disclosure {
+  padding: 3px;
+  min-height: 24px;
+  text-align: center;
+  color: var(--faint);
+}
+
+.pane-resizer {
+  position: absolute;
+  inset: 0 -3px 0 auto;
+  width: 7px;
+  z-index: 4;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.pane-resizer:hover,
+.pane-resizer:focus-visible,
+.pane-resizer:active {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.inspector-resizer {
+  right: calc(var(--inspector-width, 280px) - 3px);
+}
+
+@media (min-width: 961px) and (max-width: 1080px) {
+  .inspector-resizer {
+    right: calc(var(--inspector-width, 248px) - 3px);
+  }
+}
+
+.inspector-disclosure {
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.inspector-disclosure > summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding-bottom: 4px;
+}
+
+.inspector-disclosure[open] .action-row {
+  margin-top: 7px;
+}
+
+#track-form [aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+#track-table:focus-visible .keyboard-track .title-button {
+  outline: 1px solid var(--accent);
+  outline-offset: -2px;
+}
+
+#tracks td[data-column="rating"] button,
+#tracks td[data-column="tags"] button {
+  max-width: 100%;
+  min-height: 24px;
+  overflow: hidden;
+  padding: 1px 5px;
+  text-overflow: ellipsis;
+}
+
+.player.is-browsing :is(.deck-cues, .beat-jump, #quantize) {
+  display: none;
+}
+
+.player.is-browsing:not(:has(#precision-editor:not([hidden]))) .waveform-wrap {
+  height: 34px;
+  min-height: 34px;
+}
+
+.queue-panel {
+  position: fixed;
+  inset: auto 13px 10px auto;
+  margin-bottom: 50px;
+  z-index: 15;
+  width: min(390px, calc(100vw - 26px));
+  max-height: min(48vh, 500px);
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--lift-3);
+  padding: 10px;
+}
+
+.queue-panel header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.queue-panel h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.queue-panel li > button:first-child {
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.activity-panel {
+  inset: calc(var(--appbar-row) + 8px) 13px auto auto;
+  margin-bottom: 0;
+}
+
+#duplicate-review {
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 14px;
+}
+
+.drop-target {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.drop-before > * {
+  box-shadow: inset 0 2px var(--accent);
+}
+
+.drop-after > * {
+  box-shadow: inset 0 -2px var(--accent);
+}
+
+#tracks tr[data-id] .title-cell-wrap,
+#queue-panel [data-queue-index] > button:first-child {
+  cursor: grab;
+}
+
+.is-library-dragging,
+.is-library-dragging * {
+  cursor: grabbing !important;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.library-drag-preview {
+  position: fixed;
+  z-index: 20;
+  max-width: 240px;
+  padding: 5px 10px;
+  overflow: hidden;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--smoke);
+  color: var(--text);
+  box-shadow: var(--lift-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
 }

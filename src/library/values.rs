@@ -392,6 +392,7 @@ pub(super) fn table_preferences(raw: &Value) -> Value {
 pub(super) const RULE_OPERATORS: &[&str] = &[
     "contains",
     "is",
+    "exact",
     "isNot",
     "startsWith",
     "endsWith",
@@ -410,7 +411,35 @@ pub(super) fn matches_rule(track: &Value, rule: &Value) -> bool {
     };
     let (current, expected) = (&track[field], &rule["value"]);
     let op = rule["operator"].as_str().unwrap_or_default();
+    if field == "trackSearch" {
+        let fields = ["title", "artist", "album", "genre", "key", "comment"];
+        let haystack = fields
+            .into_iter()
+            .map(|field| text(&track[field]))
+            .chain(track["tags"].as_array().into_iter().flatten().map(text))
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        return op == "contains"
+            && text(expected)
+                .to_lowercase()
+                .split_whitespace()
+                .all(|word| haystack.contains(word));
+    }
+    if field == "prepStatus" {
+        return op == "is"
+            && match expected.as_str() {
+                Some("unanalyzed") => !truthy(&track["hasPeaks"]) && empty(&track["peaks"]),
+                Some("cues") => !empty(&track["cues"]),
+                Some("nocues") => empty(&track["cues"]),
+                _ => false,
+            };
+    }
     match op {
+        "exact" => current
+            .as_str()
+            .zip(expected.as_str())
+            .is_some_and(|(left, right)| left == right),
         "empty" => empty(current),
         "notEmpty" => !empty(current),
         "between" => {

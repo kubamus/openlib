@@ -549,19 +549,25 @@ pub fn read_library(path: &Path, format: Option<&str>) -> Result<Value> {
         "csv" => Some("csv"),
         _ => None,
     };
-    let (tracks, playlists) = match requested.or(inferred) {
-        Some("serato") => read_serato(&path, &data)?,
-        Some("m3u") => read_m3u(
-            std::str::from_utf8(&data)?.trim_start_matches('\u{feff}'),
-            base,
-            path.file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or_default(),
+    let (format, (tracks, playlists)) = match requested.or(inferred) {
+        Some("serato") => ("serato", read_serato(&path, &data)?),
+        Some("m3u") => (
+            "m3u",
+            read_m3u(
+                std::str::from_utf8(&data)?.trim_start_matches('\u{feff}'),
+                base,
+                path.file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or_default(),
+            ),
         ),
-        Some("csv") => read_csv(
-            std::str::from_utf8(&data)?.trim_start_matches('\u{feff}'),
-            base,
-        )?,
+        Some("csv") => (
+            "csv",
+            read_csv(
+                std::str::from_utf8(&data)?.trim_start_matches('\u{feff}'),
+                base,
+            )?,
+        ),
         _ => structured::read(&data, base, requested)?,
     };
     let mut unique: Vec<Value> = Vec::new();
@@ -582,6 +588,7 @@ pub fn read_library(path: &Path, format: Option<&str>) -> Result<Value> {
         &[]
     };
     Ok(Value::Object(Map::from_iter([
+        ("format".into(), json!(format)),
         ("tracks".into(), Value::Array(unique)),
         ("playlists".into(), Value::Array(playlists)),
         ("warnings".into(), json!(warnings)),
@@ -809,6 +816,23 @@ fn export_plan<'a>(lib: &Library, payload: &'a Value) -> Result<ExportPlan<'a>> 
     } else if let Some(id) = payload["playlistId"].as_str().filter(|id| !id.is_empty()) {
         playlist_ids.push(id);
     }
+    if !payload["trackIds"].is_null() {
+        ensure!(
+            playlist_ids.is_empty(),
+            "Choose either tracks or playlists to export."
+        );
+        let ids = payload["trackIds"]
+            .as_array()
+            .filter(|ids| !ids.is_empty())
+            .context("Choose at least one track to export.")?;
+        let ids = crate::library::unique_track_ids(ids)?;
+        let tracks = lib.tracks_by_id(&ids)?;
+        ensure!(
+            tracks.len() == ids.len(),
+            "An export track no longer exists. Review the export again."
+        );
+        return ExportPlan::new(format, tracks, Vec::new(), false);
+    }
     let supports_multiple = matches!(format, "rekordbox" | "traktor" | "itunes" | "csv");
     ensure!(
         supports_multiple || playlist_ids.len() < 2,
@@ -919,6 +943,7 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
                 .cloned()
                 .collect();
             result["warnings"] = json!(warnings);
+            result["format"] = data["format"].clone();
             Ok(result)
         }
         "previewLibraryExport" => Ok(export_plan(lib, payload)?.summary()),
@@ -1090,6 +1115,42 @@ mod tests {
             dispatch(&lib, "exportLibrary", &request)?;
             assert_eq!(arr(&read_library(&path, None)?["tracks"]).len(), 1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn exports_explicit_tracks_in_the_requested_order() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().canonicalize()?;
+        let lib = Library::open(&root.join("catalog.sqlite"))?;
+        let first = root.join("First.wav");
+        let second = root.join("Second.wav");
+        let omitted = root.join("Omitted.wav");
+        lib.dispatch(
+            "importLibraryData",
+            &json!({
+                "tracks": [{"path": first}, {"path": second}, {"path": omitted}],
+            }),
+        )?;
+        let state = lib.dispatch("state", &json!({}))?;
+        let track_id = |path: &Path| {
+            &arr(&state["tracks"])
+                .iter()
+                .find(|track| track["path"] == json!(path))
+                .unwrap()["id"]
+        };
+        let path = root.join("Selection.m3u8");
+        let mut request = json!({
+            "path": path, "format": "m3u", "trackIds": [track_id(&second), track_id(&first)],
+        });
+        request["review"] = dispatch(&lib, "previewLibraryExport", &request)?;
+        assert_eq!(request["review"]["tracks"], 2);
+        dispatch(&lib, "exportLibrary", &request)?;
+        let imported = read_library(&path, None)?;
+        assert_eq!(imported["format"], "m3u");
+        assert_eq!(imported["tracks"][0]["path"], json!(second));
+        assert_eq!(imported["tracks"][1]["path"], json!(first));
+        assert_eq!(arr(&imported["tracks"]).len(), 2);
         Ok(())
     }
 

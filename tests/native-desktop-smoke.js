@@ -5,10 +5,11 @@
   };
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function until(test, label) {
-    for (let attempt = 0; attempt < 160; attempt += 1) {
+    const deadline = Date.now() + 16000;
+    do {
       if (await test()) return;
       await delay(100);
-    }
+    } while (Date.now() < deadline);
     throw new Error(label + ' · ' + document.querySelector('#toast')?.textContent);
   }
 
@@ -25,11 +26,35 @@
       assert(!dropOverlay.hidden, 'A native file drag should reveal the import overlay.');
       setDragState(false);
       assert(dropOverlay.hidden, 'Leaving a native file drag should hide the import overlay.');
-      document.querySelector('#import').click();
-      assert(document.querySelector('#cmd-category').value === 'Import' &&
-        document.querySelector('#cmd-results [data-command=import-tags-json]'),
-      'Import should open the command finder filtered to import options.');
+      document.querySelector('#import-options').click();
+      assert([...document.querySelectorAll('#context-menu [role=menuitem]')].some(item =>
+        item.textContent.includes('Import tags and ratings from JSON')),
+      'The Import Music dropdown should show specialty import actions.');
+      document.querySelector('#context-menu').dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape', bubbles: true, cancelable: true,
+      }));
+      window.dispatchEvent(new CustomEvent('openlib:import', {
+        detail: { paths: ['/__openlib_native_smoke_missing__.wav'], position: [300, 200] },
+      }));
+      await until(() => document.querySelector('#dialog-title').textContent === 'Audio import results',
+        'Audio drop did not show an import report.');
+      assert(document.querySelector('#dialog-body').textContent.includes('File or folder is missing.'),
+        'Import should show a per-file reason.');
       document.querySelector('#dialog [data-close]').click();
+
+      const activity = document.querySelector('#library-activity');
+      const activityPanel = document.querySelector('#activity-panel');
+      const pauseAnalysis = document.querySelector('#toggle-automatic-analysis');
+      activity.click();
+      assert(!activityPanel.hidden && activity.getAttribute('aria-expanded') === 'true',
+        'Library Activity should open as a panel.');
+      pauseAnalysis.click();
+      assert(document.querySelector('#activity-summary').textContent.includes('Automatic analysis paused'),
+        'Library Activity should show the paused state.');
+      pauseAnalysis.click();
+      document.querySelector('#close-activity').click();
+      assert(activityPanel.hidden && activity.getAttribute('aria-expanded') === 'false',
+        'Closing Library Activity should restore the toolbar state.');
 
       const commandTrigger = document.querySelector('#command-palette');
       commandTrigger.focus();
@@ -52,23 +77,27 @@
       commandInput.value = 'rekordbox ratings comments';
       commandInput.dispatchEvent(new Event('input'));
       assert(document.querySelectorAll('#cmd-results [data-command=rekordbox-sync]').length === 1 &&
-        activeCommand().textContent.includes('Sync Rekordbox'), 'Metadata should use a single Rekordbox command.');
+        activeCommand().textContent.includes('Update existing tracks in Rekordbox'), 'Metadata should use a single Rekordbox command.');
       pressCommandKey('Escape');
       assert(!document.querySelector('#dialog').open, 'Escape should close Commands with a query entered.');
       await until(() => document.activeElement === commandTrigger, 'Closing Commands did not restore focus');
       commandTrigger.click();
       commandInput = document.querySelector('#cmd-input');
-      pressCommandKey('ArrowDown');
-      pressCommandKey('ArrowDown');
+      commandInput.value = 'keyboard shortcuts';
+      commandInput.dispatchEvent(new Event('input'));
       pressCommandKey('Enter');
-      assert(document.querySelector('#dialog-title').textContent === 'Import DJ library',
-        'Enter should open the highlighted command after moving through results.');
+      assert(document.querySelector('#dialog-title').textContent === 'Keyboard shortcuts',
+        'Enter should open the highlighted command.');
       document.querySelector('#dialog [data-close]').click();
 
       document.querySelector('[data-ui=demo]').click();
       await until(() => document.querySelectorAll('#tracks [data-play]').length === 10, 'Demo tracks did not render');
-      assert(document.querySelector('#track-head-row [data-key="audioSpecs"]')?.textContent === 'Audio specs',
-        'The Audio specs column should be shown by default.');
+      assert(document.querySelector('#track-head-row [data-key="rating"]') &&
+        document.querySelector('#track-head-row [data-key="tags"]'), 'Rating and tags should be visible in the library.');
+      document.querySelector('#table-columns-btn').click();
+      document.querySelector('#dialog input[value="audioSpecs"]').checked = true;
+      document.querySelector('#dialog-actions [type=submit]').click();
+      await until(() => !document.querySelector('#dialog').open, 'Columns did not apply');
       await until(() => {
         const cells = [...document.querySelectorAll('#tracks [data-column="audioSpecs"]')];
         return cells.length === 10 && cells.every(cell => cell.textContent === 'WAV (PCM) · 16-bit · 22.05 kHz');
@@ -80,13 +109,20 @@
       assert(audioSpecsSort.closest('th').getAttribute('aria-sort') === 'descending', 'Audio specs should sort descending.');
       const { tracks } = await openlib.run('state');
       assert(tracks.length === 10, 'The demo should contain ten persisted tracks.');
-      document.querySelector('#manage-tags').click();
+      document.querySelector('#more-filters').click();
+      document.querySelector('#dialog [data-ui=manage-tags]').click();
       const tagSubmit = () => document.querySelector('#dialog-actions [type=submit]').click();
       const tagOptions = () => [...document.querySelector('#tag-filter').options].map(option => option.value);
       document.querySelector('#new-library-tag').value = 'Smoke tag';
       tagSubmit();
       await until(() => document.querySelector('#library-tag')?.value === 'Smoke tag', 'New tag did not appear in the manager');
       assert(tagOptions().includes('Smoke tag'), 'New tag should appear in the track filter.');
+      const inspectorTags = renderTagChipCloudHtml(tracks[0]);
+      assert(inspectorTags.includes('data-tag-toggle="Smoke tag"') && inspectorTags.includes('Assign tag Smoke tag'),
+        'Details should show available tags before they are assigned.');
+      assert(getComputedStyle(document.querySelector('#track-table th[data-key] button')).webkitUserSelect === 'none' &&
+        getComputedStyle(document.querySelector('#tracks td[data-column]')).webkitUserSelect === 'none',
+      'Track headers and cells should suppress native text selection.');
       document.querySelector('#rename-library-tag').click();
       document.querySelector('#rename-tag-name').value = 'Renamed smoke tag';
       tagSubmit();
@@ -121,22 +157,33 @@
       assert(trackShortcut.defaultPrevented && selectAll.checked, 'Command+A should select the visible tracks.');
       assert(document.querySelectorAll('#tracks input[data-check]:checked').length === 10, 'Command+A missed a track.');
       document.querySelector('#selection-actions').click();
-      assert(document.querySelector('#cmd-category').value === 'Selected tracks' &&
-        document.querySelector('#cmd-results [data-command=rekordbox-sync]'),
-      'Selected tracks should open the command finder with the contextual Rekordbox command.');
-      document.querySelector('#cmd-results [data-command=rekordbox-sync]').click();
-      assert(document.querySelector('#rekordbox-sync-path') &&
-        document.querySelector('#dialog select[name=scope]').value === 'selection',
-      'The selected-tracks Rekordbox command should preselect the checked tracks.');
+      const actionByLabel = label => [...document.querySelectorAll('#context-menu [role=menuitem]')]
+        .find(item => item.textContent.trim() === label);
+      assert(actionByLabel('Play Next') && actionByLabel('Export Selection…'), 'Selection should expose contextual actions.');
+      actionByLabel('Copy Track Titles').click();
+      await until(() => document.querySelector('#toast').textContent === 'Copied 10 track titles',
+        'Copying selected titles did not succeed');
+      assert(selectAll.checked, 'Copying titles should keep the selection.');
+      const [rowOne, rowTwo, rowThree] = document.querySelectorAll('#tracks tr[data-id]');
+      rowOne.querySelector('[data-inspect]').click();
+      rowThree.querySelector('[data-inspect]').dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+      assert(document.querySelectorAll('#tracks input[data-check]:checked').length === 3, 'Shift-click should select a range.');
+      rowTwo.querySelector('[data-inspect]').dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true }));
+      assert(document.querySelectorAll('#tracks input[data-check]:checked').length === 2, 'Command-click should toggle a row.');
+      assert(document.querySelector('#prep-deck').classList.contains('is-idle'), 'Selection should leave the deck unloaded.');
+      rowTwo.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+      actionByLabel('Add to Playlist…').click();
+      assert(document.querySelector('#dialog-body').textContent.includes('1 track'), 'An unselected track menu should use only that row.');
       document.querySelector('#dialog [data-close]').click();
-      await until(() => !document.querySelector('#selection-actions').disabled,
-        'The selected-tracks command button did not become available.');
-      document.querySelector('#selection-actions').click();
-      document.querySelector('#cmd-results [data-command=copy-song-titles]').click();
-      await until(() => document.querySelector('#toast').textContent === 'Copied 10 song titles',
-        'Copying selected song titles did not succeed');
-      assert(selectAll.checked, 'Copying song titles should keep the selection.');
-      selectAll.click();
+      const filterSelection = document.querySelector('#search');
+      filterSelection.value = rowOne.querySelector('[data-inspect]').textContent;
+      filterSelection.dispatchEvent(new Event('input'));
+      assert(document.querySelector('#selection-count').textContent.includes('1 hidden'), 'Selection should report tracks hidden by the filter.');
+      document.querySelector('[data-ui=clear-hidden-selection]').click();
+      assert(document.querySelector('#selection-count').textContent === '1 selected', 'Clear hidden should preserve the matching selection.');
+      clearFilters.click();
+      await until(() => clearFilters.hidden && !clearFilters.disabled, 'The selection filter did not clear');
+      document.querySelector('[data-ui=clear-selection]').click();
 
       const search = document.querySelector('#search');
       search.value = 'zz-no-matching-track';
@@ -154,6 +201,7 @@
       assert(search.selectionStart === 0 && search.selectionEnd === search.value.length && !selectAll.checked,
         'The desktop Select All action should select the focused search text.');
       search.value = '';
+      search.dispatchEvent(new Event('input'));
       search.blur();
       window.dispatchEvent(new Event('openlib:select-all'));
       assert(selectAll.checked, 'The desktop Select All menu action should select tracks outside a text field.');
@@ -241,7 +289,10 @@
       await until(() => !player.paused && player.currentTime > 0, 'The native player did not start');
       const trackForm = () => document.querySelector('#track-form');
       const inspector = document.querySelector('#inspector');
-      assert(!inspector.hidden && trackForm()?.dataset.trackId === track.id, 'Play should show details for the playing track.');
+      assert(inspector.hidden, 'Playing should preserve the hidden inspector.');
+      document.querySelector('#deck-focus').click();
+      await until(() => !inspector.hidden && trackForm()?.dataset.trackId === track.id, 'Deck details should show the loaded track.');
+      document.querySelector('#inspector-file').open = true;
       await until(() => document.querySelector('#inspector-audio-specs')?.textContent === 'WAV (PCM) · 16-bit · 22.05 kHz',
         'Track details should show the audio file’s source specs');
       inspector.querySelector('[data-ui=spectrogram]').click();
@@ -284,8 +335,7 @@
       titleButton.click();
       const doubleClickTitle = () => titleButton.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
       doubleClickTitle();
-      await until(() => !player.paused && !inspector.hidden && trackForm()?.dataset.trackId === track.id,
-        'Double-clicking the title did not play the track and show its details');
+      await until(() => !player.paused && inspector.hidden, 'Double-clicking should play without opening details');
       doubleClickTitle();
       await delay(100);
       assert(!player.paused, 'Double-clicking the playing track should keep it playing.');
@@ -306,6 +356,9 @@
       assert(trackMenu.hidden && document.activeElement.dataset.inspect === track.id,
         'Closing the track context menu should return focus to the track.');
 
+      document.querySelector('#deck-focus').click();
+      await until(() => !inspector.hidden, 'The track details action did not reopen the inspector');
+      document.querySelector('#toggle-prep').click();
       const star = number => inspector.querySelector(`[data-rating-set="${number}"]`);
       star(4).click();
       await until(() => star(4).getAttribute('aria-checked') === 'true', 'Four-star rating did not save');
@@ -346,6 +399,18 @@
       assert(detail.getBoundingClientRect().height > overview.getBoundingClientRect().height, 'The detail lane should be larger.');
       assert(panel.getBoundingClientRect().top >= cueBank.getBoundingClientRect().bottom, 'The panel should lay out below the deck cue controls.');
       assert(!editor('grid-legend').hidden, 'The beatgrid legend should show bars and beats.');
+      assert(editor('downbeat').closest('.precision-lane-heading') && editor('edit-grid').closest('.precision-lane-heading'),
+        'Grid actions should be available on the detailed waveform.');
+      const zoom = editor('zoom');
+      const defaultZoom = zoom.value;
+      const zoomIn = new WheelEvent('wheel', { altKey: true, deltaY: -80, clientX: 100, cancelable: true });
+      detail.dispatchEvent(zoomIn);
+      assert(zoomIn.defaultPrevented && Number(zoom.value) < Number(defaultZoom),
+        'Option-scroll should zoom the waveform rather than scroll the workspace.');
+      zoom.value = defaultZoom;
+      zoom.dispatchEvent(new Event('change'));
+      editor('follow').checked = true;
+      editor('follow').dispatchEvent(new Event('change'));
       const gridY = Math.floor(24 * detail.height / detail.getBoundingClientRect().height);
       const gridPixels = detail.getContext('2d').getImageData(0, gridY, detail.width, 1).data;
       const gridHas = (red, green, blue) => {
@@ -492,14 +557,6 @@
       await until(() => !localStorage.getItem(draftKey), 'A committed draft should leave recovery storage.');
       const nextTrack = document.querySelector('#tracks tr.playing + tr')?.dataset.id;
       assert(nextTrack, 'The demo should have another track to play.');
-      trackForm().elements.title.value = '';
-      document.querySelector('#next').click();
-      await until(() => document.querySelector('#toast').textContent.includes('Check the title'), 'An invalid draft should block Next');
-      assert(trackForm().dataset.trackId === track.id, 'Next should keep details open when metadata is invalid.');
-      trackForm().elements.title.value = track.title;
-      const album = trackForm().elements.album;
-      album.value = 'Saved on Next';
-      album.focus();
       const stepTrackShortcut = (key, target) => {
         const event = new KeyboardEvent('keydown', {
           key, metaKey: true, altKey: true, bubbles: true, cancelable: true,
@@ -507,22 +564,28 @@
         target.dispatchEvent(event);
         assert(event.defaultPrevented, 'The track shortcut should prevent the default arrow action.');
       };
-      stepTrackShortcut('ArrowDown', album);
-      await until(() => !player.paused && trackForm()?.dataset.trackId === nextTrack && !document.querySelector('#inspector').hidden,
-        'Next did not play and show the next track');
+      const titleField = trackForm().elements.title;
+      titleField.value = '';
+      titleField.dispatchEvent(new Event('input', { bubbles: true }));
+      stepTrackShortcut('ArrowDown', titleField);
+      await until(() => !player.paused && document.querySelector('#tracks tr.playing')?.dataset.id === nextTrack,
+        'Next should play even with an invalid metadata draft.');
+      assert(trackForm().dataset.trackId === track.id && !inspector.hidden && localStorage.getItem(draftKey),
+        'Next should preserve the inspector, target track, and recoverable draft.');
+      trackForm().elements.title.value = (await openlib.run('getTrack', { id: track.id })).title;
       assert(inspector.scrollWidth <= inspector.clientWidth + 1,
         'Track details should fit the inspector without horizontal scrolling.');
-      const savedBeforeNext = await openlib.run('getTrack', { id: track.id });
-      assert(savedBeforeNext.album === 'Saved on Next', 'Next should save changed metadata before leaving.');
 
-      trackForm().elements.comment.value = 'Saved on close';
-      document.querySelector('#inspector [data-ui=hide-inspector]').click();
-      await until(() => document.querySelector('#inspector').hidden, 'Track details did not close');
-      const savedBeforeClose = await openlib.run('getTrack', { id: nextTrack });
-      assert(savedBeforeClose.comment === 'Saved on close', 'Closing details should save changed metadata.');
+      editComment('Saved on close');
+      inspector.querySelector('[data-ui=hide-inspector]').click();
+      await until(() => inspector.hidden, 'Track details did not close');
+      assert((await openlib.run('getTrack', { id: track.id })).comment === 'Saved on close',
+        'Closing details should save changed metadata.');
       stepTrackShortcut('ArrowUp', document.body);
-      await until(() => !player.paused && trackForm()?.dataset.trackId === track.id && !document.querySelector('#inspector').hidden,
-        'The Previous shortcut did not play the previous track and reopen details');
+      await until(() => !player.paused && document.querySelector('#tracks tr.playing')?.dataset.id === track.id && inspector.hidden,
+        'Previous should play the previous track without reopening details.');
+      document.querySelector('#deck-focus').click();
+      await until(() => !inspector.hidden, 'Deck details did not reopen');
 
       trackForm().elements.comment.value = 'Saved on quit';
       await window.openlibSaveDraft();
@@ -544,8 +607,8 @@
       playlistButton.querySelector('.nav-label').dispatchEvent(new MouseEvent('contextmenu', {
         bubbles: true, cancelable: true, clientX: 100, clientY: 200,
       }));
-      const deleteItem = () => document.querySelector('#context-menu [role=menuitem]');
-      assert(deleteItem()?.textContent === 'Delete playlist' && document.activeElement === deleteItem(),
+      const deleteItem = () => actionByLabel('Delete Playlist…');
+      assert(deleteItem() && document.activeElement === actionByLabel('Rename…'),
         'Right-clicking a playlist should offer deletion');
       deleteItem().click();
       assert(document.querySelector('#dialog-body').textContent.includes('“Delete from sidebar”'),
@@ -573,7 +636,65 @@
         'Select All should include tracks outside the viewport.');
       selectAll.click();
 
+      openPrepTool('mix', track.id);
+      const prepTool = () => document.querySelector('#library-tools-dialog');
+      prepTool().querySelector('input[type=number]').value = '100';
+      prepTool().querySelector('input[type=checkbox]').checked = false;
+      prepTool().querySelector('.action-row .primary').click();
+      await until(() => prepTool().querySelector('.tools-match-actions button'), 'Mixable tracks did not load');
+      const audition = prepTool().querySelector('.tools-match-actions button');
+      audition.click();
+      await until(() => !audition.disabled && !player.paused, 'Mixable audition did not start playing');
+      assert(prepTool().open && audition.isConnected, 'Audition should keep the match panel and its results open.');
+      player.pause();
+      prepTool().close();
+
+      openPrepTool('setlist');
+      prepTool().querySelector('textarea').value = 'qzxvv xzqqv jxqzz';
+      prepTool().querySelector('input[type=text]').value = 'Manual match smoke playlist';
+      prepTool().querySelector('.action-row .primary').click();
+      await until(() => prepTool().querySelector('.tools-setlist-actions button'), 'Set list results did not render');
+      assert(prepTool().querySelector('[data-result-action]').disabled, 'Unmatched requests should not be selected.');
+      prepTool().querySelector('.tools-setlist-actions button').click();
+      const replacement = prepTool().querySelector('.tools-setlist-actions input[type=search]');
+      replacement.value = track.title;
+      replacement.dispatchEvent(new Event('input'));
+      const chosenTrack = prepTool().querySelector('.tools-track-picker select');
+      chosenTrack.value = track.id;
+      chosenTrack.dispatchEvent(new Event('change'));
+      prepTool().querySelector('[data-result-action]').click();
+      await until(() => !prepTool()?.open && document.querySelector('#collection-title').textContent === 'Manual match smoke playlist',
+        'The manually matched playlist did not open');
+      assert(document.querySelector(`#tracks tr[data-id="${track.id}"]`), 'The playlist should contain the replacement track.');
+      document.querySelector('#sidebar [data-view="tracks"]').click();
+      await until(() => document.querySelector('#collection-title').textContent === 'All tracks', 'The collection did not reopen');
+
+      await openKeyAnalysisSettings();
+      assert(document.querySelector('#dialog select[name=mode]').value === 'fast' &&
+        document.querySelector('#dialog option[value=performance]').textContent.includes('KeyMyna'),
+      'Key settings should identify both models and default to Drone-v2.');
+      if (!document.querySelector('#dialog option[value=performance]').disabled) {
+        document.querySelector('#dialog select[name=mode]').value = 'performance';
+        document.querySelector('#dialog-actions [type=submit]').click();
+        await until(() => !document.querySelector('#dialog').open, 'Performance mode did not save.');
+        assert((await openlib.run('keyAnalysisSettings')).mode === 'performance', 'Backend should use the saved mode.');
+        const keyAnalysis = await openlib.run('analyzeTrack', { id: track.id, reanalyze: ['key'] });
+        assert(/ (major|minor)$/.test(keyAnalysis.key), 'KeyMyna should return a key for playable demo audio.');
+        await openlib.run('setKeyAnalysisMode', { mode: 'fast' });
+        await openKeyAnalysisSettings();
+      }
+      document.querySelector('#dialog [data-close]').click();
+
+      document.querySelector('#rekordbox-update').click();
+      assert(document.querySelector('#dialog-title').textContent === 'Update existing tracks in Rekordbox' &&
+        document.querySelector('#dialog-body').textContent.includes('already in your local Rekordbox'),
+      'Updating Rekordbox should explain that it writes to existing Collection tracks.');
+      document.querySelector('#dialog [data-close]').click();
+
       document.querySelector('#quick-export').click();
+      assert(document.querySelector('#dialog-body').textContent.includes('Saves a separate file') &&
+        !document.querySelector('#dialog-body [data-ui=rekordbox-sync]'),
+      'File export should explain its purpose and offer only export options.');
       document.querySelector('#dialog-actions [type=submit]').click();
       await until(() => document.querySelector('#dialog-title').textContent === 'Export to Rekordbox XML',
         'Rekordbox export preview did not open');

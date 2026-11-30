@@ -644,14 +644,18 @@ fn read_itunes(data: &[u8], base: &Path) -> Result<Documents> {
     Ok((tracks, playlists))
 }
 
-pub(super) fn read(data: &[u8], base: &Path, expected: Option<&str>) -> Result<Documents> {
+pub(super) fn read(
+    data: &[u8],
+    base: &Path,
+    expected: Option<&str>,
+) -> Result<(&'static str, Documents)> {
     if data.starts_with(b"bplist") || expected == Some("itunes") {
         ensure!(
             expected.is_none_or(|format| format == "itunes"),
             "File does not match {}.",
             expected.unwrap_or_default()
         );
-        return read_itunes(data, base);
+        return Ok(("itunes", read_itunes(data, base)?));
     }
     let source = xml_text(data)?;
     let root = Document::parse_with_options(
@@ -675,13 +679,14 @@ pub(super) fn read(data: &[u8], base: &Path, expected: Option<&str>) -> Result<D
         "File does not match {}.",
         expected.unwrap_or("a supported DJ format")
     );
-    match actual {
+    let documents = match actual {
         "rekordbox" => read_rekordbox(root, base),
         "traktor" => read_traktor(root, base),
         "virtualdj" => Ok(read_virtualdj(root, base)),
         "itunes" => read_itunes(data, base),
         _ => unreachable!(),
-    }
+    }?;
+    Ok((actual, documents))
 }
 
 fn xml_text(data: &[u8]) -> Result<std::borrow::Cow<'_, str>> {

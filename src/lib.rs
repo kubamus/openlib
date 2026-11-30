@@ -59,6 +59,8 @@ impl Backend {
                 formats::dispatch(lib, action, &payload)
             }
             "analyzeTrack"
+            | "keyAnalysisSettings"
+            | "setKeyAnalysisMode"
             | "loadDemo"
             | "generateCues"
             | "previewCues"

@@ -125,6 +125,24 @@ fn tags(track: &Value, kind: TagType) -> Value {
     values.into()
 }
 
+fn existing_tags(path: &Path) -> Option<Value> {
+    let audio = lofty::read_from_path(path).ok()?;
+    let mut values = serde_json::Map::new();
+    if let Some(tag) = audio.primary_tag() {
+        for &(_, name, key) in TAG_FIELDS {
+            if let Some(value) = tag.get_string(key) {
+                values.insert(name.into(), json!(value));
+            }
+        }
+        for (name, key) in [("BPM", ItemKey::Bpm), ("TBPM", ItemKey::IntegerBpm)] {
+            if let Some(value) = tag.get_string(key) {
+                values.insert(name.into(), json!(value));
+            }
+        }
+    }
+    Some(values.into())
+}
+
 pub(crate) fn rekordbox_comment_notes(existing: &str) -> &str {
     let (before, last_block) = existing.rsplit_once("\n\n").unwrap_or(("", existing));
     let managed = !last_block.contains(['\r', '\n'])
@@ -333,6 +351,7 @@ fn preview(lib: &Library, payload: &Value, options: Option<(&Path, &[&str])>) ->
                     "There is no metadata to write."
                 );
                 entry["tags"] = values;
+                entry["previousTags"] = existing_tags(path).unwrap_or_default();
             }
             Ok(entry)
         })();
@@ -637,6 +656,11 @@ fn preview_relink(lib: &Library, payload: &Value, root: &Path) -> Result<Value> 
         .collect();
     let mut entries = Vec::new();
     let mut skipped = Vec::new();
+    let mut ambiguous = Vec::new();
+    let old_root = payload["oldRoot"]
+        .as_str()
+        .filter(|root| !root.trim().is_empty())
+        .map(catalog_parts);
     let missing_names: HashSet<_> = sources
         .iter()
         .filter(|track| track["missing"] == true)
@@ -672,6 +696,19 @@ fn preview_relink(lib: &Library, payload: &Value, root: &Path) -> Result<Value> 
         let source = string(&track["path"]);
         let parts = catalog_parts(&source);
         let skip = |reason| json!({"id": track["id"], "title": track["title"], "reason": reason});
+        let relative = match old_root.as_deref() {
+            Some(root) => {
+                let Some(relative) = parts.strip_prefix(root).filter(|parts| !parts.is_empty())
+                else {
+                    skipped.push(skip(
+                        "The original file is outside the previous music folder.",
+                    ));
+                    continue;
+                };
+                Some(relative)
+            }
+            None => None,
+        };
         if track["missing"] != true {
             skipped.push(skip("The current audio file is available."));
             continue;
@@ -680,45 +717,60 @@ fn preview_relink(lib: &Library, payload: &Value, root: &Path) -> Result<Value> 
             skipped.push(skip("No matching filename in the selected folder."));
             continue;
         };
-        let matches = |candidate: &[String]| {
-            parts
-                .iter()
-                .rev()
-                .zip(candidate.iter().rev())
-                .take_while(|(a, b)| a == b)
-                .count()
+        let score = |candidate: &[String]| {
+            if let Some(relative) = relative {
+                return (candidate == relative).then_some(relative.len());
+            }
+            Some(
+                parts
+                    .iter()
+                    .rev()
+                    .zip(candidate.iter().rev())
+                    .take_while(|(a, b)| a == b)
+                    .count(),
+            )
         };
-        let mut best = 0;
-        let mut destination = None;
-        for (path, parts) in candidates {
-            let score = matches(parts);
-            if score > best {
-                best = score;
-                destination = Some(path);
-            } else if score == best {
-                destination = None;
+        let best = candidates
+            .iter()
+            .filter_map(|(_, parts)| score(parts))
+            .max();
+        let Some(best) = best else {
+            skipped.push(skip("No file at the same relative path in the new folder."));
+            continue;
+        };
+        let mut blocked = false;
+        let mut ties = 0;
+        let mut choices = Vec::new();
+        for (destination, parts) in candidates {
+            if score(parts) != Some(best) {
+                continue;
+            }
+            ties += 1;
+            let path = Path::new(destination);
+            if indexed.contains(&normalized(path)) {
+                blocked = true;
+                continue;
+            }
+            if let Ok(signature) = stamp(path) {
+                choices.push(
+                    json!({"id": track["id"], "title": track["title"], "path": source,
+                    "destination": destination, "stamp": signature}),
+                );
             }
         }
-        let Some(destination) = destination else {
-            skipped.push(skip(
-                "Multiple files share this filename and folder layout.",
-            ));
-            continue;
-        };
-        if indexed.contains(&normalized(Path::new(destination))) {
-            skipped.push(skip(
-                "The replacement file already belongs to another track.",
-            ));
-            continue;
+        match choices.len() {
+            0 => skipped.push(skip(if blocked {
+                "The replacement file already belongs to another track."
+            } else {
+                "The replacement file could not be inspected."
+            })),
+            1 if ties == 1 => entries.extend(choices),
+            _ => {
+                choices.sort_by(|a, b| a["destination"].as_str().cmp(&b["destination"].as_str()));
+                ambiguous.push(json!({"id": track["id"], "title": track["title"], "path": source,
+                    "reason": "Multiple files share this filename and folder layout.", "choices": choices}));
+            }
         }
-        let Ok(signature) = stamp(Path::new(destination)) else {
-            skipped.push(skip("The replacement file could not be inspected."));
-            continue;
-        };
-        entries.push(
-            json!({"id": track["id"], "title": track["title"], "path": source,
-            "destination": destination, "stamp": signature}),
-        );
     }
     let mut destinations = HashMap::new();
     for entry in &entries {
@@ -733,11 +785,13 @@ fn preview_relink(lib: &Library, payload: &Value, root: &Path) -> Result<Value> 
         if destinations[&destination] == 1 {
             return true;
         }
-        skipped.push(json!({"id": entry["id"], "title": entry["title"],
-            "reason": "Several missing tracks point to the same replacement."}));
+        ambiguous.push(
+            json!({"id": entry["id"], "title": entry["title"], "path": entry["path"],
+            "reason": "Several missing tracks point to the same replacement.", "choices": [entry]}),
+        );
         false
     });
-    Ok(json!({"entries": entries, "skipped": skipped}))
+    Ok(json!({"entries": entries, "ambiguous": ambiguous, "skipped": skipped}))
 }
 
 fn apply_relink(lib: &Library, payload: &Value, root: &Path) -> Result<Value> {
@@ -750,18 +804,35 @@ fn apply_relink(lib: &Library, payload: &Value, root: &Path) -> Result<Value> {
         .filter(|items| !items.is_empty())
         .context("Preview and select tracks before relinking.")?;
     let fresh = preview_relink(lib, payload, root)?;
-    let current: HashMap<_, _> = fresh["entries"]
+    let mut current = HashMap::<_, Vec<_>>::new();
+    let alternatives = fresh["ambiguous"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|entry| Some((entry["id"].as_str()?, entry)))
-        .collect();
+        .flat_map(|group| group["choices"].as_array().into_iter().flatten());
+    for entry in fresh["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(alternatives)
+    {
+        if let Some(id) = entry["id"].as_str() {
+            current.entry(id).or_default().push(entry);
+        }
+    }
     let mut seen = HashSet::new();
     ensure!(
         chosen.iter().all(|entry| entry["id"].as_str().is_some_and(
-            |id| seen.insert(id) && current.get(id).is_some_and(|fresh| *fresh == entry)
+            |id| seen.insert(id) && current.get(id).is_some_and(|fresh| fresh.contains(&entry))
         )),
         "The missing tracks or replacement files have changed. Refresh the preview."
+    );
+    let mut destinations = HashSet::new();
+    ensure!(
+        chosen.iter().all(|entry| entry["destination"]
+            .as_str()
+            .is_some_and(|path| destinations.insert(normalized(Path::new(path))))),
+        "Each replacement file can be used by only one track."
     );
     lib.commit_relinks(chosen, root)
 }
@@ -858,6 +929,60 @@ mod tests {
             lib.dispatch("getTrack", &json!({"id": track["id"]}))?["path"],
             json!(destination)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn relink_supports_explicit_ties_and_a_relative_root_remap() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let base = dir.path().canonicalize()?;
+        let lib = Library::open(&base.join("catalog.sqlite"))?;
+        let old_root = base.join("Old Drive");
+        let root = base.join("New Drive");
+        let source = old_root.join("Set/Cut.wav");
+        let exact = root.join("Set/Cut.wav");
+        let alternate = root.join("Archive/Set/Cut.wav");
+        for path in [&exact, &alternate] {
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, b"test audio")?;
+        }
+        let original = track(&lib, &source, json!({"title": "Cut"}))?;
+        let ids = json!([original["id"]]);
+        let preview = dispatch(&lib, "previewRelink", &json!({"ids": ids, "root": root}))?;
+        assert_eq!(preview["entries"], json!([]));
+        let choices = preview["ambiguous"][0]["choices"].as_array().unwrap();
+        assert_eq!(choices.len(), 2);
+
+        let remap = dispatch(
+            &lib,
+            "previewRelink",
+            &json!({"ids": ids, "root": root, "oldRoot": old_root}),
+        )?;
+        assert_eq!(remap["ambiguous"], json!([]));
+        assert_eq!(remap["entries"][0]["destination"], json!(exact));
+
+        let chosen = choices
+            .iter()
+            .find(|entry| entry["destination"] == json!(alternate))
+            .unwrap();
+        let apply = |chosen: &Value| {
+            dispatch(
+                &lib,
+                "applyRelink",
+                &json!({"ids": ids, "root": root, "entries": [chosen], "confirmed": true}),
+            )
+        };
+        fs::write(&alternate, b"changed after preview")?;
+        assert!(apply(chosen).is_err());
+        let fresh = dispatch(&lib, "previewRelink", &json!({"ids": ids, "root": root}))?;
+        let chosen = fresh["ambiguous"][0]["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["destination"] == json!(alternate))
+            .unwrap();
+        let result = apply(chosen)?;
+        assert_eq!(result["completed"][0]["path"], json!(alternate));
         Ok(())
     }
 

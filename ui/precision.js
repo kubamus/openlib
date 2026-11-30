@@ -208,6 +208,8 @@
     let lastPositionUpdate = -Infinity;
     let lastGrid;
     let lastPeaks;
+    let wheelZoomDistance = 0;
+    let lastWheelZoom = 0;
     const waveCache = new WeakMap();
     const canvasSizes = new WeakMap();
 
@@ -509,6 +511,8 @@
       if (changed) {
         drag = null;
         dirtyTime = false;
+        wheelZoomDistance = 0;
+        setStatus('');
       }
       if (open.disabled !== !next.track) open.disabled = !next.track;
       if (gridChanged) {
@@ -523,6 +527,7 @@
 
       if (changed || durationChanged) center(next.current);
       if (controlsChanged) {
+        byId('track-name').textContent = [next.track.title, next.track.artist].filter(Boolean).join(' · ');
         byId('duration').textContent = timestamp(next.duration, 0);
         seconds.max = String(Math.floor(next.duration * 1000) / 1000);
         for (const canvas of [detail, overview]) {
@@ -606,6 +611,35 @@
     };
     back.onclick = () => pan(-1);
     forward.onclick = () => pan(1);
+    detail.addEventListener('wheel', event => {
+      if (!state.duration || drag) return;
+      if (event.altKey && event.deltaY) {
+        event.preventDefault();
+        if (event.timeStamp - lastWheelZoom > 250 ||
+            Math.sign(wheelZoomDistance) !== Math.sign(event.deltaY)) wheelZoomDistance = 0;
+        lastWheelZoom = event.timeStamp;
+        wheelZoomDistance += event.deltaY * (event.deltaMode ? 30 : 1);
+        if (Math.abs(wheelZoomDistance) < 40) return;
+        const index = clamp(zoom.selectedIndex - Math.sign(wheelZoomDistance), 0, zoom.options.length - 1);
+        wheelZoomDistance = 0;
+        if (index === zoom.selectedIndex) return;
+        const bounds = detail.getBoundingClientRect();
+        const fraction = clamp((event.clientX - bounds.left) / bounds.width, 0, 1);
+        const anchor = left + fraction * span();
+        zoom.selectedIndex = index;
+        follow.checked = false;
+        left = span() < state.duration
+          ? clamp(anchor - fraction * span(), -span() / 2, state.duration - span() / 2)
+          : 0;
+        scheduleDraw();
+      } else if (Math.abs(event.deltaX) > Math.abs(event.deltaY) && span() < state.duration) {
+        event.preventDefault();
+        follow.checked = false;
+        const distance = event.deltaX * (event.deltaMode ? 30 : 1);
+        left = clamp(left + distance * span() / detail.clientWidth, -span() / 2, state.duration - span() / 2);
+        scheduleDraw();
+      }
+    }, { passive: false });
 
     seconds.oninput = () => {
       dirtyTime = true;
@@ -637,14 +671,15 @@
 
     const save = async (action, confirmation) => {
       if (busy) return;
+      const trackId = state.track?.id;
       busy = true;
       setStatus('');
       render(state, true);
       try {
         await action();
-        setStatus(confirmation());
+        if (state.track?.id === trackId) setStatus(confirmation());
       } catch (error) {
-        setStatus(error.message, true);
+        if (state.track?.id === trackId) setStatus(error.message, true);
       } finally {
         busy = false;
         render(state, true);

@@ -409,7 +409,9 @@ impl Library {
         match action {
             "importFiles" => self.import_files(payload, None),
             "importLibraryData" => self.import_library(payload),
-            "importTagsJson" => self.import_tags_json(&payload["path"]),
+            "importTagsJson" | "previewTagsJson" => {
+                self.import_tags_json(payload, action == "previewTagsJson")
+            }
             "backup" => self.backup(&payload["path"]),
             "restore" => self.restore(&payload["path"]),
             "getWaveform" => self.waveform(id(&payload["id"])?),
@@ -822,55 +824,153 @@ fn state(db: &Connection, include_overview: bool) -> Result<Value> {
 }
 
 fn resolve_playlist_members(db: &Connection, playlists: &mut [Value]) -> Result<()> {
-    let mut rules = playlists
+    if !playlists
         .iter()
-        .filter_map(|playlist| playlist["smartRules"].as_array())
-        .peekable();
-    if rules.peek().is_none() {
+        .any(|playlist| playlist["smartRules"].is_array())
+    {
         return Ok(());
     }
-    // Legacy smart playlists may name fields outside the current UI's rule
-    // editor. Only compute waveform and file state when those rules need it.
-    let needs_public_tracks = rules.flatten().any(|rule| {
-        matches!(
-            rule["field"].as_str(),
-            Some("peaks" | "waveform" | "waveformVersion" | "missing")
-        )
-    });
-    let tracks = if needs_public_tracks {
-        load_tracks(db, None, true)?
-    } else {
-        read_rows(
-            db,
-            "SELECT json_remove(data, '$.peaks', '$.waveform') FROM tracks ORDER BY rowid",
-            [],
-        )?
-    };
-    populate_playlist_members(&tracks, playlists);
+    let mut all = rows(db, Playlists)?;
+    let needs_overview = all
+        .iter()
+        .filter_map(|playlist| playlist["smartRules"].as_array())
+        .flatten()
+        .any(|rule| {
+            matches!(
+                rule["field"].as_str(),
+                Some("peaks" | "waveform" | "waveformVersion")
+            )
+        });
+    let tracks = load_tracks(db, None, needs_overview)?;
+    populate_playlist_members(&tracks, &mut all);
+    let by_id: HashMap<_, _> = all
+        .into_iter()
+        .filter_map(|playlist| Some((playlist["id"].as_str()?.to_owned(), playlist)))
+        .collect();
+    for playlist in playlists {
+        if let Some(resolved) = by_id.get(playlist["id"].as_str().unwrap_or_default()) {
+            playlist["trackIds"] = resolved["trackIds"].clone();
+        }
+    }
     Ok(())
 }
 
 fn populate_playlist_members(tracks: &[Value], playlists: &mut [Value]) {
+    if !playlists
+        .iter()
+        .any(|playlist| playlist["smartRules"].is_array())
+    {
+        return;
+    }
+    let mut resolved = HashMap::new();
+    {
+        let by_id: HashMap<_, _> = playlists
+            .iter()
+            .filter_map(|playlist| Some((playlist["id"].as_str()?, playlist)))
+            .collect();
+        let tracks_by_id = tracks
+            .iter()
+            .filter_map(|track| Some((track["id"].as_str()?, track)))
+            .collect();
+        for (&identifier, playlist) in &by_id {
+            if playlist["smartRules"].is_array() {
+                resolve_smart_members(
+                    identifier,
+                    tracks,
+                    &tracks_by_id,
+                    &by_id,
+                    &mut resolved,
+                    &mut HashSet::new(),
+                );
+            }
+        }
+    }
     for playlist in playlists {
-        if let Some(rules) = playlist["smartRules"].as_array() {
-            let any = playlist["match"] == "any";
-            let members: Vec<_> = tracks
-                .iter()
-                .filter(|track| {
-                    if truthy(&track["archived"]) {
-                        return false;
-                    }
-                    if any {
-                        rules.iter().any(|rule| matches_rule(track, rule))
-                    } else {
-                        rules.iter().all(|rule| matches_rule(track, rule))
-                    }
-                })
-                .map(|track| &track["id"])
-                .collect();
+        if let Some(members) = resolved.remove(playlist["id"].as_str().unwrap_or_default()) {
             playlist["trackIds"] = json!(members);
         }
     }
+}
+
+fn resolve_smart_members<'a>(
+    identifier: &'a str,
+    tracks: &[Value],
+    tracks_by_id: &HashMap<&str, &Value>,
+    playlists: &HashMap<&'a str, &'a Value>,
+    resolved: &mut HashMap<String, Vec<String>>,
+    visiting: &mut HashSet<&'a str>,
+) {
+    if resolved.contains_key(identifier) {
+        return;
+    }
+    let Some(playlist) = playlists.get(identifier) else {
+        return;
+    };
+    let Some(rules) = playlist["smartRules"].as_array() else {
+        return;
+    };
+    if visiting.len() >= 64 || !visiting.insert(identifier) {
+        return;
+    }
+    let scope = rules
+        .iter()
+        .find(|rule| rule["field"] == "collection")
+        .and_then(|rule| rule["value"].as_str())
+        .unwrap_or("tracks");
+    let source = scope.strip_prefix("playlist:");
+    if let Some(source) = source {
+        resolve_smart_members(source, tracks, tracks_by_id, playlists, resolved, visiting);
+    }
+    let candidates: Vec<_> = if let Some(source) = source {
+        let saved = playlists
+            .get(source)
+            .filter(|playlist| playlist["smartRules"].is_null());
+        let source_members = saved.and_then(|playlist| playlist["trackIds"].as_array());
+        if let Some(source_members) = source_members {
+            source_members
+                .iter()
+                .filter_map(|id| tracks_by_id.get(id.as_str()?).copied())
+                .collect()
+        } else {
+            resolved
+                .get(source)
+                .into_iter()
+                .flatten()
+                .filter_map(|id| tracks_by_id.get(id.as_str()).copied())
+                .collect()
+        }
+    } else {
+        tracks
+            .iter()
+            .filter(|track| {
+                let archived = truthy(&track["archived"]);
+                match scope {
+                    "tracks" => !archived,
+                    "archive" => archived,
+                    "incoming" => !archived && truthy(&track["incoming"]),
+                    "missing" => !archived && truthy(&track["missing"]),
+                    _ => false,
+                }
+            })
+            .collect()
+    };
+    let members = candidates
+        .into_iter()
+        .filter(|track| {
+            let mut filters = rules
+                .iter()
+                .filter(|rule| rule["field"] != "collection")
+                .peekable();
+            if playlist["match"] == "any" && filters.peek().is_some() {
+                filters.any(|rule| matches_rule(track, rule))
+            } else {
+                filters.all(|rule| matches_rule(track, rule))
+            }
+        })
+        .filter_map(|track| track["id"].as_str().map(str::to_owned))
+        .collect();
+    visiting.remove(identifier);
+    resolved.insert(identifier.to_owned(), members);
 }
 
 fn file_hash(path: &str, size: u64, bytes: u64) -> Option<[u8; 32]> {

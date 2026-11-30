@@ -86,7 +86,12 @@ impl Library {
         payload: &Value,
         watch: Option<(&WatchSignatures, &Value)>,
     ) -> Result<Value> {
-        let (sources, mut skipped, errors) = file_sources(list(&payload["paths"], "Paths")?);
+        let (sources, mut skipped_files, errors) = file_sources(list(&payload["paths"], "Paths")?);
+        let playlist_id = if payload["playlistId"].is_null() {
+            None
+        } else {
+            Some(id(&payload["playlistId"])?)
+        };
         let unchanged = |path: &str| {
             watch.is_none_or(|(signatures, _)| {
                 signatures
@@ -104,8 +109,6 @@ impl Library {
             }
             Ok(candidates)
         })?;
-        skipped += sources.len() - candidates.len();
-
         // Probe files before taking the writer lock. Indexed parallel collection
         // preserves the catalog ordering after concurrent metadata reads.
         let pending = candidates
@@ -123,6 +126,11 @@ impl Library {
             {
                 return Ok(json!({"imported": 0, "skipped": sources.len(), "tracks": [], "errors": errors}));
             }
+            let playlist = playlist_id.map(|identifier| {
+                one(db, Playlists, identifier)?
+                    .filter(|playlist| playlist["isFolder"] != true && !playlist["smartRules"].is_array())
+                    .context("Choose an existing manual playlist.")
+            }).transpose()?;
             let mut imported = Vec::with_capacity(pending.len());
             let mut changes = Vec::with_capacity(pending.len());
             let mut vocab = if pending.iter().any(|(_, metadata)| metadata.get("tags").is_some()) {
@@ -131,26 +139,60 @@ impl Library {
                 Vocabulary::new()
             };
             let initial_size = vocab.len();
-            let mut exists = db.prepare("SELECT EXISTS(SELECT 1 FROM tracks WHERE path = ?)")?;
+            let mut existing = db.prepare("SELECT id, json_type(data, '$.archived') IS 'true' FROM tracks WHERE path = ?")?;
             let mut ingest = db.prepare("INSERT INTO watch_ingested (path, signature) VALUES (?, ?)
                 ON CONFLICT(path) DO UPDATE SET signature = excluded.signature")?;
-            for (source, metadata) in &pending {
-                if !unchanged(source) || exists.query_row([source], |row| row.get::<_, bool>(0))? {
-                    skipped += 1;
+            let pending: HashMap<_, _> = pending.into_iter().collect();
+            let mut playlist_tracks = playlist.as_ref()
+                .and_then(|playlist| playlist["trackIds"].as_array())
+                .cloned()
+                .unwrap_or_default();
+            let original_count = playlist_tracks.len();
+            let mut playlist_members: HashSet<_> = playlist_tracks.iter().map(|id| text(id).to_owned()).collect();
+            for source in &sources {
+                if !unchanged(source) {
+                    skipped_files.push(json!({"path": source, "reason": "File changed before import."}));
                     continue;
                 }
+                if let Some((id, archived)) = existing.query_row([source], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+                }).optional()? {
+                    if playlist.is_some() && !archived && playlist_members.insert(id.clone()) {
+                        playlist_tracks.push(json!(id));
+                    } else {
+                        let reason = if archived { "Track is archived." } else if playlist.is_some() {
+                            "Already in this playlist."
+                        } else { "Already in the library." };
+                        skipped_files.push(json!({"path": source, "reason": reason}));
+                    }
+                    continue;
+                }
+                let Some(metadata) = pending.get(source) else {
+                    skipped_files.push(json!({"path": source, "reason": "Library changed during import. Try the file again."}));
+                    continue;
+                };
                 let track = new_track(source, metadata, &mut vocab)?;
                 record(db, &mut changes, Tracks, None, Some(&track))?;
+                if playlist.is_some() && playlist_members.insert(text(&track["id"]).to_owned()) {
+                    playlist_tracks.push(track["id"].clone());
+                }
                 if let Some((signatures, _)) = watch {
-                    ingest.execute(params![source, serde_json::to_string(&signatures[*source])?])?;
+                    ingest.execute(params![source, serde_json::to_string(&signatures[source])?])?;
                 }
                 imported.push(public_track(track));
             }
             if vocab.len() != initial_size {
                 save_vocabulary(db, &vocab)?;
             }
+            let playlist_added = playlist_tracks.len() - original_count;
+            if let Some(playlist) = playlist.filter(|_| playlist_added > 0) {
+                let mut updated = playlist.clone();
+                updated["trackIds"] = json!(playlist_tracks);
+                record(db, &mut changes, Playlists, Some(&playlist), Some(&updated))?;
+            }
             history(db, &changes)?;
-            Ok(json!({"imported": imported.len(), "skipped": skipped, "tracks": imported, "errors": errors}))
+            Ok(json!({"imported": imported.len(), "skipped": skipped_files.len(), "tracks": imported,
+                "errors": errors, "skippedFiles": skipped_files, "playlistAdded": playlist_added}))
         })
     }
 
@@ -226,8 +268,8 @@ impl Library {
         })
     }
 
-    pub(super) fn import_tags_json(&self, source: &Value) -> Result<Value> {
-        let source = path(source)?;
+    pub(super) fn import_tags_json(&self, payload: &Value, preview: bool) -> Result<Value> {
+        let source = path(&payload["path"])?;
         let data = fs::read_to_string(&source)
             .with_context(|| format!("Could not read {}", source.display()))?;
         let entries: Vec<TrackTags> = serde_json::from_str(data.trim_start_matches('\u{feff}'))
@@ -265,6 +307,9 @@ impl Library {
         }
 
         self.transaction(true, |db| {
+            if preview {
+                db.execute_batch("SAVEPOINT preview_tags_json")?;
+            }
             let mut candidates = HashMap::new();
             let mut query = db.prepare("SELECT id, path FROM tracks")?;
             let mut tracks = query.query([])?;
@@ -285,6 +330,7 @@ impl Library {
             let mut unmatched = Vec::new();
             let mut ambiguous = Vec::new();
             let mut changes = Vec::new();
+            let mut reviewed = Vec::new();
             let mut vocab = vocabulary(db)?;
             let initial_size = vocab.len();
             for (key, imported) in by_filename {
@@ -318,17 +364,38 @@ impl Library {
                         rating_updated += 1;
                     }
                 }
-                record(db, &mut changes, Tracks, Some(&old), Some(&updated))?;
+                if record(db, &mut changes, Tracks, Some(&old), Some(&updated))? {
+                    reviewed.push(json!([
+                        track_id,
+                        old["tags"],
+                        old["rating"],
+                        updated["tags"],
+                        updated["rating"]
+                    ]));
+                }
             }
             if vocab.len() != initial_size {
                 save_vocabulary(db, &vocab)?;
             }
-            history(db, &changes)?;
-            Ok(json!({
+            let mut report = json!({
                 "entries": count, "matched": matched, "updated": changes.len(),
                 "ratingMatched": rating_matched, "ratingUpdated": rating_updated,
                 "unmatched": unmatched, "ambiguous": ambiguous,
-            }))
+            });
+            let token = import_digest(json!([report, data, reviewed]));
+            if preview {
+                db.execute_batch("ROLLBACK TO preview_tags_json; RELEASE preview_tags_json")?;
+                report["previewToken"] = json!(token);
+            } else {
+                ensure!(
+                    payload
+                        .get("previewToken")
+                        .is_none_or(|value| value == &token),
+                    "The file or matched tracks changed. Preview the import again."
+                );
+                history(db, &changes)?;
+            }
+            Ok(report)
         })
     }
 }
@@ -371,14 +438,14 @@ fn filename_key(name: &str) -> String {
     fold(&name.nfc().collect::<String>())
 }
 
-fn file_sources(inputs: &[Value]) -> (BTreeSet<String>, usize, Vec<Value>) {
+fn file_sources(inputs: &[Value]) -> (BTreeSet<String>, Vec<Value>, Vec<Value>) {
     let mut seen = BTreeSet::new();
-    let mut skipped = 0;
+    let mut skipped = Vec::new();
     let mut errors = Vec::new();
     let mut add = |file: &Path| -> Result<()> {
         let normalized = file.canonicalize()?;
         if !seen.insert(path_string(&normalized)?) {
-            skipped += 1;
+            skipped.push(json!({"path": file, "reason": "Included more than once."}));
         }
         Ok(())
     };

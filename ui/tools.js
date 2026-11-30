@@ -61,6 +61,65 @@
     return [track.artist, track.title].filter(Boolean).join(" · ");
   }
 
+  function trackPicker(candidates, { label, selectedId = "", onChange, limit = 30 }) {
+    const search = element("input", { type: "search", placeholder: "Search by title or artist" });
+    const select = options([]);
+    search.setAttribute("aria-label", `Search tracks for ${label}`);
+    select.setAttribute("aria-label", label);
+    const names = new Map(candidates.map(track => [
+      track.id, trackName(track) + (track.missing ? " · File missing" : ""),
+    ]));
+    let selected = selectedId;
+    function render() {
+      const terms = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+      const matches = [];
+      for (const [id, name] of names) {
+        if (selected !== id && terms.every(term => name.toLowerCase().includes(term))) {
+          matches.push([id, name]);
+          if (matches.length === limit) break;
+        }
+      }
+      const placeholder = matches.length || selected ? "Choose a track…" : "No matching tracks";
+      select.replaceChildren(element("option", { value: "", textContent: placeholder }));
+      if (selected && names.has(selected)) matches.unshift([selected, names.get(selected)]);
+      select.append(...matches.map(([value, name]) => element("option", { value, textContent: name })));
+      select.value = names.has(selected) ? selected : "";
+    }
+    search.addEventListener("input", render);
+    select.addEventListener("change", () => {
+      selected = select.value;
+      onChange(selected);
+    });
+    render();
+    return { search, select, node: element("div", { className: "tools-track-picker" }, [search, select]) };
+  }
+
+  function makePanelMovable(dialog, header) {
+    let drag;
+    header.title = "Drag to move · Double-click to reset";
+    header.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || event.target.closest("button")) return;
+      const { left, top } = dialog.getBoundingClientRect();
+      drag = { id: event.pointerId, x: event.clientX - left, y: event.clientY - top };
+      header.setPointerCapture(event.pointerId);
+      header.classList.add("is-dragging");
+    });
+    header.addEventListener("pointermove", event => {
+      if (drag?.id !== event.pointerId) return;
+      dialog.style.setProperty("--tools-panel-left", `${event.clientX - drag.x}px`);
+      dialog.style.setProperty("--tools-panel-top", `${event.clientY - drag.y}px`);
+    });
+    header.addEventListener("lostpointercapture", () => {
+      drag = null;
+      header.classList.remove("is-dragging");
+    });
+    header.addEventListener("dblclick", event => {
+      if (event.target.closest("button")) return;
+      dialog.style.removeProperty("--tools-panel-left");
+      dialog.style.removeProperty("--tools-panel-top");
+    });
+  }
+
   function cueTime(seconds) {
     const milliseconds = Math.round(seconds * 1000);
     const remainder = (milliseconds % 60000 / 1000).toFixed(3).padStart(6, "0");
@@ -98,17 +157,25 @@
   }
 
   window.openLibraryTools = function openLibraryTools({
-    call, tracks, selectedTrackId, selectedIds = [], onChanged = async () => {}, onPlay, onClose,
+    call, tracks, selectedTrackId, selectedIds = [], scopeOptions = [], onChanged = async () => {},
+    onPlay, onQueue, onPlayNext, onAddToPlaylist, onOpenPlaylist, onClose,
     initialTool = "recipes",
   }) {
     const existing = document.getElementById("library-tools-dialog");
-    if (existing?.open) return;
+    if (existing?.open && existing.dataset.tool === initialTool &&
+        existing.dataset.reference === (selectedTrackId || "")) {
+      existing.querySelector("input, select, textarea")?.focus({ preventScroll: true });
+      return;
+    }
+    if (existing?.open) existing.close();
     existing?.remove();
     if (!document.getElementById("library-tools-style")) {
       document.head.append(element("link", { id: "library-tools-style", rel: "stylesheet", href: "tools.css" }));
     }
     const dialog = element("dialog", { id: "library-tools-dialog" });
     const [activeTool, title] = toolDefinitions.find(([id]) => id === initialTool) ?? toolDefinitions[0];
+    dialog.dataset.tool = activeTool;
+    dialog.dataset.reference = selectedTrackId || "";
     const heading = element("h2", { id: "library-tools-heading", textContent: title });
     dialog.setAttribute("aria-labelledby", heading.id);
     const header = element("header", {}, [heading, button("Close", () => dialog.close(), false, "plain")]);
@@ -125,12 +192,44 @@
       content, controls, status, results,
     ]));
     document.body.append(dialog);
+    let openedPlaylist = false;
     dialog.addEventListener("close", () => {
       dialog.remove();
-      onClose?.();
+      if (!openedPlaylist && !document.getElementById(dialog.id)?.open) onClose?.();
     }, { once: true });
+    dialog.addEventListener("keydown", event => {
+      if (activeTool !== "mix" || event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dialog.close();
+    });
     let generation = 0;
     let busy = false;
+    const activeTracks = tracks.filter(track => !track.archived);
+    const activeIds = new Set(activeTracks.map(track => track.id));
+
+    function scopes() {
+      const entries = [
+        { label: "Selected tracks", ids: selectedIds },
+        ...scopeOptions,
+        { label: "All active tracks", ids: [...activeIds] },
+      ].map(({ label, ids }) => ({ label, ids: [...new Set(ids.filter(id => activeIds.has(id)))] }));
+      const available = entries.filter(entry => entry.ids.length);
+      const control = options(available.map(({ label, ids }, index) => [String(index), `${label} (${ids.length})`]));
+      control.disabled = !available.length;
+      return { control, ids: () => available[Number(control.value)]?.ids || [] };
+    }
+
+    async function perform(action, trigger) {
+      trigger.disabled = true;
+      try {
+        await action();
+      } catch (error) {
+        setStatus(error.message || String(error), true);
+      } finally {
+        trigger.disabled = false;
+      }
+    }
 
     async function run(action, payload, showResult, trigger) {
       if (busy) return;
@@ -165,10 +264,7 @@
     function recipeForm() {
       const operation = options(recipeOperations);
       const fieldSelect = options(recipeFields);
-      const scope = options([
-        ...(selectedIds.length ? [["selection", `Selected tracks (${selectedIds.length})`]] : []),
-        ["library", "All active tracks"],
-      ]);
+      const { control: scope, ids: scopeIds } = scopes();
       const find = element("input", { type: "text" });
       const value = element("input", { type: "text" });
       const findField = field("Find", find);
@@ -195,7 +291,7 @@
       const preview = button("Preview changes", () => {
         resetResults();
         run("previewRecipe", {
-          ids: scope.value === "selection" ? selectedIds : [], operation: operation.value,
+          ids: scopeIds(), operation: operation.value,
           field: fieldSelect.value, find: find.value, value: value.value,
         }, updates => {
           setStatus(updates.length
@@ -234,52 +330,75 @@
           syncApply();
         }, preview);
       }, true);
+      preview.disabled = !activeTracks.length;
       controls.append(preview);
       updateForm();
     }
 
     function mixForm() {
-      const candidates = tracks.filter(track => track.bpm > 0 && !track.archived);
-      const reference = options(
-        candidates.length ? candidates.map(track => [track.id, trackName(track)]) : [["", "No tracks with BPM"]],
-        selectedTrackId,
-      );
-      reference.disabled = !candidates.length;
-      const tolerance = element("input", { type: "number", value: "6", min: "0.1", max: "100", step: "0.5" });
+      const candidates = activeTracks.filter(track => track.bpm > 0);
+      const candidateById = new Map(candidates.map(track => [track.id, track]));
+      let referenceId = candidateById.has(selectedTrackId) ? selectedTrackId : (candidates[0]?.id || "");
+      const reference = trackPicker(candidates, {
+        label: "Reference track",
+        selectedId: referenceId,
+        onChange: id => {
+          referenceId = id;
+          updateReference();
+          invalidateResults();
+        },
+      });
+      reference.search.disabled = reference.select.disabled = !candidates.length;
+      const tolerance = element("input", { type: "number", value: "6", min: "0.1", max: "100", step: "any", required: true });
       const harmonic = element("input", { type: "checkbox", checked: true });
-      content.append(field("Reference track", reference), field("BPM tolerance (%)", tolerance),
-        element("label", { className: "tools-check" }, [harmonic, "Harmonic matches only"]));
+      const audition = onPlay && button("Audition reference", event =>
+        perform(() => onPlay(referenceId), event.currentTarget));
+      content.append(element("div", { className: "tools-reference" }, [
+        element("span", { className: "form-label", textContent: "Reference track" }), reference.node,
+        ...(audition ? [audition] : []),
+      ]), element("div", { className: "tools-mix-filters" }, [
+        field("BPM tolerance (%)", tolerance),
+        element("label", { className: "tools-check" }, [harmonic, "Harmonic matches only"]),
+      ]));
       const search = button("Find tracks", () => {
+        if (!referenceId || !tolerance.reportValidity()) return;
         resetResults();
-        run("mixableTracks", { id: reference.value, tolerance: Number(tolerance.value),
+        run("mixableTracks", { id: referenceId, tolerance: Number(tolerance.value),
           harmonicOnly: harmonic.checked }, matches => {
           setStatus(matches.length
             ? `${matches.length} ${matches.length === 1 ? "track matches" : "tracks match"}`
             : "No tracks match these settings");
           for (const match of matches) {
-            const play = onPlay ? button("Play", () => {
-              onPlay(match.track.id);
-              dialog.close();
-            }) : null;
+            const actions = element("div", { className: "tools-match-actions" });
+            for (const [label, action] of [
+              ["Audition", onPlay], ["Play next", onPlayNext], ["Queue", onQueue],
+              ["Add to playlist…", onAddToPlaylist && (id => onAddToPlaylist([id]))],
+            ]) {
+              if (!action) continue;
+              const control = button(label, event => perform(() => action(match.track.id), event.currentTarget));
+              control.setAttribute("aria-label", `${label} · ${trackName(match.track)}`);
+              control.disabled = match.track.missing && label !== "Add to playlist…";
+              actions.append(control);
+            }
             results.append(line(trackName(match.track),
-              [match.track.key, `${match.effectiveBpm} BPM`, `${match.tempoDifference}% tempo change`, match.keyMatch]
-                .filter(Boolean).join(" · "), play));
+              [match.track.key, `${match.effectiveBpm} BPM`, `${match.tempoDifference}% tempo change`, match.keyMatch,
+                match.track.missing ? "File missing" : ""].filter(Boolean).join(" · "), actions));
           }
         }, search);
       }, true);
-      search.disabled = !candidates.length;
-      [reference, tolerance, harmonic].forEach(item => item.addEventListener("input", invalidateResults));
+      function updateReference() {
+        search.disabled = !referenceId;
+        if (audition) audition.disabled = !referenceId || Boolean(candidateById.get(referenceId)?.missing);
+      }
+      updateReference();
+      [tolerance, harmonic].forEach(item => item.addEventListener("input", invalidateResults));
       if (!candidates.length) setStatus("Add BPM values or analyze a track to find matches.");
       controls.append(search);
     }
 
     function cueForm() {
-      const eligible = tracks.filter(track => !track.archived);
       const byId = new Map(tracks.map(track => [track.id, track]));
-      const scope = options([
-        ...(selectedIds.length ? [["selection", `Selected tracks (${selectedIds.length})`]] : []),
-        ["library", `All active tracks (${eligible.length})`],
-      ]);
+      const { control: scope, ids: scopeIds } = scopes();
       const units = options([["beats", "Beats"], ["seconds", "Seconds"]]);
       const anchor = options([
         ["start", "Track start / first beat"], ["end", "Track end (use negative offsets)"], ["cue", "Named cue"],
@@ -322,7 +441,7 @@
           rows.splice(rows.indexOf(entry), 1);
           row.remove();
           add.disabled = false;
-          preview.disabled = !rows.length || !eligible.length;
+          preview.disabled = !rows.length || !activeTracks.length;
           invalidateResults();
         }, false, "plain");
         remove.setAttribute("aria-label", `Remove marker ${nameValue || rows.length + 1}`);
@@ -332,7 +451,7 @@
         rows.push(entry);
         template.append(row);
         add.disabled = rows.length >= 8;
-        preview.disabled = !eligible.length;
+        preview.disabled = !activeTracks.length;
         invalidateResults();
       }
       for (const input of [scope, units, anchorName, overwrite, template]) {
@@ -351,7 +470,7 @@
         }));
         resetResults();
         const request = {
-          ids: scope.value === "selection" ? selectedIds : eligible.map(track => track.id),
+          ids: scopeIds(),
           template: markers, overwrite: overwrite.checked, anchor: anchor.value,
           anchorName: anchorName.value.trim(),
         };
@@ -455,13 +574,25 @@
         resetResults();
         run("matchSetList", { text: requests.value }, matches => {
           const choices = new Map();
-          const matchedCount = matches.filter(item => item.track).length;
-          setStatus(`${matchedCount} of ${matches.length} ${matches.length === 1 ? "request" : "requests"} matched`);
-          if (!matchedCount) {
-            for (const item of matches) results.append(line(item.query, "No match", null));
+          if (!matches.length) {
+            setStatus("No track requests found.");
             return;
           }
-          const save = resultButton("Create playlist", () => {
+          let createdPlaylistId;
+          async function openCreatedPlaylist() {
+            if (createdPlaylistId && onOpenPlaylist) {
+              await onOpenPlaylist(createdPlaylistId);
+              openedPlaylist = true;
+            } else {
+              await onChanged();
+            }
+            dialog.close();
+          }
+          const save = resultButton("", event => {
+            if (createdPlaylistId) {
+              perform(openCreatedPlaylist, event.currentTarget);
+              return;
+            }
             if (!name.value.trim()) {
               setStatus("Enter a playlist name.", true);
               name.focus();
@@ -469,33 +600,84 @@
             }
             run("saveMatchedPlaylist", {
               name: name.value.trim(),
-              trackIds: [...choices.entries()].sort(([first], [second]) => first - second).map(([, id]) => id),
-            }, async () => {
-              await onChanged();
-              dialog.close();
+              trackIds: [...new Set(matches.map((_, index) => choices.get(index)).filter(Boolean))],
+            }, async playlist => {
+              createdPlaylistId = playlist.id;
+              save.textContent = "Open created playlist";
+              await openCreatedPlaylist();
             }, save);
           });
+          function syncChoices() {
+            if (createdPlaylistId) return;
+            const count = new Set(choices.values()).size;
+            save.disabled = !count;
+            save.textContent = count ? `Create playlist · ${count} ${count === 1 ? "track" : "tracks"}` : "Create playlist";
+            setStatus(`${choices.size} of ${matches.length} selected` +
+              (choices.size < matches.length ? " · Unselected requests will be skipped" : ""));
+          }
+          let openReplacement;
           matches.forEach((item, index) => {
-            if (!item.track) {
-              results.append(line(item.query, "No match", null));
-              return;
-            }
-            const candidates = [{ track: item.track, confidence: item.confidence }, ...item.alternatives];
-            choices.set(index, item.track.id);
+            const candidates = item.track
+              ? [{ track: item.track, confidence: item.confidence }, ...item.alternatives]
+              : [];
+            const confident = item.track && !item.track.missing && item.confidence >= .90 &&
+              item.confidence - (item.alternatives[0]?.confidence || 0) >= .05;
+            if (confident) choices.set(index, item.track.id);
             const select = options([
+              ["", "Skip this request"],
               ...candidates.map(candidate => [
-                candidate.track.id, `${trackName(candidate.track)} · ${Math.round(candidate.confidence * 100)}%`,
+                candidate.track.id, `${trackName(candidate.track)} · ${Math.round(candidate.confidence * 100)}%` +
+                  (candidate.track.missing ? " · File missing" : ""),
               ]),
-              ["", "Skip"],
-            ], item.track.id);
+            ], confident ? item.track.id : "");
+            const description = !item.track ? "No suggested match" : confident ? "" : "Review suggested matches";
             select.setAttribute("aria-label", `Match for ${item.query}`);
             select.addEventListener("change", () => {
               if (select.value) choices.set(index, select.value);
               else choices.delete(index);
-              save.disabled = !choices.size;
+              syncChoices();
             });
-            results.append(line(item.query, item.track.missing ? "Audio file is missing" : "", select));
+            const replace = button("Search library…", () => {
+              if (openReplacement?.button === replace) {
+                openReplacement.close();
+                return;
+              }
+              openReplacement?.close();
+              const close = () => {
+                picker.node.remove();
+                replace.setAttribute("aria-expanded", "false");
+                openReplacement = null;
+              };
+              const picker = trackPicker(activeTracks, {
+                label: `Replacement for ${item.query}`,
+                selectedId: choices.get(index),
+                onChange: id => {
+                  if (!id) return;
+                  if (![...select.options].some(option => option.value === id)) {
+                    select.append(picker.select.selectedOptions[0].cloneNode(true));
+                  }
+                  select.value = id;
+                  select.hidden = false;
+                  choices.set(index, id);
+                  syncChoices();
+                  close();
+                  select.focus();
+                },
+              });
+              openReplacement = { button: replace, close };
+              picker.node.id = `tools-setlist-replacement-${index}`;
+              actions.append(picker.node);
+              replace.setAttribute("aria-expanded", "true");
+              replace.setAttribute("aria-controls", picker.node.id);
+              picker.search.focus();
+            });
+            replace.disabled = !activeTracks.length;
+            replace.setAttribute("aria-expanded", "false");
+            select.hidden = !candidates.length;
+            const actions = element("div", { className: "tools-setlist-actions" }, [select, replace]);
+            results.append(line(item.query, description, actions));
           });
+          syncChoices();
         }, match);
       }, true);
       controls.append(match);
@@ -511,7 +693,12 @@
     else if (activeTool === "setlist") setListForm();
     else recipeForm();
 
-    dialog.showModal();
+    if (activeTool === "mix") {
+      dialog.show();
+      makePanelMovable(dialog, header);
+    } else {
+      dialog.showModal();
+    }
     content.querySelector("input, select, textarea")?.focus({ preventScroll: true });
   };
 })();

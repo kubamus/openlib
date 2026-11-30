@@ -155,12 +155,32 @@ body:has(#precision-editor:not([hidden])) {
 .precision-lane-heading {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   padding: 4px 8px;
   color: var(--muted);
   font-size: 11px;
   font-weight: 650;
+}
+
+#precision-track-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.precision-grid-actions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+#precision-editor .precision-grid-actions button {
+  min-height: 24px;
+  padding: 2px 6px;
+  white-space: nowrap;
 }
 
 #precision-duration,
@@ -233,15 +253,14 @@ body:has(#precision-editor:not([hidden])) {
   background: var(--base);
 }
 
-#precision-status.has-error {
-  position: static;
+#precision-status:not(:empty) {
   display: block;
-  width: auto;
-  height: auto;
   margin-top: 6px;
   font-size: 12px;
-  clip-path: none;
-  white-space: normal;
+  color: var(--muted);
+}
+
+#precision-status.has-error {
   color: var(--danger);
 }
 

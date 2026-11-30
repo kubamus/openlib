@@ -19,7 +19,7 @@ const audioExtensions = ['mp3', 'wav', 'flac', 'aif', 'aiff', 'm4a', 'aac', 'ogg
 const librarySections = [
   ['tracks', 'All tracks'],
   ['incoming', 'Incoming'],
-  ['history', 'History'],
+  ['history', 'Recently previewed'],
   ['archive', 'Archive'],
 ];
 const healthSections = [
@@ -81,7 +81,7 @@ const TRACK_COLUMNS = {
   addedAt: { label: 'Date Added', width: 115 },
   audioSpecs: { label: 'Audio specs', width: 220 },
 };
-const DEFAULT_TRACK_COLUMNS = ['artist', 'cueCount', 'bpm', 'key', 'genre', 'duration', 'audioSpecs'];
+const DEFAULT_TRACK_COLUMNS = ['artist', 'bpm', 'key', 'rating', 'tags', 'cueCount', 'genre', 'duration'];
 const TRACK_WINDOW_THRESHOLD = 160;
 const TRACK_WINDOW_OVERSCAN = 12;
 const trackCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -107,15 +107,26 @@ let playing = null;
 let queue = [];
 let sort = { field: '', direction: 1 };
 let quickFilter = 'all';
-let checked = new Set();
+const checked = new Set();
+let selectionAnchor = null;
+let focusedTrack = null;
+let inspectSequence = 0;
+let extraFilters = [];
+const collectionViews = new Map();
+const collapsedFolders = new Set();
+let trackDrag = null;
+let queueDrag = null;
+let prepExpanded = false;
 let tableTracks = [];
 let paintedTrackRange = [];
 let trackWindowFrame = 0;
-let duplicateGroups = null;
+let duplicateCount = null;
 let pendingSeek = null;
 let pendingAutoPlay = false;
 let activeLoop = null;
 let playbackRecorded = false;
+let setSessionIds = null;
+let playbackSource = null;
 let playHistory = [];
 let quantizeEnabled = true;
 let watchState = null;
@@ -126,7 +137,7 @@ let submitDialog;
 let flashSlotTimer;
 let lastFlashedSlot = -1;
 const COMPACT_BREAKPOINT = 960;
-let desktopInspectorOpen = true;
+let desktopInspectorOpen = false;
 let userToggledDesktopInspector = false;
 let compactDrawerOpen = false;
 let lastCompactState = window.innerWidth <= COMPACT_BREAKPOINT;
@@ -143,6 +154,11 @@ const WAVEFORM_VERSION = 1;
 const waveformDetails = new Map();
 const analysisInFlight = new Map();
 const analysisFailures = new Map();
+const analysisJobs = [];
+let nextAnalysisJobId = 0;
+let automaticAnalysisPaused = false;
+let activityJobsMarkup;
+let activityFailuresMarkup;
 let autoAnalysisTimer;
 let manualAnalysisCount = 0;
 let analysisPaintTimer;
@@ -159,14 +175,13 @@ function readTrackLayout() {
   const knownKeys = keys => Array.isArray(keys) ? keys.filter(key => available.includes(key)) : [];
   const savedOrder = knownKeys(saved?.order);
   const visible = new Set(Array.isArray(saved?.visible) ? knownKeys(saved.visible) : DEFAULT_TRACK_COLUMNS);
-  if (!savedOrder.includes('audioSpecs')) visible.add('audioSpecs');
   const widths = {};
   for (const key of ['title', ...available]) {
     const width = saved?.widths?.[key];
     if (Number.isFinite(width)) widths[key] = limitTrackColumnWidth(key, width);
   }
   return {
-    order: [...new Set([...savedOrder, ...available])],
+    order: [...new Set([...savedOrder, ...DEFAULT_TRACK_COLUMNS, ...available])],
     visible: [...visible],
     density: saved?.density === 'compact' ? 'compact' : 'default',
     widths,
@@ -264,7 +279,7 @@ function renderArtHtml(track, extraClass = '', { eager = true } = {}) {
     url = api.coverURL(track.id, (revision >>> 0).toString(36));
   }
   const deferred = url && !eager ? ` data-cover-src="${escape(url)}"` : '';
-  return `<span class="${cls}"><img src="${escape(deferred ? NEUTRAL_COVER_URL : url || NEUTRAL_COVER_URL)}"${deferred} alt="" decoding="async"></span>`;
+  return `<span class="${cls}"><img draggable="false" src="${escape(deferred ? NEUTRAL_COVER_URL : url || NEUTRAL_COVER_URL)}"${deferred} alt="" decoding="async"></span>`;
 }
 
 function renderSleeveHtml(track = null) {
@@ -472,10 +487,8 @@ async function refresh() {
   if (view.startsWith('playlist:') && !currentPlaylist()) view = 'tracks';
   if (inspected && !tracksById.has(inspected)) inspected = null;
   if (playing && !tracksById.has(playing)) unloadAudio();
-  checked = new Set([...checked].filter(id => tracksById.has(id)));
+  for (const id of checked) if (!tracksById.has(id)) checked.delete(id);
   queue = queue.filter(id => tracksById.has(id));
-  if (view === 'duplicates') duplicateGroups = await api.run('duplicateGroups');
-  else duplicateGroups = null;
   if (view === 'history') playHistory = await api.run('playHistory');
   else playHistory = [];
   render();
@@ -491,10 +504,10 @@ function needsWaveform(track) {
 }
 
 function scheduleAutoAnalysis() {
-  if (autoAnalysisTimer || analysisInFlight.size || manualAnalysisCount) return;
+  if (automaticAnalysisPaused || autoAnalysisTimer || analysisInFlight.size || manualAnalysisCount) return;
   autoAnalysisTimer = setTimeout(async () => {
     autoAnalysisTimer = null;
-    if (analysisInFlight.size || manualAnalysisCount) return;
+    if (automaticAnalysisPaused || analysisInFlight.size || manualAnalysisCount) return;
     const eligible = track => track && needsWaveform(track) && analysisFailures.get(track.id)?.path !== track.path;
     const loaded = tracksById.get(playing);
     const next = eligible(loaded) ? loaded : library.tracks.find(eligible);
@@ -525,6 +538,10 @@ function queueAnalysisRepaint(id) {
   if (analysisPaintTimer) return;
   analysisPaintTimer = setTimeout(() => {
     analysisPaintTimer = null;
+    if (trackDrag) {
+      queueAnalysisRepaint();
+      return;
+    }
     const focus = captureFocusDescriptor();
     if (analysisRepaintIds.size) renderCollection();
     if (analysisRepaintIds.has(inspected)) {
@@ -554,7 +571,8 @@ function analyzeOne(id, manual = false, reanalyze) {
   const track = tracksById.get(id);
   if (!track) return Promise.reject(new Error('Track is unavailable.'));
   const request = api.run('analyzeTrack', {
-    id, background: true, ...(manual ? { recordUndo: true } : {}), ...(reanalyze ? { reanalyze } : {}),
+    id, background: true, ...(manual ? { recordUndo: true } : {}),
+    ...(reanalyze === 'missing-key' ? { missingKeyOnly: true } : reanalyze ? { reanalyze } : {}),
   }).then(result => {
     analysisFailures.delete(id);
     const current = tracksById.get(id);
@@ -564,16 +582,21 @@ function analyzeOne(id, manual = false, reanalyze) {
       if (Object.hasOwn(result.changes || {}, 'waveformVersion')) waveformDetails.delete(id);
       queueAnalysisRepaint(id);
     }
+    if (result.keyError) throw new Error(result.keyError);
     return result;
   }).catch(error => {
-    analysisFailures.set(id, { path: track.path, message: error.message });
+    if (tracksById.get(id)?.path === track.path) {
+      analysisFailures.set(id, { path: track.path, message: error.message || String(error), reanalyze });
+    }
     queueAnalysisRepaint();
     throw error;
   }).finally(() => {
     analysisInFlight.delete(id);
+    renderActivity();
     if (id === playing) renderPlayer();
   });
   analysisInFlight.set(id, request);
+  renderActivity();
   if (id === playing) renderAnalysisHint(track);
   return request;
 }
@@ -668,10 +691,8 @@ function collection() {
   if (view === 'incoming') return library.tracks.filter(track => track.incoming && !track.archived);
   if (view === 'history') return playHistory.map(entry => tracksById.get(entry.id)).filter(Boolean);
   if (view === 'missing') return library.tracks.filter(track => track.missing && !track.archived);
-  if (view === 'duplicates') {
-    const ids = [...new Set((duplicateGroups || []).flatMap(group => group.tracks.map(track => track.id)))];
-    return ids.map(id => tracksById.get(id)).filter(Boolean);
-  }
+  if (view === 'duplicates') return [];
+  if (view === 'last-import') return lastImportedTrackIds.map(id => tracksById.get(id)).filter(Boolean);
   return activeTracks();
 }
 
@@ -688,6 +709,7 @@ function visibleTracks() {
   const activeTag = ($('tag-filter')?.value || '').trim().toLocaleLowerCase();
   const tracks = collection().filter(track => {
     if (!matchesQuickFilter(track)) return false;
+    if (!extraFilters.every(rule => matchesExtraFilter(track, rule))) return false;
     if (genre && track.genre !== genre) return false;
     if (activeTag && !(track.tags || []).some(tag => normalizeTagText(tag).toLocaleLowerCase() === activeTag)) {
       return false;
@@ -704,9 +726,51 @@ function visibleTracks() {
   return sortTracks(tracks, sort);
 }
 
+function matchesExtraFilter(track, { field, operator, value }) {
+  const actual = track[field];
+  if (operator === 'empty') return actual == null || actual === '' || actual.length === 0;
+  if (operator === 'gte') return actual != null && Number(actual) >= Number(value);
+  if (operator === 'lte') return actual != null && Number(actual) <= Number(value);
+  const folded = String(value).toLocaleLowerCase();
+  return Array.isArray(actual)
+    ? actual.some(item => item.toLocaleLowerCase() === folded)
+    : String(actual ?? '').toLocaleLowerCase() === folded;
+}
+
+function openTrackFilters() {
+  const value = (name, op = 'is') => extraFilters.find(rule => rule.field === name && rule.operator === op)?.value ?? '';
+  const selectedTags = extraFilters.filter(rule => rule.field === 'tags').map(rule => rule.value);
+  const missingField = extraFilters.find(rule => rule.operator === 'empty')?.field;
+  openDialog('Track filters', `<div class="dialog-fields">
+    <div class="form-row">${field('bpmMin', 'Minimum BPM', value('bpm', 'gte'), 'type="number" min="1" max="999" step=".01"')}${field('bpmMax', 'Maximum BPM', value('bpm', 'lte'), 'type="number" min="1" max="999" step=".01"')}</div>
+    ${field('key', 'Musical key', value('key'), 'placeholder="e.g. 8A"')}
+    ${field('rating', 'Minimum rating', value('rating', 'gte'), 'type="number" min="1" max="5"')}
+    <label class="form-field"><span class="form-label">Missing metadata</span><select name="missing">
+      <option value="">Any</option>${['artist', 'album', 'genre', 'key', 'bpm', 'rating', 'tags'].map(name =>
+        `<option value="${name}" ${name === missingField ? 'selected' : ''}>${escape(TRACK_COLUMNS[name].label)}</option>`).join('')}
+    </select></label>
+    <details><summary>Require all selected tags ${selectedTags.length ? `(${selectedTags.length})` : ''}</summary>
+    <div class="filter-tag-list">${getKnownTags().map(tag => `<label><input type="checkbox" name="tags" value="${escape(tag)}" ${selectedTags.includes(tag) ? 'checked' : ''}> ${escape(tag)}</label>`).join('') || '<p class="muted">No tags in this library.</p>'}</div></details>
+    <button type="button" class="plain" data-ui="manage-tags">Manage tags</button>
+  </div>`, data => {
+    const min = data.get('bpmMin');
+    const max = data.get('bpmMax');
+    if (min && max && Number(min) > Number(max)) throw new Error('Minimum BPM exceeds maximum BPM.');
+    extraFilters = [];
+    if (min) extraFilters.push({ field: 'bpm', operator: 'gte', value: min });
+    if (max) extraFilters.push({ field: 'bpm', operator: 'lte', value: max });
+    if (data.get('key').trim()) extraFilters.push({ field: 'key', operator: 'is', value: data.get('key').trim() });
+    if (data.get('rating')) extraFilters.push({ field: 'rating', operator: 'gte', value: data.get('rating') });
+    if (data.get('missing')) extraFilters.push({ field: data.get('missing'), operator: 'empty' });
+    for (const tag of data.getAll('tags')) extraFilters.push({ field: 'tags', operator: 'is', value: tag });
+    onFilterControlChanged();
+  }, 'Apply filters');
+}
+
 function sortTracks(tracks, { field, direction }) {
   if (!field) return tracks;
   if (field === 'audioSpecs') {
+    if (tracks.some(track => !track.missing && trackAudioSpecs.get(track) === undefined)) return tracks;
     return tracks.sort((a, b) => {
       const left = trackAudioSpecs.get(a);
       const right = trackAudioSpecs.get(b);
@@ -746,7 +810,7 @@ function renderNavigation() {
     incoming: incomingCount > 0 ? incomingCount : undefined,
     archive: library.tracks.length - active.length,
     missing: missingCount,
-    duplicates: duplicateGroups?.length,
+    duplicates: duplicateCount,
   };
 
   function navButton(key, icon, name, count, alert = false) {
@@ -758,7 +822,8 @@ function renderNavigation() {
   }
 
   $('sections').innerHTML = librarySections.map(([key, label]) =>
-    navButton(key, key, label, counts[key], key === 'incoming')).join('');
+    navButton(key, key, label, counts[key], key === 'incoming')).join('') +
+    (lastImportedTrackIds.length ? navButton('last-import', 'incoming', 'Imported tracks', lastImportedTrackIds.length) : '');
 
   $('maintenance').innerHTML = healthSections.map(([key, label]) =>
     navButton(key, key, label, counts[key], key === 'missing')).join('');
@@ -779,7 +844,10 @@ function renderNavigation() {
       const entry = navButton(`playlist:${playlist.id}`,
         playlist.isFolder ? 'folder' : playlist.favorite ? 'favorite' : playlist.smartRules ? 'smartlist' : 'playlist',
         playlist.name, playlist.isFolder ? undefined : playlist.trackIds?.length || 0);
-      return playlist.isFolder ? entry + `<div class="nav-children">${tree(playlist.id)}</div>` : entry;
+      if (!playlist.isFolder) return entry;
+      const collapsed = collapsedFolders.has(playlist.id);
+      return `<div class="folder-row"><button type="button" class="plain folder-disclosure" data-folder="${escape(playlist.id)}" aria-expanded="${!collapsed}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${escape(playlist.name)}">${collapsed ? '▸' : '▾'}</button>${entry}</div>` +
+        (collapsed ? '' : `<div class="nav-children">${tree(playlist.id)}</div>`);
     }).join('');
   }
   $('playlists').innerHTML = library.playlists.length
@@ -806,13 +874,12 @@ function renderCollection() {
     tagFilterEl.value = matchedTag || '';
   }
 
-  $('collection-title').textContent = playlist?.name || allSectionLabels.get(view) || 'All tracks';
+  $('collection-title').textContent = playlist?.name || (view === 'last-import' ? 'Imported tracks' : allSectionLabels.get(view)) || 'All tracks';
   const trackCount = `${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}`;
   const totalDur = formatTotalDuration(tracks);
-  const duplicateCount = duplicateGroups?.length || 0;
   const summaries = {
     missing: `${trackCount} with missing audio files`,
-    duplicates: `${duplicateCount} ${duplicateCount === 1 ? 'group' : 'groups'} of possible duplicates`,
+    duplicates: duplicateCount == null ? 'Check for duplicate files and tracks' : `${duplicateCount} ${duplicateCount === 1 ? 'group' : 'groups'} of possible duplicates`,
     archive: `${trackCount} in the archive`,
     incoming: `${trackCount} to review`,
   };
@@ -821,16 +888,16 @@ function renderCollection() {
 
   const showHistory = view === 'history' && tracks.length;
   $('playlist-settings').hidden = !playlist && !showHistory;
-  $('playlist-settings').textContent = showHistory ? 'Save history to playlist' : 'Playlist commands';
+  $('playlist-settings').textContent = showHistory ? 'Save previews to playlist' : 'Playlist actions';
 
   const ctx = [];
-  if (view === 'duplicates') {
-    ctx.push('<button type="button" class="primary compact-btn" data-ui="duplicate-check">Resolve duplicates</button>');
-  } else if (view === 'missing' && tracks.length) {
+  if (view === 'missing' && tracks.length) {
     ctx.push('<button type="button" class="primary compact-btn" data-ui="bulk-relink">Relink from folder</button>');
   } else if (view === 'incoming') {
-    if (tracks.length) ctx.push('<button type="button" class="primary compact-btn" data-ui="review-all-incoming">Mark all reviewed</button>');
+    if (tracks.length) ctx.push('<button type="button" class="primary compact-btn" data-ui="review-all-incoming"></button>');
     ctx.push('<button type="button" class="compact-btn" data-ui="watch-folder">Watch folder settings</button>');
+  } else if (view === 'history') {
+    ctx.push(`<button type="button" class="compact-btn" data-ui="set-session">${setSessionIds ? `Save set session (${setSessionIds.size})` : 'Start set session'}</button>`);
   } else if (playlist && !playlist.isFolder) {
     ctx.push('<button type="button" class="compact-btn" data-ui="export-library">Export playlist</button>');
   }
@@ -838,6 +905,28 @@ function renderCollection() {
 
   renderTrackFilters();
   renderTable();
+  const duplicateView = view === 'duplicates';
+  for (const id of ['table-toolbar', 'track-list']) $(id).hidden = duplicateView;
+  document.querySelector('.collection-footer').hidden = duplicateView;
+  const review = $('duplicate-review');
+  review.hidden = !duplicateView;
+  if (duplicateView) renderDuplicateReviewPage(review);
+}
+
+function renderDuplicateReviewPage(host) {
+  window.renderDuplicateReview?.({
+    host, playlists: library.playlists,
+    call: (action, payload = {}) => api.run(action, payload),
+    beforeAudition: () => audio.pause(), volume: () => audio.volume,
+    onChanged: refresh,
+    onCount: count => {
+      if (count === duplicateCount) return;
+      duplicateCount = count;
+      renderNavigation();
+      if (view === 'duplicates') $('collection-summary').textContent = count == null ? 'Check for duplicate files and tracks' :
+        `${count} ${count === 1 ? 'group' : 'groups'} of possible duplicates`;
+    },
+  });
 }
 
 function renderTrackFilters() {
@@ -848,10 +937,11 @@ function renderTrackFilters() {
   genreEl?.classList.toggle('is-active', Boolean(genreEl.value));
   tagEl?.classList.toggle('is-active', Boolean(tagEl.value));
   quickEl?.classList.toggle('is-active', quickFilter !== 'all');
-  const hasConvertibleFilter = Boolean($('search').value.trim() || genreEl?.value || tagEl?.value);
-  const hasAnyFilter = hasConvertibleFilter || quickFilter !== 'all';
+  $('more-filters').classList.toggle('is-active', extraFilters.length > 0);
+  $('more-filters').textContent = extraFilters.length ? `Filters (${extraFilters.length})` : 'Filters';
+  const hasAnyFilter = Boolean($('search').value.trim() || genreEl?.value || tagEl?.value || extraFilters.length || quickFilter !== 'all');
   if ($('clear-filters')) $('clear-filters').hidden = !hasAnyFilter;
-  $('save-smartlist').hidden = !hasConvertibleFilter;
+  $('save-smartlist').hidden = !hasAnyFilter || !canSaveCollectionFilter();
 }
 
 function renderCuePips(track) {
@@ -1013,7 +1103,11 @@ function renderTrackCell(track, key) {
     }
     break;
   }
-  return `<td class="${TRACK_COLUMNS[key].numeric ? 'num-cell' : ''}" data-column="${key}" title="${escape(text)}">${display ?? (escape(text) || '<span class="cell-empty" aria-hidden="true">—</span>')}</td>`;
+  const content = display ?? (escape(text) || '<span class="cell-empty" aria-hidden="true">—</span>');
+  const action = key === 'rating' || key === 'tags'
+    ? `<button class="plain" type="button" tabindex="-1" data-quick-edit="${key}" data-track-id="${escape(track.id)}" aria-label="Edit ${key} for ${escape(track.title)}">${content}</button>`
+    : content;
+  return `<td class="${TRACK_COLUMNS[key].numeric ? 'num-cell' : ''}" data-column="${key}" title="${escape(text)}">${action}</td>`;
 }
 
 function openTrackLayout() {
@@ -1160,7 +1254,7 @@ function paintTrackWindow(force = false) {
   const displayed = tracks.slice(start, end);
   const rows = displayed.map((track, index) => {
     const rowIndex = start + index;
-    const selected = track.id === inspected;
+    const selected = checked.has(track.id);
     const isPlaying = track.id === playing;
     const id = escape(track.id);
     const rowLabel = escape(track.title || 'Untitled track');
@@ -1170,10 +1264,10 @@ function paintTrackWindow(force = false) {
     const flags = (track.missing ? '<span class="track-flag missing" title="Audio file missing">Missing</span>' : '') +
       (track.incoming ? '<span class="track-flag incoming" title="Incoming track">New</span>' : '');
     const isActivelyPlaying = isPlaying && !audio.paused;
-    return `<tr data-id="${id}" aria-rowindex="${rowIndex + 2}" class="${selected ? 'selected' : ''} ${isPlaying ? 'playing' : ''}">
-      <td><input type="checkbox" data-check="${id}" aria-label="Select ${rowLabel}" ${checked.has(track.id) ? 'checked' : ''}></td>
-      <td><button type="button" class="icon plain row-play" data-play="${id}" aria-label="${isActivelyPlaying ? 'Pause' : 'Play'} ${rowLabel}">${isActivelyPlaying ? 'Ⅱ' : '▶'}</button></td>
-      <td title="${rowLabel}"><div class="title-cell-wrap">${artHtml}${hasWave ? '<span class="wave-dot" title="Analyzed" aria-hidden="true"></span>' : ''}<button type="button" class="plain title-button" data-inspect="${id}"${selected ? ' aria-current="true"' : ''}>${rowLabel}</button>${flags}</div></td>
+    return `<tr data-id="${id}" aria-rowindex="${rowIndex + 2}" aria-selected="${selected}" class="${selected ? 'selected' : ''} ${isPlaying ? 'playing' : ''} ${track.id === focusedTrack ? 'keyboard-track' : ''}">
+      <td><input type="checkbox" tabindex="-1" data-check="${id}" aria-label="Select ${rowLabel}" ${selected ? 'checked' : ''}></td>
+      <td><button tabindex="-1" type="button" class="icon plain row-play" ${track.missing ? `data-relink-id="${id}" title="Relink audio file" aria-label="Relink ${rowLabel}">!</button>` : `data-play="${id}" aria-label="${isActivelyPlaying ? 'Pause' : 'Play'} ${rowLabel}"${isPlaying ? ' aria-description="Loaded in deck"' : ''}>${isActivelyPlaying ? 'Ⅱ' : '▶'}</button>`}</td>
+      <td title="${rowLabel}"><div class="title-cell-wrap">${artHtml}${hasWave ? '<span class="wave-dot" title="Analyzed" aria-hidden="true"></span>' : ''}<button type="button" tabindex="-1" class="plain title-button" data-inspect="${id}">${rowLabel}</button>${flags}</div></td>
       ${columns.map(key => renderTrackCell(track, key)).join('')}
     </tr>`;
   }).join('');
@@ -1190,21 +1284,25 @@ function syncTrackPlaybackRows() {
   for (const row of $('tracks').querySelectorAll('tr[data-id]')) {
     const id = row.dataset.id;
     const isPlaying = id === playing;
-    const isSelected = id === inspected;
+    const isSelected = checked.has(id);
     row.classList.toggle('selected', isSelected);
+    row.classList.toggle('keyboard-track', id === focusedTrack);
+    row.setAttribute('aria-selected', String(isSelected));
     row.classList.toggle('playing', isPlaying);
-    const button = row.querySelector('.row-play');
+    const button = row.querySelector('[data-play]');
     const isActivelyPlaying = isPlaying && !audio.paused;
     const icon = isActivelyPlaying ? 'Ⅱ' : '▶';
     if (button) {
       if (button.textContent !== icon) button.textContent = icon;
+      if (isPlaying) button.setAttribute('aria-description', 'Loaded in deck');
+      else button.removeAttribute('aria-description');
       const trackTitle = tracksById.get(id)?.title || 'Untitled track';
       const label = `${isActivelyPlaying ? 'Pause' : 'Play'} ${trackTitle}`;
       if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
     }
     const titleBtn = row.querySelector('.title-button');
     if (titleBtn) {
-      if (isSelected) titleBtn.setAttribute('aria-current', 'true');
+      if (id === inspected) titleBtn.setAttribute('aria-current', 'true');
       else titleBtn.removeAttribute('aria-current');
     }
   }
@@ -1294,28 +1392,20 @@ function renderRatingControlHtml(track) {
 }
 
 function renderTagChipCloudHtml(track, query = '') {
-  const assignedList = parseTags(track?.tags || []);
-  const assignedMap = new Map(assignedList.map(t => [t.toLocaleLowerCase(), t]));
+  const assigned = new Set((track?.tags || []).map(tag => normalizeTagText(tag).toLocaleLowerCase()));
   const known = getKnownTags();
   const cleanQuery = normalizeTagText(query);
   const foldedQuery = cleanQuery.toLocaleLowerCase();
 
-  // Order: assigned tags first, then unassigned vocabulary tags
-  const allChoices = [
-    ...assignedList,
-    ...known.filter(t => !assignedMap.has(t.toLocaleLowerCase())),
-  ];
-  const matching = foldedQuery
-    ? allChoices.filter(t => t.toLocaleLowerCase().includes(foldedQuery))
-    : allChoices;
-  const exactExists = cleanQuery && allChoices.some(t => t.toLocaleLowerCase() === foldedQuery);
+  const matching = foldedQuery ? known.filter(tag => tag.toLocaleLowerCase().includes(foldedQuery)) : known;
+  const exactExists = cleanQuery && known.some(tag => tag.toLocaleLowerCase() === foldedQuery);
 
   const createBtnHtml = cleanQuery && !exactExists
     ? `<button type="button" class="tag-chip tag-chip-create" data-tag-create="${escape(cleanQuery)}" aria-label="Create and assign tag ${escape(cleanQuery)}">＋ Create “${escape(cleanQuery)}”</button>`
     : '';
 
   const chipsHtml = matching.map(tag => {
-    const isAssigned = assignedMap.has(tag.toLocaleLowerCase());
+    const isAssigned = assigned.has(tag.toLocaleLowerCase());
     return `<button type="button" class="tag-chip${isAssigned ? ' assigned' : ''}" data-tag-toggle="${escape(tag)}" aria-pressed="${isAssigned}" aria-label="${isAssigned ? `Remove tag ${escape(tag)}` : `Assign tag ${escape(tag)}`}" title="${isAssigned ? `Click to remove "${escape(tag)}"` : `Click to assign "${escape(tag)}"`}">
       <span class="tag-chip-mark" aria-hidden="true">${isAssigned ? '✓' : '＋'}</span>
       <span>${escape(tag)}</span>
@@ -1323,7 +1413,7 @@ function renderTagChipCloudHtml(track, query = '') {
   }).join('');
 
   if (!createBtnHtml && !chipsHtml) {
-    return '<span class="tag-empty-hint">Type a tag above (e.g. peak, edm, white girl) and click ＋ Add tag.</span>';
+    return '<span class="tag-empty-hint">Type to find or create a tag.</span>';
   }
   return createBtnHtml + chipsHtml;
 }
@@ -1405,6 +1495,7 @@ async function loadTrackAudioSpecs(tracks) {
 
 function renderInspector() {
   const panel = $('inspector');
+  const disclosures = [...panel.querySelectorAll('details[id][open]')].map(section => section.id);
   const liveDraft = captureInspectorDraft();
   const focused = document.activeElement;
   const caret = focused?.form?.id === 'track-form' && inspectorFields.includes(focused.name) && typeof focused.selectionStart === 'number'
@@ -1424,16 +1515,15 @@ function renderInspector() {
   const nowTime = isLoaded ? currentDeckTime(track) : -1;
 
   const actions = [
-    !isLoaded && '<button type="button" data-ui="load-deck">Load in deck</button>',
+    !isLoaded && !track.missing && '<button type="button" data-ui="load-deck">Load in deck</button>',
     needsWaveform(track) && '<button type="button" data-ui="analyze">Analyze</button>',
     track.missing && '<button type="button" data-ui="relink">Relink missing file</button>',
-    !track.missing && '<button type="button" data-ui="spectrogram">Spectrogram</button>',
   ].filter(Boolean);
 
   const slotHtml = slots.map((entry, slotIndex) => {
     if (!entry) {
       return `<div class="inspector-cue-slot" data-inspector-slot="${slotIndex}">
-        <button type="button" class="inspector-cue-main" data-cue-pad="${slotIndex}" data-track-id="${escape(track.id)}" title="Set Hot Cue ${slotIndex + 1} at ${isLoaded ? clock(currentDeckTime(track), true) : '0:00.0'}">
+        <button type="button" class="inspector-cue-main" data-cue-pad="${slotIndex}" data-track-id="${escape(track.id)}" ${isLoaded ? '' : 'disabled'} title="${isLoaded ? `Set Hot Cue ${slotIndex + 1} at ${clock(currentDeckTime(track), true)}` : 'Load this track to place a cue'}">
           <span class="slot-num">${slotIndex + 1}</span>
           <span class="slot-text"><span class="slot-empty-label">＋ Set cue</span></span>
         </button>
@@ -1465,7 +1555,6 @@ function renderInspector() {
       <div class="inspector-hero-copy">
         <div class="inspector-title">${escape(track.title || 'Untitled')}</div>
         <div class="inspector-caption">${escape(track.artist || 'Unknown artist')}${history ? ` · Played ${history.plays}×` : ''}</div>
-        ${track.missing ? '' : '<div id="inspector-audio-specs" class="inspector-caption">Reading audio specs…</div>'}
       </div>
     </div>
     ${actions.length ? `<div class="action-row">${actions.join('')}</div>` : ''}
@@ -1483,13 +1572,13 @@ function renderInspector() {
         ${renderTagPickerHtml(track)}
         ${field('album', 'Album', track.album)}
         <label class="form-field"><span class="form-label">Comment</span><textarea name="comment" rows="2">${escape(track.comment)}</textarea></label>
-        <button type="submit" class="primary">Save now</button>
+        <div class="action-row"><button type="submit">Save now</button><button type="button" id="discard-track-draft" class="plain" data-ui="discard-track-draft" hidden>Discard draft</button></div>
       </form>
     </section>
 
-    <section id="inspector-cues">
+    <details class="inspector-disclosure" id="inspector-cues">
+      <summary>Cues &amp; loops</summary>
       <div class="inspector-section-head">
-        <h3>Hot cues &amp; loops</h3>
         <button type="button" class="compact-btn" data-ui="add-cue">＋ Cue / Loop</button>
       </div>
       <div class="inspector-cue-grid">${slotHtml}</div>
@@ -1501,26 +1590,31 @@ function renderInspector() {
           <button type="button" class="plain icon" data-marker="cue:${index}" aria-label="Edit ${escape(label)}">✎</button>
           <button type="button" class="plain icon" data-cue-delete="${index}" data-track-id="${escape(track.id)}" aria-label="Delete ${escape(label)}">×</button></li>`;
       }).join('')}</ul>` : ''}
-    </section>
+    </details>
 
-    <section>
+    <details class="inspector-disclosure" id="inspector-grid">
+      <summary>Beatgrid</summary>
       <div class="inspector-section-head">
-        <h3>Beatgrid</h3>
         <div class="action-row">
           ${isLoaded ? '<button type="button" class="compact-btn" data-ui="set-downbeat" title="Set Beat 1 anchor at current playhead">Set downbeat</button>' : ''}
           <button type="button" class="compact-btn" data-ui="add-grid">＋ Marker</button>
         </div>
       </div>
       ${markerList(grid, 'grid')}
-    </section>
+    </details>
 
-    <section>
-      <div class="inspector-section-head"><h3>Audio file</h3></div>
+    <details class="inspector-disclosure" id="inspector-file">
+      <summary>Audio file</summary>
+      <div id="inspector-audio-specs" class="inspector-caption">${track.missing ? 'Missing audio file' : 'Reading audio specs…'}</div>
       <small class="inspector-path">${escape(track.path)}</small>
-      ${track.missing ? '<p class="inspector-missing-note">Audio file not found on disk.</p>' : ''}
-    </section>`;
+      <div class="action-row">
+        ${track.missing ? '<button type="button" data-ui="relink">Relink…</button>' : '<button type="button" data-ui="reveal-track">Reveal in Finder</button><button type="button" data-ui="spectrogram">Spectrogram</button>'}
+        <button type="button" data-ui="copy-track-path">Copy Path</button>
+      </div>
+    </details>`;
 
   applyCustomCueColors(panel);
+  for (const id of disclosures) $(id).open = true;
   const specs = trackAudioSpecs.get(track);
   if ($('inspector-audio-specs') && specs !== undefined) {
     $('inspector-audio-specs').textContent = formatAudioSpecs(specs) || 'Audio specs unavailable';
@@ -1571,7 +1665,7 @@ function readInspectorDraft(id) {
 }
 
 function persistInspectorDraft(draft) {
-  if (!draft) return;
+  if (!draft) return false;
   const { trackId, values } = draft;
   const hasDraft = Object.keys(values).length > 0;
   inspectorDrafts.set(trackId, hasDraft ? draft : null);
@@ -1579,8 +1673,9 @@ function persistInspectorDraft(draft) {
     const key = inspectorDraftKey(trackId);
     if (hasDraft) localStorage.setItem(key, JSON.stringify(draft));
     else if (localStorage.getItem(key) !== null) localStorage.removeItem(key);
+    return true;
   } catch {
-    // The live draft still remains available to retry a catalog save.
+    return false;
   }
 }
 
@@ -1589,12 +1684,37 @@ function syncInspectorDirtyBadge() {
   if (!badge) return;
   const draft = captureInspectorDraft();
   const dirty = draft && Object.keys(draft.values).length > 0;
-  badge.hidden = !dirty;
-  if (!dirty) return;
+  const invalid = dirty ? invalidInspectorField(draft.values) : '';
+  for (const name of ['title', 'bpm']) {
+    $('track-form')?.elements.namedItem(name)?.setAttribute('aria-invalid', String(invalid === name));
+  }
+  $('discard-track-draft').hidden = !dirty;
+  badge.hidden = false;
+  if (!dirty) {
+    badge.textContent = 'Saved';
+    return;
+  }
   if (inspectorDraftConflicts(draft)) badge.textContent = 'Review draft · Click Save now';
   else if (inspectorSaveError) badge.textContent = 'Save failed · Retry';
-  else if (invalidInspectorField(draft.values)) badge.textContent = 'Check title or BPM';
+  else if (invalid) badge.textContent = invalid === 'title' ? 'Enter a title' : 'Enter a BPM from 1 to 999';
   else badge.textContent = 'Saving…';
+}
+
+async function leaveInspectorDraft({ refreshAfterSave = true } = {}) {
+  const draft = captureInspectorDraft();
+  if (!draft || !Object.keys(draft.values).length) return;
+  const persisted = persistInspectorDraft(draft);
+  try {
+    if (!invalidInspectorField(draft.values) && !inspectorDraftConflicts(draft)) {
+      await saveInspectorMetadata({ refreshAfterSave });
+      return;
+    }
+  } catch {
+    // The failed edit remains available when this track is opened again.
+  }
+  clearTimeout(inspectorSaveTimer);
+  if (!refreshAfterSave && !persisted) throw new Error('This draft could not be saved. Correct it or discard it before quitting.');
+  notify('Track draft kept for later');
 }
 
 function captureInspectorDraft() {
@@ -1725,7 +1845,7 @@ async function saveInspectorMetadata({ explicit = false, refreshAfterSave = true
 
 window.openlibSaveDraft = async () => {
   try {
-    await saveInspectorMetadata({ refreshAfterSave: false });
+    await leaveInspectorDraft({ refreshAfterSave: false });
   } catch (error) {
     notify(error.message, true);
     throw error;
@@ -1745,8 +1865,8 @@ async function addCustomTagToTrack(rawText, trackId = inspected) {
     name: cleaned,
     ...(trackId ? { trackId } : {}),
   });
-  await refresh();
   const addedNames = Array.isArray(result?.added) && result.added.length ? result.added : [result?.tag || cleaned];
+  await refresh();
   notify(trackId ? `Tag “${addedNames.join(', ')}” assigned` : `Tag “${addedNames.join(', ')}” added`);
 }
 
@@ -1872,14 +1992,7 @@ function markerList(markers, type) {
 function syncInspectorVisibility({ focusDrawer = false, restoreFocus = false } = {}) {
   const compact = isCompactLayout();
   let visible;
-  if (compact) {
-    visible = compactDrawerOpen;
-  } else {
-    if (!userToggledDesktopInspector) {
-      desktopInspectorOpen = Boolean(inspected);
-    }
-    visible = desktopInspectorOpen;
-  }
+  visible = compact ? compactDrawerOpen : desktopInspectorOpen;
 
   const panel = $('inspector');
   const backdrop = $('inspector-backdrop');
@@ -1888,6 +2001,7 @@ function syncInspectorVisibility({ focusDrawer = false, restoreFocus = false } =
   const canvasEl = $('main-canvas');
 
   panel.hidden = !visible;
+  document.querySelector('.inspector-resizer').hidden = !visible || compact;
   if (backdrop) backdrop.hidden = !(compact && visible);
   if (toggleBtn) {
     toggleBtn.setAttribute('aria-pressed', String(visible));
@@ -1927,7 +2041,9 @@ function render() {
   if ($('quick-filters')) $('quick-filters').hidden = isEmptyWelcome && view === 'tracks';
   if ($('toggle-inspector')) $('toggle-inspector').hidden = isEmptyWelcome && view === 'tracks' && !userToggledDesktopInspector && !compactDrawerOpen;
 
-  $('quick-export').disabled = activeTracks().length === 0;
+  $('quick-export').disabled = !library.tracks.length && !library.playlists.some(playlist => !playlist.isFolder);
+  $('rekordbox-update').disabled = !activeTracks().length;
+  renderActivity({ pruneFailures: true });
   renderNavigation();
   renderCollection();
   renderInspector();
@@ -2170,16 +2286,77 @@ function editLibraryTag(name, removing) {
   }
 }
 
-async function importFiles(paths) {
+let lastImportedTrackIds = [];
+
+async function importFiles(paths, playlist) {
   if (!paths.length) return;
-  view = 'tracks';
-  await mutate('importFiles', { paths }, result => `${result.imported ?? 0} imported${result.skipped ? ` · ${result.skipped} skipped` : ''}`);
+  openDialog('Importing audio', `<p id="audio-import-status" class="dialog-note" role="status">${playlist
+    ? `Reading files for ${escape(playlist.name)}…` : 'Reading music files and folders…'}</p>`);
+  const status = $('audio-import-status');
+  let result;
+  try {
+    result = await api.run('importFiles', { paths, playlistId: playlist?.id });
+  } catch (error) {
+    if (dialog.open && status.isConnected) {
+      $('dialog-title').textContent = 'Audio import failed';
+      status.classList.add('status-error');
+      status.textContent = error.message || String(error);
+      return;
+    }
+    throw error;
+  }
+  const { tracks, skippedFiles = [], errors = [], playlistAdded = 0 } = result;
+  if (tracks.length) lastImportedTrackIds = tracks.map(track => track.id);
+  await refresh();
+  const summary = [
+    `${tracks.length} new ${tracks.length === 1 ? 'track' : 'tracks'} imported`,
+    ...(playlist ? [`${playlistAdded} added to ${playlist.name}`] : []),
+    ...(skippedFiles.length ? [`${skippedFiles.length} skipped`] : []),
+    ...(errors.length ? [`${errors.length} failed`] : []),
+  ].join(' · ');
+  if (!dialog.open || !status.isConnected) {
+    notify(summary);
+    return;
+  }
+  const report = (label, items, expand = false) => items.length ? `<details${expand ? ' open' : ''}>
+    <summary>${label} (${items.length})</summary><ul class="result-warnings">
+      ${items.map(({ path, error, reason }) => `<li title="${escape(path)}">${escape(path.split(/[\\/]/).pop() || path)} · ${escape(error || reason)}</li>`).join('')}
+    </ul></details>` : '';
+  openDialog('Audio import results', `<div class="dialog-fields"><p class="dialog-note">${escape(summary)}</p>
+    ${report('Failed files', errors, true)}${report('Skipped files', skippedFiles)}
+    ${playlist && playlistAdded ? `<button type="button" class="plain" data-view="playlist:${escape(playlist.id)}">Open ${escape(playlist.name)}</button>` : ''}
+    </div>`, tracks.length ? () => navigate('last-import') : undefined, 'View imported tracks');
+  $('dialog-body').querySelector('[data-view]')?.addEventListener('click', event => {
+    const target = event.currentTarget.dataset.view;
+    event.stopPropagation();
+    dialog.close();
+    guarded(() => navigate(target));
+  });
 }
 
 async function importTagsJson() {
   const [path] = await pick({ mode: 'file', title: 'Import tags and ratings from JSON', extensions: ['json'] });
   if (!path) return;
-  const { matched, updated, ratingMatched, ratingUpdated, unmatched, ambiguous } = await mutate('importTagsJson', { path });
+  await saveInspectorMetadata();
+  const preview = await api.run('previewTagsJson', { path });
+  openDialog('Review tag and rating import', tagImportReport(preview), preview.updated ? async () => {
+    const result = await mutate('importTagsJson', { path, previewToken: preview.previewToken });
+    openDialog('Tag and rating import results', tagImportReport(result), result.ratingMatched ? () => {
+      if (!trackLayout.visible.includes('rating')) {
+        saveTrackLayout({ ...trackLayout, visible: [...trackLayout.visible, 'rating'] });
+        renderTrackHeader();
+        renderTable();
+      }
+      document.querySelector('#track-head-row [data-key="rating"]')?.scrollIntoView({
+        block: 'nearest', inline: 'nearest',
+      });
+    } : undefined, 'Show Rating column');
+    $('dialog-actions').querySelector('[data-close]').textContent = 'Close';
+    return false;
+  } : undefined, `Update ${preview.updated} ${preview.updated === 1 ? 'track' : 'tracks'}`);
+}
+
+function tagImportReport({ matched, updated, ratingMatched, ratingUpdated, unmatched, ambiguous }) {
   const summary = `${matched} matched · ${updated} updated · ${matched - updated} already up to date`;
   const ratingSummary = ratingMatched
     ? `<p class="dialog-note">Ratings: ${ratingUpdated} updated · ${ratingMatched - ratingUpdated} already up to date</p>`
@@ -2190,32 +2367,37 @@ async function importTagsJson() {
   ].filter(([, names]) => names.length).map(([label, names]) =>
     `<h3>${label} (${names.length})</h3><ul class="result-warnings">${names.map(name => `<li>${escape(name)}</li>`).join('')}</ul>`
   ).join('');
-  openDialog('Tag and rating import results', `<p class="dialog-note">${summary}</p>${ratingSummary}${skipped}`, ratingMatched ? () => {
-    if (!trackLayout.visible.includes('rating')) {
-      saveTrackLayout({ ...trackLayout, visible: [...trackLayout.visible, 'rating'] });
-      renderTrackHeader();
-      renderTable();
-    }
-    document.querySelector('#track-head-row [data-key="rating"]')?.scrollIntoView({
-      block: 'nearest', inline: 'nearest',
-    });
-  } : undefined, 'Show Rating column');
-  $('dialog-actions').querySelector('[data-close]').textContent = 'Close';
+  return `<p class="dialog-note">${summary}</p>${ratingSummary}${skipped}`;
 }
 
 async function navigate(next) {
-  await saveInspectorMetadata();
+  if (next === view) {
+    await refresh();
+    return;
+  }
+  await leaveInspectorDraft();
+  ++inspectSequence;
+  if (view === 'duplicates') window.stopDuplicateAudition?.();
+  collectionViews.set(view, { search: $('search').value, genre: $('genre').value, tag: $('tag-filter').value,
+    quickFilter, extraFilters, sort, scroll: $('track-list').scrollTop, focus: focusedTrack });
   view = next;
   checked.clear();
+  selectionAnchor = null;
   inspected = null;
   inspectorTagQuery = '';
-  quickFilter = 'all';
-  $('search').value = '';
+  const saved = collectionViews.get(next);
+  focusedTrack = saved?.focus ?? null;
+  quickFilter = saved?.quickFilter ?? 'all';
+  extraFilters = saved?.extraFilters ?? [];
+  $('search').value = saved?.search ?? '';
   $('genre').value = '';
-  if ($('tag-filter')) $('tag-filter').value = '';
-  sort = { field: '', direction: 1 };
+  $('tag-filter').value = saved?.tag ?? '';
+  sort = saved?.sort ?? { field: '', direction: 1 };
   await refresh();
-  $('track-list').scrollTop = 0;
+  $('genre').value = [...$('genre').options].some(option => option.value === saved?.genre) ? saved.genre : '';
+  $('track-list').scrollTop = saved?.scroll ?? 0;
+  renderTrackFilters();
+  renderTable();
 }
 
 function showInspector(visible, { userToggle = false, restoreFocus = false } = {}) {
@@ -2233,7 +2415,7 @@ function showInspector(visible, { userToggle = false, restoreFocus = false } = {
 }
 
 async function closeInspector() {
-  await saveInspectorMetadata();
+  await leaveInspectorDraft();
   showInspector(false, { userToggle: true, restoreFocus: true });
 }
 
@@ -2244,49 +2426,47 @@ function toggleInspector() {
 
 function loadDeckTrack(id) {
   const track = tracksById.get(id);
-  if (!track || playing === id) return;
+  if (!track || track.missing || playing === id) return;
+  rememberPlaybackSource(id);
   cancelDeckSeekPreview();
   playing = id;
   playbackRecorded = false;
   pendingSeek = null;
   pendingAutoPlay = false;
   activeLoop = null;
-  if (track.missing) {
-    audio.removeAttribute('src');
-    audio.load();
-  } else {
-    audio.src = api.audioURL(id);
-    audio.load();
-  }
+  audio.src = api.audioURL(id);
+  audio.load();
   renderPlayer();
+  syncTrackPlaybackRows();
+  renderInspector();
   scheduleAutoAnalysis();
 }
 
 async function inspect(id, options) {
-  if (inspected !== id) await saveInspectorMetadata();
-  selectInspectorTrack(id, options);
+  const sequence = ++inspectSequence;
+  if (inspected !== id) await leaveInspectorDraft();
+  if (sequence === inspectSequence) selectInspectorTrack(id, options);
 }
 
 function selectInspectorTrack(id, { openDrawer = false } = {}) {
   if (!tracksById.has(id)) return;
   if (inspected !== id) inspectorTagQuery = '';
   inspected = id;
-  if (!playing || audio.paused) loadDeckTrack(id);
-  if (!isCompactLayout()) desktopInspectorOpen = true;
   syncTrackPlaybackRows();
   renderInspector();
-  if (isCompactLayout() && openDrawer && !compactDrawerOpen) showInspector(true);
+  if (openDrawer) showInspector(true, { userToggle: true });
   else syncInspectorVisibility();
   renderHotCuePads();
 }
 
 function playlistForm(existing, prefill = null) {
-  const fields = ['title', 'artist', 'album', 'genre', 'tags', 'key', 'bpm', 'rating'];
-  const operators = ['contains', 'is', 'isNot', 'startsWith', 'endsWith', 'lt', 'lte', 'gt', 'gte', 'between', 'empty', 'notEmpty'];
+  const fields = ['title', 'artist', 'album', 'genre', 'tags', 'key', 'bpm', 'rating', 'trackSearch', 'prepStatus', 'collection'];
+  const operators = ['contains', 'is', 'exact', 'isNot', 'startsWith', 'endsWith', 'lt', 'lte', 'gt', 'gte', 'between', 'empty', 'notEmpty'];
   const labels = {
     title: 'Title', artist: 'Artist', album: 'Album', genre: 'Genre',
     tags: 'Tags', key: 'Key', bpm: 'BPM', rating: 'Rating',
-    contains: 'Contains', is: 'Equals', isNot: 'Does not equal',
+    trackSearch: 'Track search', prepStatus: 'Prep status', collection: 'Collection scope',
+    contains: 'Contains', is: 'Equals', exact: 'Exactly matches', isNot: 'Does not equal',
     startsWith: 'Starts with', endsWith: 'Ends with',
     lt: 'Less than', lte: 'At most', gt: 'Greater than', gte: 'At least',
     between: 'Between', notEmpty: 'Has a value', empty: 'Is empty',
@@ -2369,7 +2549,7 @@ function playlistForm(existing, prefill = null) {
         [...$('playlist-order').querySelectorAll('li')].map(row => row.dataset.orderId);
       await mutate('updatePlaylist', payload, 'Playlist updated');
     } else {
-      if (!payload.smartRules && !isFolder) payload.trackIds = [...checked];
+      if (!payload.smartRules && !isFolder) payload.trackIds = prefill?.trackIds || [...checked];
       const result = await api.run('createPlaylist', payload);
       const id = result?.id || result;
       await navigate(`playlist:${id}`);
@@ -2394,17 +2574,38 @@ function playlistForm(existing, prefill = null) {
   $('add-rule').onclick = () => $('rule-rows').insertAdjacentHTML('beforeend', ruleRow());
 }
 
+function canSaveCollectionFilter() {
+  return ['tracks', 'archive', 'incoming', 'missing'].includes(view) ||
+    Boolean(currentPlaylist() && !currentPlaylist().isFolder);
+}
+
 function saveFilterAsSmartlist() {
+  if (!canSaveCollectionFilter()) return;
   const search = $('search').value.trim();
   const genre = $('genre').value;
   const activeTag = ($('tag-filter')?.value || '').trim();
-  const rules = [];
-  if (genre) rules.push({ field: 'genre', operator: 'is', value: genre });
+  const rules = [...extraFilters];
+  if (genre) rules.push({ field: 'genre', operator: 'exact', value: genre });
   if (activeTag) rules.push({ field: 'tags', operator: 'is', value: activeTag });
-  if (search) rules.push({ field: 'title', operator: 'contains', value: search });
+  if (search) rules.push({ field: 'trackSearch', operator: 'contains', value: search });
+  if (quickFilter !== 'all') rules.push({ field: 'prepStatus', operator: 'is', value: quickFilter });
   if (!rules.length) return;
-  const suggestedName = [genre, activeTag, search].filter(Boolean).join(' · ');
-  playlistForm(null, { name: suggestedName, smartRules: rules });
+  if (view !== 'tracks') rules.push({ field: 'collection', operator: 'is', value: view });
+  const scope = $('collection-title').textContent;
+  const suggestedName = [genre, activeTag, search].filter(Boolean).join(' · ') || `${scope} filters`;
+  const labels = { trackSearch: 'Search', prepStatus: 'Prep status', collection: 'Collection' };
+  const operators = { contains: 'matches', is: '=', exact: '=', empty: 'is empty', gte: '≥', lte: '≤' };
+  const prepLabels = { unanalyzed: 'Unanalyzed', cues: 'Has cues', nocues: 'No cues' };
+  openDialog('Save as smart playlist', `<div class="dialog-fields">
+    ${field('name', 'Name', suggestedName, 'required')}
+    <p class="muted">${tableTracks.length} matching tracks in ${escape(scope)}</p>
+    <ul>${rules.map(rule => `<li>${escape(labels[rule.field] || TRACK_COLUMNS[rule.field]?.label || rule.field)} ${escape(operators[rule.operator])} ${escape(rule.field === 'collection' ? scope : prepLabels[rule.value] || rule.value)}</li>`).join('')}</ul>
+  </div>`, async data => {
+    const source = currentPlaylist();
+    const playlist = await api.run('createPlaylist', { name: data.get('name'), smartRules: rules, match: 'all', parentId: source?.parentId });
+    await navigate(`playlist:${playlist.id}`);
+    notify('Smart playlist created');
+  }, 'Save playlist');
 }
 
 /* ── Quantize, Beat Jump & Hot Cue Operations ────────────────────── */
@@ -2543,6 +2744,7 @@ function cuePlacementTime(track, time, exact) {
 async function setHotCue(trackId, slot, { moveIndex = null, loopBeats = 0 } = {}) {
   const track = tracksById.get(trackId);
   if (!track) return;
+  if (trackId !== playing) throw new Error('Load this track in the deck before placing its cue.');
   const rawTime = currentDeckTime(track);
   const dur = trackDuration(track);
   const time = cuePlacementTime(track, rawTime, !quantizeEnabled);
@@ -2812,10 +3014,14 @@ function markerForm(type, index, trackId = inspected, requestedSlot = undefined)
 }
 
 /* ── Playback & Preparation Deck ─────────────────────────────────── */
-function enqueue(ids) {
-  queue.push(...ids);
+function enqueue(ids, { next = false } = {}) {
+  const playable = ids.filter(id => tracksById.has(id) && !tracksById.get(id).missing);
+  if (!playable.length) return;
+  if (next) queue.unshift(...playable);
+  else queue.push(...playable);
   renderPlayer();
-  notify(`${ids.length === 1 ? 'Track' : ids.length + ' tracks'} added to queue`);
+  notify(next ? `${playable.length === 1 ? 'Track plays' : `${playable.length} tracks play`} next` :
+    `${playable.length === 1 ? 'Track' : playable.length + ' tracks'} added to queue`);
 }
 
 function unloadAudio() {
@@ -2830,14 +3036,13 @@ function unloadAudio() {
 }
 
 async function prepareTrackPlayback(id) {
-  if (id !== inspected) await saveInspectorMetadata();
-  if (!tracksById.has(id)) throw new Error('Track is unavailable.');
+  if (!tracksById.has(id) || tracksById.get(id).missing) throw new Error('Audio file is unavailable. Relink it to play this track.');
 }
 
-function startPlaybackWithDetails(id) {
-  const playback = playDeckTrack(id);
-  selectInspectorTrack(id, { openDrawer: true });
-  return playback;
+function rememberPlaybackSource(id) {
+  const ids = tableTracks.map(track => track.id);
+  const index = ids.indexOf(id);
+  playbackSource = index < 0 ? null : { ids, index, label: $('collection-title').textContent };
 }
 
 async function playTrack(id, { toggle = true } = {}) {
@@ -2845,12 +3050,13 @@ async function playTrack(id, { toggle = true } = {}) {
     audio.pause();
     return;
   }
-  await prepareTrackPlayback(id);
-  await startPlaybackWithDetails(id);
+  if (id !== playing || !playbackSource) rememberPlaybackSource(id);
+  await playDeckTrack(id);
 }
 
 async function playDeckTrack(id, start, loopEnd) {
-  if (!tracksById.has(id)) throw new Error('Track is unavailable.');
+  await prepareTrackPlayback(id);
+  window.stopDuplicateAudition?.();
   if (id === playing && start === undefined) {
     await audio.play();
     return;
@@ -2892,10 +3098,9 @@ async function stepPlayback(direction, { automatic = false } = {}) {
   steppingPlayback = true;
   try {
     const queued = direction > 0 ? queue.find(id => tracksById.has(id) && !tracksById.get(id).missing) : null;
-    const list = visibleTracks();
-    const index = list.findIndex(track => track.id === playing);
-    const remaining = direction > 0 ? list.slice(index + 1) : list.slice(0, Math.max(0, index)).reverse();
-    const next = queued || remaining.find(track => !track.missing)?.id;
+    const source = playbackSource ?? { ids: tableTracks.map(track => track.id), index: tableTracks.findIndex(track => track.id === playing) };
+    const remaining = direction > 0 ? source.ids.slice(source.index + 1) : source.ids.slice(0, Math.max(0, source.index)).reverse();
+    const next = queued || remaining.find(id => tracksById.has(id) && !tracksById.get(id).missing);
     if (!next) {
       if (!automatic) notify(direction > 0 ? 'No next track to play' : 'No previous track to play');
       else if (direction > 0) audio.pause();
@@ -2905,9 +3110,9 @@ async function stepPlayback(direction, { automatic = false } = {}) {
     if (queued) {
       const position = queue.indexOf(queued);
       if (position >= 0) queue.splice(0, position + 1);
-    }
+    } else if (playbackSource) playbackSource.index = source.ids.indexOf(next);
     if (next === playing) unloadAudio();
-    await startPlaybackWithDetails(next);
+    await playDeckTrack(next);
   } finally {
     steppingPlayback = false;
   }
@@ -2984,6 +3189,10 @@ let lastDeckCoverKey = null;
 function renderPlayer() {
   const track = tracksById.get(playing);
   $('prep-deck').classList.toggle('is-idle', !track);
+  $('prep-deck').classList.toggle('is-browsing', !prepExpanded);
+  $('toggle-prep').disabled = !track;
+  $('toggle-prep').setAttribute('aria-expanded', String(Boolean(track && prepExpanded)));
+  if (!$('queue-panel').hidden && queueDrag === null) renderQueue();
   const titleText = track ? (track.title || 'Untitled track') : 'No track loaded';
   const artistText = track?.artist || '';
   const titleEl = $('playing-title');
@@ -3238,18 +3447,20 @@ function openCommandPalette(initialCategory = 'All commands') {
   const syncScopes = ['Export & sync'];
   if (checked.size) syncScopes.push('Selected tracks');
   if (playlist && !playlist.isFolder) syncScopes.push('Current playlist');
-  add(syncScopes, 'rekordbox-sync', 'Sync Rekordbox', 'Sync comments, star ratings, and tags to matched tracks', 'metadata');
+  add(syncScopes, 'rekordbox-sync', 'Update existing tracks in Rekordbox', 'Write comments, star ratings, and tags directly to Rekordbox', 'metadata sync database');
   if (activeTracks().length) {
     add('Export & sync', 'export-library', 'Export DJ library or playlist', 'Rekordbox XML, Traktor NML, VirtualDJ, Serato, M3U, CSV');
   }
 
   const prepScopes = checked.size ? ['Track prep', 'Selected tracks'] : 'Track prep';
   add('Track prep', 'analyze-unanalyzed', 'Analyze unanalyzed tracks', 'Build waveforms and detect BPM and key');
+  add('Track prep', 'analyze-missing-keys', 'Analyze missing keys', 'Fill blank keys across the active library');
   add(prepScopes, 'open-recipes', 'Clean up tags', 'Fix capitalization, remove track numbers, or split artist and title', 'batch recipe');
   add(prepScopes, 'open-cue-gen', 'Cue generator', 'Use a template to put hot cues and loops on the beat');
   add('Track prep', 'open-mixable', 'Find mixable tracks', 'Find tracks with compatible keys and similar BPM', 'harmonic mixing');
   add('Track prep', 'open-setlist', 'Set list matcher', 'Match pasted track lists against your library');
-  add('Track prep', 'file-tools', 'File tags & audio organizer', 'Write file tags or move and rename audio files', 'organize id3');
+  add(prepScopes, 'write-file-tags', 'Write file tags', 'Preview catalog tags and write them to audio files', 'id3');
+  add(prepScopes, 'organize-files', 'Organize audio files', 'Preview and move audio files into folders', 'rename');
   if (inspected && !tracksById.get(inspected)?.missing) {
     add('Track prep', 'spectrogram', 'Show track spectrogram', 'Inspect frequencies in the current track');
   }
@@ -3261,12 +3472,16 @@ function openCommandPalette(initialCategory = 'All commands') {
   add('Library', 'restore', 'Restore library backup', 'Replace the catalog with a saved backup');
   add('Library', 'track-columns', 'Track columns', 'Show, hide, or reorder columns', 'table layout');
   if (view === 'history' && collection().length) add('Library', 'save-history', 'Save history to playlist');
-  if (view === 'incoming' && collection().length) add('Library', 'review-all-incoming', 'Mark all incoming tracks reviewed');
+  if (view === 'incoming' && tableTracks.some(track => !checked.size || checked.has(track.id))) {
+    add('Library', 'review-all-incoming', `Mark ${checked.size ? 'selected' : 'visible'} incoming tracks reviewed`);
+  }
 
   add('Library health', 'duplicate-check', 'Review duplicate groups', 'Choose which copies to keep and update playlists');
   add('Library health', 'missing-files', 'Find missing audio files', 'Locate broken audio paths');
   add('Library health', 'bulk-relink', 'Relink audio files from folder', 'Repair broken audio paths in bulk');
   add('Settings & help', 'local-api', 'Local API settings', 'Configure the local HTTP API for scripts');
+  add('Settings & help', 'key-analysis-settings', 'Key analysis mode', 'Choose Drone-v2 or KeyMyna');
+  add('Settings & help', 'settings', 'Settings', 'Watch folder, integrations, and advanced settings');
   add('Settings & help', 'shortcuts', 'Keyboard shortcuts', 'View playback, cue, and navigation shortcuts');
 
   if (checked.size) {
@@ -3402,41 +3617,48 @@ function closeContextMenu({ restoreFocus = false } = {}) {
   if (restoreFocus && desc) restoreFocusDescriptor(desc);
 }
 
-async function showTrackContextMenu(trackId, clientX, clientY) {
+function showTrackContextMenu(trackId, clientX, clientY) {
   const track = tracksById.get(trackId);
   if (!track) return;
   const returnFocus = captureFocusDescriptor(document.activeElement)
     || { selector: `#tracks tr[data-id="${CSS.escape(trackId)}"] [data-inspect]` };
-  await inspect(trackId);
+  const ids = checked.has(trackId) ? selectedTrackIds() : [trackId];
+  const single = ids.length === 1;
   const isPlaying = playing === trackId && !audio.paused;
   const items = [
-    { label: isPlaying ? 'Pause' : 'Play track', run: () => playTrack(trackId) },
-    { label: 'Load in deck (paused)', run: () => { loadDeckTrack(trackId); renderTable(); renderInspector(); } },
-    { label: 'Add to playback queue', run: () => enqueue([trackId]) },
+    ...(single ? [
+      track.missing ? { label: 'Relink audio file…', run: () => relinkTrack(trackId) } :
+        { label: isPlaying ? 'Pause' : 'Play track', run: () => playTrack(trackId) },
+      { label: 'Track details', run: () => inspect(trackId, { openDrawer: true }) },
+      ...(!track.missing ? [{ label: 'Load in deck', run: () => loadDeckTrack(trackId) }] : []),
+    ] : []),
+    { label: 'Play Next', run: () => enqueue(ids, { next: true }) },
+    { label: 'Add to Queue', run: () => enqueue(ids) },
     'sep',
-    { label: 'Analyze track', run: () => analyze([trackId]) },
-    { label: 'Re-analyze BPM, key or grid…', run: () => reanalysisDialog([trackId]) },
-    { label: 'Find mixable tracks', run: () => openPrepTool('mix', trackId) },
-    { label: 'Add cue or loop…', run: () => markerForm('cue', undefined, trackId) },
+    { label: 'Add to Playlist…', run: () => addToPlaylist(ids) },
+    { label: 'Tag…', run: () => bulkEdit(ids, { tagsOnly: true }) },
+    { label: 'Edit Metadata…', run: () => bulkEdit(ids) },
+    { label: 'Analyze', run: () => analyze(ids) },
+    { label: 'Re-analyze BPM, Key, or Grid…', run: () => reanalysisDialog(ids) },
+    ...(single && !track.missing ? [
+      { label: 'Find Mixable Tracks', run: () => openPrepTool('mix', trackId) },
+      { label: 'Reveal in Finder', run: () => api.revealFile(track.path) },
+    ] : []),
+    ...(single ? [{ label: 'Copy File Path', run: async () => { await api.copyText(track.path); notify('File path copied'); } }] : []),
+    ...(view !== 'archive' && ids.some(id => !tracksById.get(id)?.missing) ? [
+      { label: 'File Actions…', run: () => handleAction('file-tools', { trackIds: ids }) },
+    ] : []),
+    ...(isManualPlaylist(currentPlaylist()) ? [{ label: 'Remove from This Playlist', run: () => removeFromPlaylist(currentPlaylist(), ids) }] : []),
     'sep',
     {
-      label: 'Add to playlist…',
-      run: () => {
-        checked.add(trackId);
-        updateSelection();
-        addToPlaylist();
-      },
-    },
-    { label: 'Relink audio file…', run: () => handleAction('relink') },
-    {
-      label: track.archived ? 'Restore to collection' : 'Archive track',
-      run: () => mutate('archiveTracks', { ids: [trackId], archived: !track.archived }, track.archived ? 'Track restored' : 'Track archived'),
+      label: view === 'archive' ? 'Restore to Library' : 'Archive from Library',
+      run: () => mutate('archiveTracks', { ids, archived: view !== 'archive' }, view === 'archive' ? 'Tracks restored' : 'Tracks archived'),
     },
     {
       label: 'Remove from library…',
       danger: true,
-      run: () => confirm('Remove track from library', `Remove “${track.title}” from OpenLib? The audio file stays on disk.`, () =>
-        mutate('deleteTracks', { ids: [trackId] }, 'Track removed'), 'Remove track', { danger: true }),
+      run: () => confirm('Remove from library', `Remove ${single ? `“${track.title}”` : `${ids.length} tracks`} from OpenLib? Audio files stay on disk.`, () =>
+        mutate('deleteTracks', { ids }, 'Tracks removed'), 'Remove', { danger: true }),
     },
   ];
 
@@ -3444,17 +3666,25 @@ async function showTrackContextMenu(trackId, clientX, clientY) {
 }
 
 function showPlaylistContextMenu(button, clientX, clientY) {
-  const playlist = library.playlists.find(item => button.dataset.view === `playlist:${item.id}`);
+  const playlist = button.dataset.view
+    ? library.playlists.find(item => button.dataset.view === `playlist:${item.id}`)
+    : currentPlaylist();
   if (!playlist) return;
-  const returnFocus = {
-    selector: `#${button.closest('nav').id} [data-view="${CSS.escape(button.dataset.view)}"]`,
-    fallback: '#sidebar [data-view="tracks"]',
-  };
-  showContextMenu([{
-    label: playlist.isFolder ? 'Delete folder' : 'Delete playlist',
-    danger: true,
-    run: () => deletePlaylist(playlist),
-  }], clientX, clientY, returnFocus);
+  const returnFocus = captureFocusDescriptor(button);
+  showContextMenu([
+    { label: 'Rename…', run: () => openDialog('Rename', field('name', 'Name', playlist.name, 'required'),
+      data => mutate('updatePlaylist', { id: playlist.id, name: data.get('name') }, 'Playlist renamed'), 'Rename') },
+    { label: 'Playlist Settings…', run: () => playlistForm(playlist) },
+    ...(!playlist.isFolder ? [
+      { label: playlist.favorite ? 'Remove from Favorites' : 'Add to Favorites', run: () =>
+        mutate('updatePlaylist', { id: playlist.id, favorite: !playlist.favorite }, 'Favorites updated') },
+      { label: 'Export Playlist…', run: async () => { if (view !== `playlist:${playlist.id}`) await navigate(`playlist:${playlist.id}`); chooseFormat(true); } },
+      { label: 'Compare Playlists…', run: async () => { if (view !== `playlist:${playlist.id}`) await navigate(`playlist:${playlist.id}`); comparePlaylists(); } },
+    ] : []),
+    ...(isManualPlaylist(playlist) ? [{ label: 'Reorder Tracks…', run: () => playlistForm(playlist) }] : []),
+    'sep',
+    { label: playlist.isFolder ? 'Delete Folder…' : 'Delete Playlist…', danger: true, run: () => deletePlaylist(playlist) },
+  ], clientX, clientY, returnFocus);
 }
 
 function showContextMenu(items, clientX, clientY, returnFocus) {
@@ -3504,12 +3734,29 @@ function showContextMenu(items, clientX, clientY, returnFocus) {
 
 /* ── Dialogs & Library Tools ─────────────────────────────────────── */
 function showQueue() {
-  if (!queue.length) return openDialog('Playback queue', '<p class="muted">Queue is empty.</p>');
-  openDialog('Playback queue', `<ol class="order-list">${queue.map((id, index) =>
-    `<li><button type="button" data-queue-play="${index}">${escape(tracksById.get(id)?.title || 'Untitled')}</button>
+  const panel = $('queue-panel');
+  panel.hidden = !panel.hidden;
+  $('queue').setAttribute('aria-expanded', String(!panel.hidden));
+  if (panel.hidden) $('queue').focus();
+  else {
+    renderQueue();
+    panel.querySelector('button').focus();
+  }
+}
+
+function renderQueue() {
+  const panel = $('queue-panel');
+  const active = captureFocusDescriptor(document.activeElement);
+  const restore = panel.contains(document.activeElement);
+  panel.innerHTML = `<header><h2>Playback queue</h2><button class="plain" type="button" data-ui="toggle-queue" aria-label="Close queue">×</button></header>
+    ${playbackSource ? `<p class="muted">Continues from ${escape(playbackSource.label)}</p>` : ''}
+    ${queue.length ? `<ol class="order-list">${queue.map((id, index) =>
+    `<li data-queue-index="${index}"><button type="button" data-queue-play="${index}">${escape(tracksById.get(id)?.title || 'Untitled')}</button>
       <button type="button" class="icon plain" data-queue-move="${index}:-1" aria-label="Move up in queue" ${index === 0 ? 'disabled' : ''}>↑</button>
       <button type="button" class="icon plain" data-queue-move="${index}:1" aria-label="Move down in queue" ${index + 1 === queue.length ? 'disabled' : ''}>↓</button>
-      <button type="button" class="icon plain" data-queue-remove="${index}" title="Remove from queue" aria-label="Remove from queue">×</button></li>`).join('')}</ol>`);
+      <button type="button" class="icon plain" data-queue-remove="${index}" aria-label="Remove from queue">×</button></li>`).join('')}</ol>` :
+    '<p class="muted">Drag tracks here or choose Play Next from a track menu.</p>'}`;
+  if (restore) restoreFocusDescriptor(active || { selector: '#queue-panel [data-ui="toggle-queue"]' });
 }
 
 function formatNotes(warnings = []) {
@@ -3525,7 +3772,7 @@ function openRekordboxSync(initialScope) {
     ...(playlist && !playlist.isFolder ? [{ key: 'playlist', label: playlist.name, ids: playlist.trackIds }] : []),
     ...(checked.size ? [{ key: 'selection', label: 'Selected tracks', ids: [...checked] }] : []),
   ].map(scope => ({ ...scope, ids: [...new Set(scope.ids)] }));
-  const title = 'Sync to Rekordbox';
+  const title = 'Update existing tracks in Rekordbox';
 
   function setup(selectedScope = initialScope || (checked.size ? 'selection' : playlist?.trackIds.length ? 'playlist' : 'library'), path = '') {
     if (scopes.every(scope => !scope.ids.length)) {
@@ -3533,7 +3780,8 @@ function openRekordboxSync(initialScope) {
       return;
     }
     openDialog(title, `<div class="dialog-fields">
-      <p class="dialog-note">Sync comments, tags and star ratings to matched tracks in the local Rekordbox 6 or 7 Collection. Tags appear in Comments.</p>
+      <p class="dialog-note">Writes comments, tags, and star ratings directly to matching tracks already in your local Rekordbox 6 or 7 Collection. To transfer new tracks, playlists, cues, or beatgrids, use Export File and import the file into Rekordbox.</p>
+      <p class="muted">Tags appear in Comments. Quit Rekordbox before applying changes.</p>
       <label class="form-field"><span class="form-label">Tracks to sync</span><select name="scope">
         ${scopes.map(scope => `<option value="${scope.key}" ${scope.key === selectedScope ? 'selected' : ''}
           ${scope.ids.length ? '' : 'disabled'}>${escape(scope.label)} · ${scope.ids.length}</option>`).join('')}
@@ -3582,15 +3830,18 @@ function openRekordboxSync(initialScope) {
       <p class="dialog-note">Database <code>${escape(path)}</code></p>
       ${skipped}
       ${changes.length ? `<p class="dialog-note">${ratingCount} star rating updates · ${commentCount} comment or tag updates</p>
-        <details><summary>Review track changes</summary><ul class="order-list rekordbox-sync-changes">${changes.map(({ title, path, before, after }) =>
-          `<li><strong title="${escape(path)}">${escape(title)}</strong>
+        <details${changes.length <= 6 ? ' open' : ''}><summary>Choose track changes to apply</summary><ul class="order-list rekordbox-sync-changes">${changes.map(({ id, title, path, before, after }) =>
+          `<li><label title="${escape(path)}"><input type="checkbox" name="syncChange" value="${escape(id)}" checked> <strong>${escape(title)}</strong></label>
             ${before.rating !== after.rating ? `<span>Rating ${rating(before.rating)} → ${rating(after.rating)}</span>` : ''}
             ${before.comment !== after.comment ? `<span>Previous comment</span><small>${comment(before.comment)}</small>
               <span>Synced comment</span><small>${comment(after.comment)}</small>` : ''}</li>`).join('')}</ul></details>
         <p class="dialog-note">Quit Rekordbox before syncing. OpenLib backs up the database before applying changes.</p>` : ''}
       <button type="button" id="rekordbox-sync-back">Change tracks or database</button>
       <p id="rekordbox-sync-status" class="dialog-note" role="status" hidden></p>
-      </div>`, changes.length ? async () => {
+      </div>`, changes.length ? async data => {
+      const included = new Set(data.getAll('syncChange'));
+      if (!included.size) throw new Error('Choose at least one track change to sync.');
+      const excludeChangeIds = changes.map(change => change.id).filter(id => !included.has(id));
       const status = $('rekordbox-sync-status');
       const controls = [...dialog.querySelectorAll('[data-close], #rekordbox-sync-back')];
       const keepOpen = event => event.preventDefault();
@@ -3600,9 +3851,8 @@ function openRekordboxSync(initialScope) {
       status.classList.remove('status-error');
       status.textContent = 'Backing up and updating the Rekordbox database…';
       try {
-        const result = await api.run('applyRekordboxSync', { ids: scope.ids, path, previewToken, confirmed: true });
-        openDialog('Rekordbox sync complete', `<p class="dialog-note">${result.updated} ${result.updated === 1 ? 'track' : 'tracks'} updated. Reopen Rekordbox to see your changes.</p>
-          <p class="dialog-note">Database backup <code>${escape(result.backup)}</code></p>`);
+        const result = await api.run('applyRekordboxSync', { ids: scope.ids, path, previewToken, excludeChangeIds, confirmed: true });
+        showSavedFile('Rekordbox sync complete', `${result.updated} ${result.updated === 1 ? 'track' : 'tracks'} updated. Reopen Rekordbox to see your changes. OpenLib saved a database backup.`, result.backup);
       } catch (error) {
         status.classList.add('status-error');
         status.textContent = error.message || String(error);
@@ -3611,31 +3861,82 @@ function openRekordboxSync(initialScope) {
         dialog.removeEventListener('cancel', keepOpen);
       }
       return false;
-    } : undefined, 'Sync to Rekordbox');
+    } : undefined, changes.length ? `Sync ${changes.length} ${changes.length === 1 ? 'track' : 'tracks'}` : undefined);
     $('rekordbox-sync-back').onclick = () => setup(scope.key, requestedPath);
+    if (changes.length) $('dialog-body').querySelector('.rekordbox-sync-changes').onchange = () => {
+      const count = $('dialog-body').querySelectorAll('[name="syncChange"]:checked').length;
+      const submit = $('dialog-actions').querySelector('[type="submit"]');
+      submit.disabled = count === 0;
+      submit.textContent = `Sync ${count} ${count === 1 ? 'track' : 'tracks'}`;
+    };
   }
 
   setup();
 }
 
-function previewExport(format, playlists, preview) {
+async function openKeyAnalysisSettings() {
+  const { mode, performanceAvailable, setupPath } = await api.run('keyAnalysisSettings');
+  const missingCount = activeTracks().filter(track => !track.missing && !track.key?.trim()).length;
+  openDialog('Key analysis', `<div class="dialog-fields">
+    <label class="form-field"><span class="form-label">Analysis mode</span><select name="mode">
+      <option value="fast"${mode === 'fast' ? ' selected' : ''}>Fast · Drone-v2</option>
+      <option value="performance"${mode === 'performance' ? ' selected' : ''}${!performanceAvailable && mode !== 'performance' ? ' disabled' : ''}>Performance · KeyMyna</option>
+    </select></label>
+    <p class="muted">The selected model is used for automatic key detection and key re-analysis. Existing keys keep their values until you explicitly re-analyze them.</p>
+    ${performanceAvailable ? '' : `<p class="dialog-note">Performance mode requires the local KeyMyna runtime and model. ${setupPath ? 'Copy the setup command, run it in Terminal, then check availability.' : 'Run the KeyMyna setup script from the OpenLib project.'}</p>
+    <div class="action-row">${setupPath ? '<button id="copy-keymyna-setup" type="button">Copy setup command</button>' : ''}<button id="refresh-keymyna-status" type="button">Check availability</button></div>`}
+    <button type="button" class="plain" id="analyze-blank-keys"${missingCount ? '' : ' disabled'}>Analyze ${missingCount} missing ${missingCount === 1 ? 'key' : 'keys'}</button>
+  </div>`, async data => {
+    await api.run('setKeyAnalysisMode', { mode: data.get('mode') });
+    notify('Key analysis mode saved');
+  }, 'Save mode');
+  if ($('copy-keymyna-setup')) $('copy-keymyna-setup').onclick = () => guarded(async () => {
+    const quoted = "'" + setupPath.replaceAll("'", "'\\''") + "'";
+    await api.copyText(`sh ${quoted}`);
+    notify('KeyMyna setup command copied');
+  });
+  if ($('refresh-keymyna-status')) $('refresh-keymyna-status').onclick = () => guarded(openKeyAnalysisSettings);
+  $('analyze-blank-keys').onclick = event => guarded(async () => {
+    await api.run('setKeyAnalysisMode', { mode: new FormData($('dialog-form')).get('mode') });
+    await handleAction('analyze-missing-keys');
+  }, event.currentTarget);
+}
+
+function previewExport(format, scope, preview) {
   const [label, extension] = formatLabels[format];
-  const scope = playlists.length === 1 ? playlists[0].name
-    : playlists.length ? `${playlists.length} selected playlists` : 'Entire active library';
-  const playlistIds = playlists.length ? playlists.map(playlist => playlist.id) : undefined;
-  openDialog(`Export to ${label}`, `<p class="dialog-note">${escape(scope)} · ${preview.tracks} ${preview.tracks === 1 ? 'track' : 'tracks'}</p>
+  openDialog(`Export to ${label}`, `<p class="dialog-note">${escape(scope.label)} · ${preview.tracks} ${preview.tracks === 1 ? 'track' : 'tracks'}</p>
     ${formatNotes(preview.warnings)}
     <button type="button" class="plain" id="edit-export-options">Change format or scope</button>`,
   async () => {
+    const name = scope.filename.replace(/[\\/:\u0000-\u001f]/g, ' ').trim() || 'OpenLib';
     const [path] = await pick({
       mode: 'save', title: `Export to ${label}`, extensions: [extension],
-      defaultPath: `OpenLib.${extension}`,
+      defaultPath: `${name}.${extension}`,
     });
     if (!path) return false;
-    const result = await api.run('exportLibrary', { path, format, playlistIds, review: preview });
-    notify(`${result.tracks} ${result.tracks === 1 ? 'track' : 'tracks'} exported`);
+    const result = await api.run('exportLibrary', { path, format, ...scope.payload, review: preview });
+    showSavedFile('Export complete', `${result.tracks} ${result.tracks === 1 ? 'track' : 'tracks'} exported`, result.path || path);
+    return false;
   }, 'Save export');
-  $('edit-export-options').onclick = () => chooseFormat(true, { format, playlistIds: playlistIds || [] });
+  $('edit-export-options').onclick = () => chooseFormat(true, { format, scope });
+}
+
+function showSavedFile(title, message, path) {
+  openDialog(title, `<div class="dialog-fields"><p class="dialog-note">${escape(message)}</p>
+    <p class="muted"><code>${escape(path)}</code></p>
+    <button type="button" id="reveal-saved-file">Reveal in Finder</button></div>`);
+  $('reveal-saved-file').onclick = event => guarded(() => api.revealFile(path), event.currentTarget);
+}
+
+async function chooseLibraryImport() {
+  if (dialog.open) dialog.close();
+  const [path] = await pick({
+    mode: 'file', title: 'Import DJ library', extensions: ['xml', 'plist', 'nml', 'crate', 'm3u8', 'm3u', 'csv'],
+  });
+  if (!path) return;
+  await saveInspectorMetadata();
+  const preview = await api.run('previewLibraryImport', { path });
+  previewImport(preview.format, path, preview);
 }
 
 function previewImport(format, path, preview) {
@@ -3651,7 +3952,6 @@ function previewImport(format, path, preview) {
     ${formatNotes(preview.warnings)}
     </div>`, async data => {
     await saveInspectorMetadata();
-    view = 'tracks';
     const result = await mutate('importLibrary', { path, format, overwriteConflicts: data.has('overwriteConflicts') });
     const summary = `${result.imported} tracks added · ${result.updated} tracks updated · ${result.playlists} playlists added · ${result.playlistsUpdated} playlists updated`;
     if (result.warnings?.length) {
@@ -3662,12 +3962,8 @@ function previewImport(format, path, preview) {
   }, 'Import library');
 }
 
-function exportScopeFields(playlistIds) {
+function exportScopeFields(playlists, selected, scopes, initialKey) {
   const byId = new Map(library.playlists.map(playlist => [playlist.id, playlist]));
-  const playlists = library.playlists.filter(item => !item.isFolder);
-  if (!playlists.length) return '<p class="muted">Scope · Entire active library</p>';
-  const selected = new Set(playlistIds ?? [currentPlaylist()?.id]);
-  const hasSelectedPlaylists = playlists.some(playlist => selected.has(playlist.id));
   const nameWithFolders = playlist => {
     const names = [playlist.name];
     const seen = new Set([playlist.id]);
@@ -3680,64 +3976,211 @@ function exportScopeFields(playlistIds) {
     return names.join(' › ');
   };
   return `<label class="form-field"><span class="form-label">Scope</span><select id="export-scope" name="scope">
-    <option value="library">Entire active library</option>
-    <option value="playlists"${hasSelectedPlaylists ? ' selected' : ''}>Selected playlists</option>
+    ${scopes.map(scope => `<option value="${scope.key}"${scope.key === initialKey ? ' selected' : ''}>${escape(scope.label)}</option>`).join('')}
     </select></label>
-    <div class="export-playlist-options" id="export-playlists" role="group" aria-label="Playlists to export"${hasSelectedPlaylists ? '' : ' hidden'}>
+    <div class="export-playlist-options" id="export-playlists" role="group" aria-label="Playlists to export"${initialKey === 'playlists' ? '' : ' hidden'}>
       ${playlists.map(playlist => `<label><input type="checkbox" name="playlistId" value="${escape(playlist.id)}"${selected.has(playlist.id) ? ' checked' : ''}> ${escape(nameWithFolders(playlist))}</label>`).join('')}
     </div>`;
 }
 
 function chooseFormat(exporting, previous = {}) {
-  const direction = exporting ? 'Export' : 'Import';
+  if (!exporting) return chooseLibraryImport();
+  const selectedIds = selectedTrackIds();
+  const resultIds = tableTracks.map(track => track.id);
+  const hiddenCount = selectedIds.length - resultIds.filter(id => checked.has(id)).length;
+  const playlist = currentPlaylist();
+  const playlists = library.playlists.filter(item => !item.isFolder);
+  const playlistIds = new Set(previous.scope?.payload?.playlistIds ?? [playlist?.id]);
+  const scopes = [];
+  if (activeTracks().length) scopes.push({
+    key: 'library', label: 'Entire active library', filename: 'OpenLib', payload: {},
+  });
+  if (selectedIds.length) scopes.push({
+    key: 'selection', label: `Selected tracks (${selectedIds.length}${hiddenCount ? ` · ${hiddenCount} hidden` : ''})`, filename: 'Selected tracks',
+    payload: { trackIds: selectedIds },
+  });
+  if (resultIds.length) scopes.push({
+    key: 'results', label: `Current results (${resultIds.length})`, filename: 'Current results',
+    payload: { trackIds: resultIds },
+  });
+  if (playlists.length) scopes.push({ key: 'playlists', label: 'Selected playlists' });
+  if (!scopes.length) {
+    openDialog('Export DJ file', '<p class="dialog-note">Add tracks or playlists to export a DJ file.</p>');
+    return;
+  }
+  const initialKey = scopes.some(scope => scope.key === previous.scope?.key)
+    ? previous.scope.key
+    : playlist && !playlist.isFolder ? 'playlists' : selectedIds.length ? 'selection' : scopes[0].key;
   const formatOptions = Object.entries(formatLabels).map(([value, [label]]) =>
     `<option value="${value}"${value === previous.format ? ' selected' : ''}>${label}</option>`).join('');
-  openDialog(`${direction} DJ library`, `<div class="dialog-fields">
+  openDialog('Export DJ file', `<div class="dialog-fields">
+    <p class="dialog-note">Saves a separate file to import into your DJ app. Choose a format and the tracks or playlists to include.</p>
     <label class="form-field"><span class="form-label">File format</span><select name="format">${formatOptions}</select></label>
-    ${exporting ? exportScopeFields(previous.playlistIds) : ''}
+    ${exportScopeFields(playlists, playlistIds, scopes, initialKey)}
     </div>`, async data => {
     const format = data.get('format');
-    if (exporting) {
-      const playlistIds = data.get('scope') === 'playlists' ? data.getAll('playlistId') : undefined;
-      if (playlistIds?.length === 0) throw new Error('Choose at least one playlist to export.');
-      await saveInspectorMetadata();
-      const wanted = new Set(playlistIds || []);
-      const playlists = library.playlists.filter(playlist => wanted.has(playlist.id));
-      const preview = await api.run('previewLibraryExport', { format, playlistIds });
-      previewExport(format, playlists, preview);
-      return false;
+    let scope = scopes.find(item => item.key === data.get('scope'));
+    if (scope.key === 'playlists') {
+      const ids = data.getAll('playlistId');
+      if (!ids.length) throw new Error('Choose at least one playlist to export.');
+      const name = ids.length === 1 ? playlists.find(item => item.id === ids[0]).name : `${ids.length} selected playlists`;
+      scope = { ...scope, label: name, filename: name, payload: { playlistIds: ids } };
     }
-    const [, extension] = formatLabels[format];
-    const extensions = format === 'm3u' ? ['m3u8', 'm3u'] : [extension];
-    const [path] = await pick({ mode: 'file', title: 'Import DJ library', extensions });
-    if (!path) return false;
     await saveInspectorMetadata();
-    previewImport(format, path, await api.run('previewLibraryImport', { path, format }));
+    previewExport(format, scope, await api.run('previewLibraryExport', { format, ...scope.payload }));
     return false;
-  }, exporting ? 'Review export' : 'Choose file');
-  const scope = $('export-scope');
-  if (scope) scope.onchange = () => { $('export-playlists').hidden = scope.value !== 'playlists'; };
+  }, 'Review export');
+  $('export-scope').onchange = event => { $('export-playlists').hidden = event.currentTarget.value !== 'playlists'; };
 }
 
-function addToPlaylist() {
-  const playlists = library.playlists.filter(playlist => !playlist.smartRules && !playlist.isFolder);
-  openDialog('Add to playlist', `<div class="dialog-list">
-    ${playlists.map(playlist => `<button type="button" data-add-playlist="${escape(playlist.id)}">${escape(playlist.name)}</button>`).join('')}
-    <button type="button" data-ui="new-playlist">＋ New playlist</button></div>`);
+function isManualPlaylist(playlist) {
+  return Boolean(playlist && !playlist.isFolder && !playlist.smartRules);
+}
+
+function canReorderPlaylist() {
+  const playlist = currentPlaylist();
+  return isManualPlaylist(playlist) && !sort.field && tableTracks.length === playlist.trackIds.length;
+}
+
+async function savePlaylistOrder(playlist, order) {
+  if (order.every((id, index) => id === playlist.trackIds[index])) return;
+  await mutate('updateRegularPlaylist', { id: playlist.id, changes: { trackIds: order, expectedOrder: playlist.trackIds } }, 'Playlist order saved');
+}
+
+async function moveSelectedPlaylistTracks(direction) {
+  const playlist = currentPlaylist();
+  if (!canReorderPlaylist()) return;
+  const order = [...playlist.trackIds];
+  for (let index = direction < 0 ? 1 : order.length - 2; index >= 0 && index < order.length; index -= direction) {
+    const neighbor = index + direction;
+    if (neighbor < 0 || neighbor >= order.length) break;
+    if (checked.has(order[index]) && !checked.has(order[neighbor])) {
+      [order[index], order[neighbor]] = [order[neighbor], order[index]];
+    }
+  }
+  await savePlaylistOrder(playlist, order);
+  $('tracks').querySelector(`tr[data-id="${CSS.escape(focusedTrack || '')}"]`)?.scrollIntoView({ block: 'nearest' });
+}
+
+let recentPlaylistId = null;
+let playlistPickerTrackIds = [];
+
+function playlistPath(playlist) {
+  const names = [playlist.name];
+  for (let parentId = playlist.parentId; parentId;) {
+    const parent = library.playlists.find(item => item.id === parentId);
+    if (!parent) break;
+    names.unshift(parent.name);
+    parentId = parent.parentId;
+  }
+  return names.join(' / ');
+}
+
+async function addTracksToPlaylist(playlistId, ids) {
+  const playlist = library.playlists.find(item => item.id === playlistId);
+  if (!isManualPlaylist(playlist)) throw new Error('Choose a manual playlist.');
+  const added = ids.filter(id => !playlist.trackIds.includes(id));
+  if (!added.length) { notify('These tracks are already in this playlist'); return; }
+  await mutate('updateRegularPlaylist', { id: playlistId, changes: { addTrackIds: added } },
+    `${added.length} added to ${playlist.name}`);
+  recentPlaylistId = playlistId;
+}
+
+async function removeFromPlaylist(playlist, ids) {
+  if (!isManualPlaylist(playlist)) return;
+  await mutate('updateRegularPlaylist', { id: playlist.id, changes: { removeTrackIds: ids } }, 'Tracks removed from playlist');
+  for (const id of ids) checked.delete(id);
+  updateSelection();
+}
+
+function showSelectionActions(button) {
+  const ids = selectedTrackIds();
+  if (!ids.length) return;
+  const rect = button.getBoundingClientRect();
+  const playlist = currentPlaylist();
+  showContextMenu([
+    { label: 'Play Next', run: () => enqueue(ids, { next: true }) },
+    { label: 'Add to Queue', run: () => enqueue(ids) },
+    { label: 'Analyze Tracks', run: () => analyze(ids) },
+    { label: 'Re-analyze…', run: () => reanalysisDialog(ids) },
+    { label: 'Copy Track Titles', run: async () => {
+      await api.copyText(ids.map(id => tracksById.get(id)?.title || 'Untitled').join('\n'));
+      notify(`Copied ${ids.length} track titles`);
+    } },
+    { label: 'Export Selection…', run: () => chooseFormat(true, { scope: { key: 'selection' } }) },
+    { label: 'Write File Tags…', run: () => handleAction('write-file-tags', { trackIds: ids }) },
+    { label: 'Organize Audio Files…', run: () => handleAction('organize-files', { trackIds: ids }) },
+    ...(isManualPlaylist(playlist) ? [{ label: 'Remove from This Playlist', run: () => removeFromPlaylist(playlist, ids) }] : []),
+    'sep',
+    { label: view === 'archive' ? 'Restore to Library' : 'Archive from Library', run: () =>
+      mutate('archiveTracks', { ids, archived: view !== 'archive' }, view === 'archive' ? 'Tracks restored' : 'Tracks archived') },
+  ], rect.left, rect.bottom + 5, captureFocusDescriptor(button));
+}
+
+async function relinkTrack(id) {
+  if (!tracksById.has(id)) return;
+  const [path] = await pick({ mode: 'file', title: 'Locate audio file', extensions: audioExtensions });
+  if (!path) return;
+  if (playing === id) unloadAudio();
+  await mutate('relinkTrack', { id, path }, 'File relinked');
+}
+
+function addToPlaylist(ids = selectedTrackIds()) {
+  if (!ids.length) return;
+  playlistPickerTrackIds = [...ids];
+  const playlists = library.playlists.filter(isManualPlaylist).sort((a, b) => {
+    if (a.id === recentPlaylistId) return -1;
+    if (b.id === recentPlaylistId) return 1;
+    return trackCollator.compare(playlistPath(a), playlistPath(b));
+  });
+  openDialog('Add to Playlist', `<div class="dialog-fields">
+    <p class="muted">${ids.length} ${ids.length === 1 ? 'track' : 'tracks'}</p>
+    ${field('playlist-search', 'Find a playlist', '', 'id="playlist-picker-search" type="search"')}
+    <div class="dialog-list" id="playlist-picker-results">${playlists.map(playlist =>
+      `<button type="button" data-add-playlist="${escape(playlist.id)}">${escape(playlistPath(playlist))}</button>`).join('')}</div>
+    <button type="button" id="new-playlist-with-tracks">＋ New playlist</button>
+  </div>`);
+  $('playlist-picker-search').oninput = event => {
+    const query = event.target.value.trim().toLocaleLowerCase();
+    for (const option of $('playlist-picker-results').children) option.hidden = !option.textContent.toLocaleLowerCase().includes(query);
+  };
+  $('new-playlist-with-tracks').onclick = () => playlistForm(null, { trackIds: [...ids] });
 }
 
 function savePlaybackHistory() {
   const trackIds = collection().map(track => track.id);
   if (!trackIds.length) return;
   const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date());
-  openDialog('Save history to playlist', `<div class="dialog-fields">
-    ${field('name', 'Playlist name', `Played · ${date}`, 'required')}
+  openDialog('Save previews to playlist', `<div class="dialog-fields">
+    ${field('name', 'Playlist name', `Previews · ${date}`, 'required')}
     <p class="muted">Save ${trackIds.length} ${trackIds.length === 1 ? 'track' : 'tracks'} in most-recently-played order.</p>
   </div>`, async data => {
     const result = await api.run('createPlaylist', { name: data.get('name').trim(), trackIds });
     await navigate(`playlist:${result.id}`);
-    notify('Playback history saved');
+    notify('Previews saved');
   }, 'Create playlist');
+}
+
+function openSetSession() {
+  if (!setSessionIds) {
+    setSessionIds = new Set();
+    renderCollection();
+    notify('Set session started. Tracks you play in the deck are added in order.');
+    return;
+  }
+  const trackIds = [...setSessionIds];
+  const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date());
+  openDialog('Save set session', `<div class="dialog-fields">
+    <p class="muted">${trackIds.length} distinct tracks in first-play order.</p>
+    ${field('name', 'Playlist name', `Set · ${date}`, 'required')}
+    <button type="button" data-ui="end-set-session">End without saving</button>
+  </div>`, async data => {
+    if (!trackIds.length) throw new Error('Play a track to add it to this session.');
+    const playlist = await api.run('createPlaylist', { name: data.get('name'), trackIds });
+    setSessionIds = null;
+    await navigate(`playlist:${playlist.id}`);
+    notify('Set session saved to playlist');
+  }, 'Save playlist');
 }
 
 function comparePlaylists() {
@@ -3865,7 +4308,9 @@ function openShortcutsDialog() {
   openDialog('Keyboard shortcuts', html);
 }
 
-function bulkEdit() {
+function bulkEdit(ids = selectedTrackIds(), { tagsOnly = false } = {}) {
+  const targets = ids.map(id => tracksById.get(id)).filter(Boolean);
+  if (!targets.length) return;
   const knownTags = getKnownTags();
   const tagChipsHtml = knownTags.length
     ? `<div class="form-field"><span class="form-label">Quick assign existing tags</span>
@@ -3873,27 +4318,48 @@ function bulkEdit() {
           `<button type="button" class="tag-chip" data-bulk-tag="${escape(tag)}" aria-pressed="false"><span class="tag-chip-mark" aria-hidden="true">＋</span><span>${escape(tag)}</span></button>`).join('')}</div>
       </div>`
     : '';
-  openDialog('Edit selected tracks', `<div class="dialog-fields">
-    <p class="muted">${checked.size} selected ${checked.size === 1 ? 'track' : 'tracks'}</p>
-    ${field('artist', 'Artist')}${field('album', 'Album')}${field('genre', 'Genre')}
-    ${field('tags', 'Add tags (comma separated)', '', 'id="bulk-tags-input" placeholder="e.g. peak, edm, white girl"')}
+  const textFields = ['artist', 'album', 'genre', 'comment'];
+  if (targets.length === 1) textFields.unshift('title', 'bpm', 'key');
+  openDialog(tagsOnly ? 'Tag tracks' : 'Edit tracks', `<div class="dialog-fields">
+    <p class="muted">${targets.length === 1 ? escape(targets[0].title) : `${targets.length} tracks`}</p>
+    ${tagsOnly ? '' : textFields.map(name => {
+      const current = targets[0][name];
+      const display = targets.every(track => track[name] === current) ? current ?? 'Empty' : 'Multiple values';
+      return `<div class="bulk-field">${field(name, name === 'bpm' ? 'BPM' : name[0].toUpperCase()+name.slice(1), '', `placeholder="${escape(display)}"`)}
+        ${name !== 'title' ? `<label><input type="checkbox" name="clear" value="${name}"> Clear</label>` : ''}</div>`;
+    }).join('')}
+    ${tagsOnly ? '' : `<label class="form-field"><span class="form-label">Rating</span><select name="rating">
+      <option value="">Keep current ratings</option><option value="clear">Clear rating</option>
+      ${[1, 2, 3, 4, 5].map(rating => `<option value="${rating}">${'★'.repeat(rating)}</option>`).join('')}
+    </select></label>`}
+    ${field('tags', 'Add tags (comma separated)', '', 'id="bulk-tags-input"')}
+    ${field('removeTags', 'Remove tags (comma separated)')}
     ${tagChipsHtml}
     </div>`, async data => {
-    const rawTags = data.get('tags')?.trim() || '';
-    const values = Object.fromEntries([...data].filter(([key]) => key !== 'tags').map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    const parsedTags = rawTags ? parseTags(rawTags) : [];
-    if (!Object.keys(values).length && !parsedTags.length) throw new Error('Enter at least one metadata field.');
-    const targetIds = [...checked];
-    if (parsedTags.length) {
-      await api.run('createTag', { names: parsedTags, trackIds: targetIds });
+    const values = {};
+    for (const name of textFields) {
+      const value = data.get(name)?.trim();
+      if (value) values[name] = value;
     }
-    if (Object.keys(values).length) {
-      await mutate('updateTracks', { ids: targetIds, changes: values }, 'Selected tracks updated');
-    } else {
-      await refresh();
-      notify('Selected tracks updated');
-    }
-  });
+    for (const name of data.getAll('clear')) values[name] = '';
+    const invalid = invalidInspectorField(values);
+    if (invalid) throw new Error('Enter a BPM from 1 to 999.');
+    if (Object.hasOwn(values, 'bpm')) values.bpm = values.bpm ? Number(values.bpm) : null;
+    const rating = data.get('rating');
+    if (rating) values.rating = rating === 'clear' ? null : Number(rating);
+    const added = parseTags(data.get('tags') || '');
+    const removed = new Set(parseTags(data.get('removeTags') || '').map(tag => tag.toLocaleLowerCase()));
+    if (!Object.keys(values).length && !added.length && !removed.size) throw new Error('Enter at least one change.');
+    await leaveInspectorDraft();
+    const updates = targets.map(({ id }) => {
+      const track = tracksById.get(id);
+      if (!track) throw new Error('A selected track is no longer available.');
+      const changes = { ...values };
+      if (added.length || removed.size) changes.tags = [...(track.tags || []).filter(tag => !removed.has(tag.toLocaleLowerCase())), ...added];
+      return { id, changes, before: Object.fromEntries(Object.keys(changes).map(key => [key, track[key] ?? null])) };
+    });
+    await mutate('updateTrackChanges', { updates }, 'Tracks updated');
+  }, 'Apply changes');
   for (const chip of $('dialog-body').querySelectorAll('[data-bulk-tag]')) {
     chip.onclick = () => {
       const input = $('bulk-tags-input');
@@ -3929,55 +4395,152 @@ function reanalysisDialog(ids) {
 }
 
 async function analyze(ids, reanalyze) {
-  if (!ids.length) return;
-  let completed = 0;
-  let unresolved = 0;
-  const failures = [];
+  const targets = [...new Set(ids)].filter(id => tracksById.has(id));
+  if (!targets.length) return;
+  const job = {
+    id: ++nextAnalysisJobId, total: targets.length, completed: 0, failed: 0, unresolved: 0,
+    current: null, active: true, stopped: false, reanalyze,
+  };
+  analysisJobs.unshift(job);
   manualAnalysisCount++;
+  renderActivity();
   try {
-    for (const id of ids) {
-      notify(`Analyzing track ${completed + failures.length + 1} of ${ids.length}`);
+    for (const id of targets) {
+      if (job.stopped) break;
+      job.current = id;
+      renderActivity();
       try {
         const result = await analyzeOne(id, true, reanalyze);
-        if (result.unresolved?.length) unresolved++;
-        completed++;
-      } catch (error) {
-        failures.push(error.message);
+        if (result.unresolved?.length) job.unresolved++;
+        job.completed++;
+      } catch {
+        job.failed++;
       }
     }
   } finally {
     manualAnalysisCount--;
+    job.current = null;
+    job.active = false;
+    const finished = analysisJobs.filter(item => !item.active).slice(3);
+    for (const item of finished) analysisJobs.splice(analysisJobs.indexOf(item), 1);
+    renderActivity();
     scheduleAutoAnalysis();
   }
   await refresh();
-  if (failures.length) notify(`${completed} analyzed · ${failures.length} failed. ${failures[0]}`, true);
-  else if (unresolved) notify(`${completed} analyzed · ${unresolved} with values that could not be estimated`);
-  else notify(`${completed} ${completed === 1 ? 'track' : 'tracks'} analyzed`);
+  if (job.stopped) notify(`Analysis stopped · ${job.completed} analyzed`);
+  else if (job.failed) notify(`${job.completed} analyzed · ${job.failed} failed. See Library Activity.`, true);
+  else if (job.unresolved) notify(`${job.completed} analyzed · ${job.unresolved} with values that could not be estimated`);
+  else notify(`${job.completed} ${job.completed === 1 ? 'track' : 'tracks'} analyzed`);
+}
+
+function renderActivity({ pruneFailures = false } = {}) {
+  if (pruneFailures) {
+    for (const [id, failure] of analysisFailures) {
+      if (tracksById.get(id)?.path !== failure.path) analysisFailures.delete(id);
+    }
+  }
+  const failedCount = analysisFailures.size;
+  const active = analysisInFlight.size > 0 || manualAnalysisCount > 0;
+  const button = $('library-activity');
+  const badge = $('activity-badge');
+  button.classList.toggle('activity-running', active);
+  button.setAttribute('aria-label', failedCount ? `Library activity, ${failedCount} analysis failures`
+    : active ? 'Library activity, analysis in progress' : 'Library activity');
+  badge.hidden = !failedCount;
+  badge.textContent = failedCount ? String(failedCount) : '';
+  if ($('activity-panel').hidden) return;
+
+  const pending = library.tracks.reduce((count, track) =>
+    count + Number(needsWaveform(track) && !analysisFailures.has(track.id)), 0);
+  const currentId = analysisInFlight.keys().next().value;
+  const current = tracksById.get(currentId);
+  const automatic = automaticAnalysisPaused ? 'Automatic analysis paused.'
+    : active && !manualAnalysisCount && current ? `Analyzing ${current.title || 'Untitled track'} in the background…`
+      : pending ? `${pending} ${pending === 1 ? 'track' : 'tracks'} waiting for waveform analysis.`
+        : 'No background analysis pending.';
+  if ($('activity-summary').textContent !== automatic) $('activity-summary').textContent = automatic;
+  $('toggle-automatic-analysis').textContent = automaticAnalysisPaused ? 'Resume automatic analysis' : 'Pause automatic analysis';
+
+  const focusId = $('activity-panel').contains(document.activeElement) ? document.activeElement.id : '';
+  const jobHtml = analysisJobs.map(job => {
+    const title = job.reanalyze === 'missing-key' ? 'Missing key analysis' : job.reanalyze?.length ? 'Re-analysis' : 'Track analysis';
+    const finished = job.completed + job.failed;
+    const status = job.active ? job.stopped ? 'Stopping after this track'
+      : tracksById.get(job.current)?.title || 'Starting…' : job.stopped ? 'Stopped' : 'Complete';
+    const counts = [`${finished} of ${job.total} processed`, job.failed ? `${job.failed} failed` : '',
+      job.unresolved ? `${job.unresolved} could not be fully analyzed` : ''].filter(Boolean).join(' · ');
+    return `<section class="activity-job"><h3>${title}</h3><p>${escape(status)} · ${counts}</p>
+      <progress value="${finished}" max="${job.total}" aria-label="${title} progress"></progress>
+      ${job.active ? `<button id="stop-analysis-${job.id}" type="button" class="plain" data-stop-analysis="${job.id}"${job.stopped ? ' disabled' : ''}>Stop after current track</button>` : ''}
+    </section>`;
+  }).join('');
+  const visibleFailures = [...analysisFailures.entries()].slice(0, 50);
+  const failedHtml = failedCount ? `<section class="activity-failure-list"><h3>Analysis failures (${failedCount})</h3>
+    ${failedCount > visibleFailures.length ? '<p>Showing the first 50 failures.</p>' : ''}
+    <button id="retry-analysis-failures" data-retry-analysis-all type="button"${manualAnalysisCount ? ' disabled' : ''}>Retry failed tracks</button>
+    <ul class="plain-list">${visibleFailures.map(([id, failure]) => `<li>
+      <div><strong>${escape(tracksById.get(id)?.title || 'Untitled track')}</strong><small>${escape(failure.message)}</small></div>
+      <button id="retry-analysis-${escape(id)}" data-retry-analysis="${escape(id)}" type="button" class="plain"${analysisInFlight.has(id) ? ' disabled' : ''}>Retry</button>
+    </li>`).join('')}</ul></section>` : '';
+  const jobs = $('activity-jobs');
+  const errors = $('activity-failures');
+  if (activityJobsMarkup !== jobHtml) {
+    jobs.innerHTML = jobHtml;
+    activityJobsMarkup = jobHtml;
+  }
+  if (activityFailuresMarkup !== failedHtml) {
+    errors.innerHTML = failedHtml;
+    activityFailuresMarkup = failedHtml;
+  }
+  if (focusId && document.activeElement === document.body) {
+    const target = $(focusId);
+    (target && !target.disabled ? target : $('close-activity')).focus({ preventScroll: true });
+  }
+}
+
+function toggleActivity(open = $('activity-panel').hidden) {
+  $('activity-panel').hidden = !open;
+  $('library-activity').setAttribute('aria-expanded', String(open));
+  if (open) renderActivity();
+  (open ? $('close-activity') : $('library-activity')).focus({ preventScroll: true });
 }
 
 function openPrepTool(initialTool = 'recipes', referenceId = inspected || playing) {
   const onClose = captureStandaloneReturnFocus();
+  const collectionTracks = collection();
+  const scopeOptions = [];
+  if (tableTracks.length < collectionTracks.length) {
+    scopeOptions.push({ label: 'Filtered tracks', ids: tableTracks.map(track => track.id) });
+  }
+  if (view !== 'tracks') {
+    scopeOptions.push({ label: $('collection-title').textContent, ids: collectionTracks.map(track => track.id) });
+  }
   if (dialog.open) dialog.close();
   window.openLibraryTools({
     call: (action, payload = {}) => api.run(action, payload),
     tracks: library.tracks,
     selectedTrackId: referenceId,
-    selectedIds: [...checked],
+    selectedIds: selectedTrackIds(),
+    scopeOptions,
     onChanged: refresh,
-    onPlay: id => guarded(() => playTrack(id)),
+    onPlay: id => playTrack(id),
+    onPlayNext: id => enqueue([id], { next: true }),
+    onQueue: id => enqueue([id]),
+    onAddToPlaylist: ids => addToPlaylist(ids),
+    onOpenPlaylist: id => navigate(`playlist:${id}`),
     onClose,
     initialTool,
   });
 }
 
-async function handleAction(action) {
+async function handleAction(action, { trackIds } = {}) {
   switch (action) {
   case 'spectrogram': await showSpectrogram(tracksById.get(inspected)); break;
-  case 'import': openCommandPalette('Import'); break;
+  case 'import':
   case 'import-files':
   case 'import-folder':
     if (dialog.open) dialog.close();
-    await importFiles(await pick({ mode: action === 'import-files' ? 'files' : 'folder', title: 'Import music', extensions: audioExtensions }));
+    await importFiles(await pick({ mode: action === 'import-folder' ? 'folder' : 'files', title: 'Import music', extensions: audioExtensions }));
     break;
   case 'demo':
     if (dialog.open) dialog.close();
@@ -4002,18 +4565,30 @@ async function handleAction(action) {
       call: (action, payload = {}) => api.run(action, payload),
       pick,
       onChanged: async () => { await refresh(); await refreshWatchStatus(); },
+      onOpenIncoming: () => guarded(async () => {
+        await navigate('incoming');
+        $('sections').querySelector('[data-view="incoming"]')?.focus();
+      }),
       onClose,
     });
     break;
   }
   case 'file-tools':
+  case 'write-file-tags':
+  case 'organize-files':
   case 'bulk-relink': {
     const onClose = captureStandaloneReturnFocus();
     if (dialog.open) dialog.close();
+    const visibleIds = tableTracks.map(track => track.id);
+    const relink = action === 'bulk-relink';
+    const selectedIds = relink && view === 'missing'
+      ? tableTracks.filter(track => checked.has(track.id)).map(track => track.id)
+      : trackIds ?? selectedTrackIds();
+    const initialTool = { 'write-file-tags': 'tags', 'organize-files': 'organize', 'bulk-relink': 'relink' }[action];
     window.openFileTools({
       call: (action, payload = {}) => api.run(action, payload),
-      pick, initialTool: action === 'bulk-relink' ? 'relink' : undefined,
-      selectedIds: [...checked], selectedTrackId: inspected, tracks: library.tracks, onChanged: refresh,
+      pick, initialTool, initialScope: relink && view === 'missing' && !selectedIds.length ? 'visible' : 'selection',
+      selectedIds, visibleIds, tracks: library.tracks, onChanged: refresh,
       onClose,
     });
     break;
@@ -4021,22 +4596,38 @@ async function handleAction(action) {
   case 'local-api': {
     const onClose = captureStandaloneReturnFocus();
     if (dialog.open) dialog.close();
-    window.openLocalApi({ call: (action, payload = {}) => api.run(action, payload), onClose });
+    window.openLocalApi({
+      call: (action, payload = {}) => api.run(action, payload),
+      copyText: text => api.copyText(text),
+      onClose,
+    });
     break;
   }
-  case 'import-library': chooseFormat(false); break;
+  case 'import-library': await chooseLibraryImport(); break;
   case 'import-tags-json':
     if (dialog.open) dialog.close();
     await importTagsJson();
     break;
   case 'export-library': chooseFormat(true); break;
+  case 'settings':
+    openDialog('Settings', `<div class="dialog-fields">
+      <button type="button" data-ui="track-columns">Track columns</button>
+      <button type="button" data-ui="watch-folder">Watch folder</button>
+      <button type="button" data-ui="key-analysis-settings">Key analysis mode</button>
+      <h3>Integrations</h3>
+      <button type="button" data-ui="rekordbox-sync">Update existing tracks in Rekordbox…</button>
+      <h3>Advanced</h3>
+      <button type="button" data-ui="local-api">Local API settings</button>
+    </div>`);
+    break;
+  case 'key-analysis-settings': await openKeyAnalysisSettings(); break;
   case 'backup': {
     if (dialog.open) dialog.close();
-    const [path] = await pick({ mode: 'save', title: 'Create library backup', extensions: ['sqlite'], defaultPath: 'OpenLib-backup.sqlite' });
+    const [path] = await pick({ mode: 'save', title: 'Save a catalog backup (audio files are stored separately)', extensions: ['sqlite'], defaultPath: 'OpenLib-backup.sqlite' });
     if (path) {
       await saveInspectorMetadata();
       await api.run('backup', { path });
-      notify('Library backup saved');
+      showSavedFile('Library backup saved', 'The backup contains your catalog and playlists. Audio files are stored separately.', path);
     }
     break;
   }
@@ -4055,11 +4646,8 @@ async function handleAction(action) {
     break;
   }
   case 'duplicate-check': {
-    const onClose = captureStandaloneReturnFocus();
     if (dialog.open) dialog.close();
-    if (window.openDuplicateReview) {
-      window.openDuplicateReview({ call: (action, payload = {}) => api.run(action, payload), onChanged: refresh, onClose });
-    } else await navigate('duplicates');
+    await navigate('duplicates');
     break;
   }
   case 'missing-files':
@@ -4067,7 +4655,7 @@ async function handleAction(action) {
     await navigate('missing');
     break;
   case 'review-all-incoming': {
-    const ids = activeTracks().filter(track => track.incoming).map(track => track.id);
+    const ids = tableTracks.filter(track => track.incoming && (!checked.size || checked.has(track.id))).map(track => track.id);
     if (ids.length) await mutate('reviewIncoming', { ids }, result => `${result.reviewed} incoming ${result.reviewed === 1 ? 'track' : 'tracks'} reviewed`);
     break;
   }
@@ -4077,11 +4665,20 @@ async function handleAction(action) {
     else notify('All active tracks are already analyzed');
     break;
   }
+  case 'analyze-missing-keys': {
+    if (dialog.open) dialog.close();
+    const ids = activeTracks().filter(track => !track.missing && !track.key?.trim()).map(track => track.id);
+    if (ids.length) { toggleActivity(true); await analyze(ids, 'missing-key'); }
+    else notify('All available tracks have a key');
+    break;
+  }
   case 'clear':
     $('search').value = '';
     $('genre').value = '';
     if ($('tag-filter')) $('tag-filter').value = '';
     quickFilter = 'all';
+    extraFilters = [];
+    $('track-list').scrollTop = 0;
     renderCollection();
     break;
   case 'all-tracks': await navigate('tracks'); break;
@@ -4100,14 +4697,25 @@ async function handleAction(action) {
   case 'shuffle-playlist':
   case 'save-order': reorderPlaylist(action); break;
   case 'delete-playlist': deletePlaylist(currentPlaylist()); break;
-  case 'selection-actions': openCommandPalette('Selected tracks'); break;
+  case 'selection-actions': showSelectionActions($('selection-actions')); break;
+  case 'clear-selection':
+    checked.clear();
+    selectionAnchor = null;
+    updateSelection();
+    $('track-table').focus({ preventScroll: true });
+    break;
+  case 'clear-hidden-selection': {
+    const visible = new Set(tableTracks.map(track => track.id));
+    for (const id of checked) if (!visible.has(id)) checked.delete(id);
+    updateSelection();
+    break;
+  }
+  case 'tag-selection': bulkEdit(selectedTrackIds(), { tagsOnly: true }); break;
   case 'add-to-playlist': addToPlaylist(); break;
   case 'remove-from-playlist': {
     const playlist = currentPlaylist();
     if (dialog.open) dialog.close();
-    await mutate('updatePlaylist', { id: playlist.id, trackIds: playlist.trackIds.filter(id => !checked.has(id)) }, 'Tracks removed from playlist');
-    checked.clear();
-    renderTable();
+    await removeFromPlaylist(playlist, selectedTrackIds());
     break;
   }
   case 'queue-selection': if (dialog.open) dialog.close(); enqueue([...checked]); break;
@@ -4132,8 +4740,11 @@ async function handleAction(action) {
     render();
     break;
   case 'delete-selection':
-    confirm('Remove tracks from library', `Remove ${checked.size} selected ${checked.size === 1 ? 'track' : 'tracks'} from OpenLib? Audio files are kept on disk.`, () =>
-      mutate('deleteTracks', { ids: [...checked] }, 'Tracks removed'), 'Remove tracks', { danger: true });
+    {
+      const ids = selectedTrackIds();
+      confirm('Remove tracks from library', `Remove ${ids.length} selected ${ids.length === 1 ? 'track' : 'tracks'} from OpenLib? Audio files are kept on disk.`, () =>
+        mutate('deleteTracks', { ids }, 'Tracks removed'), 'Remove tracks', { danger: true });
+    }
     break;
   case 'load-deck':
     if (inspected) {
@@ -4143,16 +4754,26 @@ async function handleAction(action) {
     }
     break;
   case 'analyze': if (inspected) await analyze([inspected]); break;
-  case 'relink': {
-    const id = inspected;
-    if (!id) break;
-    const [path] = await pick({ mode: 'file', title: 'Locate audio file', extensions: audioExtensions });
-    if (path) {
-      if (playing === id) unloadAudio();
-      await mutate('relinkTrack', { id, path }, 'File relinked');
-    }
+  case 'relink': if (inspected) await relinkTrack(inspected); break;
+  case 'reveal-track': if (inspected) await api.revealFile(tracksById.get(inspected).path); break;
+  case 'copy-track-path':
+    if (inspected) { await api.copyText(tracksById.get(inspected).path); notify('File path copied'); }
     break;
-  }
+  case 'discard-track-draft':
+    clearTimeout(inspectorSaveTimer);
+    if (inspectorSave) await inspectorSave.catch(() => {});
+    persistInspectorDraft({ trackId: inspected, values: {} });
+    $('track-form').reset();
+    inspectorSaveError = '';
+    renderInspector();
+    break;
+  case 'toggle-queue': showQueue(); break;
+  case 'set-session': openSetSession(); break;
+  case 'end-set-session':
+    setSessionIds = null;
+    dialog.close();
+    renderCollection();
+    break;
   case 'enqueue': if (inspected) enqueue([inspected]); break;
   case 'add-custom-tag':
     await addCustomTagToTrack($('tag-picker-input')?.value || '', inspected);
@@ -4162,12 +4783,7 @@ async function handleAction(action) {
   case 'set-downbeat': {
     const track = tracksById.get(inspected);
     if (!track || track.id !== playing) break;
-    const time = Math.round(currentDeckTime(track) * 1000) / 1000;
-    const bpm = Number(track.bpm) || track.grid?.[0]?.bpm || 120;
-    const grid = [...(track.grid || [])];
-    if (grid.length) grid[0] = { ...grid[0], time, beat: 1, bpm: grid[0].bpm || bpm };
-    else grid.push({ time, bpm, beat: 1 });
-    await mutate('updateTrack', { id: track.id, changes: { grid } }, `Downbeat set at ${clock(time, true)}`);
+    await setGridDownbeat(track, currentDeckTime(track));
     break;
   }
   }
@@ -4203,12 +4819,35 @@ document.addEventListener('click', event => {
   const button = event.target.closest('button');
   const row = event.target.closest('tr[data-id]');
   if (!button) {
-    if (row && !event.target.closest('input')) guarded(() => inspect(row.dataset.id));
+    if (row && !event.target.closest('input')) selectTrackFromPointer(row.dataset.id, event);
     return;
   }
   const { dataset } = button;
   if (dataset.close !== undefined) { dialog.close(); return; }
   if (!api) return;
+  if (dataset.quickEdit) {
+    const track = tracksById.get(dataset.trackId);
+    if (!track) return;
+    if (dataset.quickEdit === 'tags') bulkEdit([track.id], { tagsOnly: true });
+    else {
+      const bounds = button.getBoundingClientRect();
+      const items = [1, 2, 3, 4, 5].map(rating => ({
+        label: `${'★'.repeat(rating)} ${rating === track.rating ? '· Current' : ''}`.trim(),
+        run: () => setTrackRating(rating, track.id),
+      }));
+      if (track.rating) items.push({ label: 'Clear Rating', run: () => setTrackRating(null, track.id) });
+      showContextMenu(items, bounds.left, bounds.bottom + 5, captureFocusDescriptor(button));
+    }
+    return;
+  }
+  if (dataset.folder) {
+    if (collapsedFolders.has(dataset.folder)) collapsedFolders.delete(dataset.folder);
+    else collapsedFolders.add(dataset.folder);
+    renderNavigation();
+    $('playlists').querySelector(`[data-folder="${CSS.escape(dataset.folder)}"]`)?.focus();
+    return;
+  }
+  if (dataset.relinkId) { guarded(() => relinkTrack(dataset.relinkId), button); return; }
   if (dataset.ratingSet !== undefined) {
     guarded(() => setTrackRating(Number(dataset.ratingSet), inspected), button);
     return;
@@ -4246,13 +4885,14 @@ document.addEventListener('click', event => {
   if (dataset.ui) { guarded(() => handleAction(dataset.ui), button); return; }
   if (dataset.view) { guarded(() => navigate(dataset.view), button); return; }
   if (dataset.sort) {
-    sort = { field: dataset.sort, direction: sort.field === dataset.sort ? -sort.direction : 1 };
+    if (dataset.sort === sort.field && sort.direction === -1) sort = { field: '', direction: 1 };
+    else sort = { field: dataset.sort, direction: sort.field === dataset.sort ? -1 : 1 };
     if (sort.field !== 'audioSpecs') $('track-table').removeAttribute('aria-busy');
     $('track-list').scrollTop = 0;
     renderTable();
     return;
   }
-  if (dataset.inspect) { guarded(() => inspect(dataset.inspect)); return; }
+  if (dataset.inspect) { selectTrackFromPointer(dataset.inspect, event); return; }
   if (dataset.play) { guarded(() => playTrack(dataset.play), button); return; }
   if (dataset.marker) {
     const [type, index] = dataset.marker.split(':');
@@ -4274,11 +4914,8 @@ document.addEventListener('click', event => {
     return;
   }
   if (dataset.addPlaylist) {
-    const playlist = library.playlists.find(playlist => playlist.id === dataset.addPlaylist);
-    if (!playlist) return;
     guarded(async () => {
-      const trackIds = [...new Set([...playlist.trackIds, ...checked])];
-      await mutate('updatePlaylist', { id: playlist.id, trackIds }, 'Tracks added to playlist');
+      await addTracksToPlaylist(dataset.addPlaylist, playlistPickerTrackIds);
       dialog.close();
     }, button);
     return;
@@ -4286,34 +4923,35 @@ document.addEventListener('click', event => {
   if (dataset.queuePlay !== undefined) {
     const index = Number(dataset.queuePlay);
     const id = queue[index];
-    dialog.close();
     guarded(async () => {
       await prepareTrackPlayback(id);
       if (queue[index] === id) queue.splice(index, 1);
       if (id === playing) unloadAudio();
-      await startPlaybackWithDetails(id);
+      await playDeckTrack(id);
+      renderPlayer();
     });
     return;
   }
   if (dataset.queueRemove !== undefined) {
     queue.splice(Number(dataset.queueRemove), 1);
     renderPlayer();
-    showQueue();
+    $('queue-panel').querySelector('[data-ui="toggle-queue"]')?.focus();
   }
   if (dataset.queueMove) {
     const [index, direction] = dataset.queueMove.split(':').map(Number);
     const other = index + direction;
     if (other >= 0 && other < queue.length) {
       [queue[index], queue[other]] = [queue[other], queue[index]];
-      showQueue();
-      $('dialog-body').querySelector(`[data-queue-move="${other}:${direction}"]:not(:disabled)`)?.focus();
+      renderQueue();
+      ($('queue-panel').querySelector(`[data-queue-move="${other}:${direction}"]:not(:disabled)`) ||
+        $('queue-panel').querySelector(`[data-queue-play="${other}"]`))?.focus();
     }
   }
 });
 
 document.addEventListener('dblclick', event => {
   const row = event.target.closest('#tracks tr[data-id]');
-  if (!row || event.target.closest('input, button:not([data-inspect])')) return;
+  if (!row || event.metaKey || event.shiftKey || event.ctrlKey || event.target.closest('input, button:not([data-inspect])')) return;
   guarded(() => playTrack(row.dataset.id, { toggle: false }));
 });
 
@@ -4349,32 +4987,87 @@ document.addEventListener('change', event => {
   if (!id) return;
   if (event.target.checked) checked.add(id);
   else checked.delete(id);
+  focusedTrack = selectionAnchor = id;
   updateSelection();
 });
+
+function selectedTrackIds() {
+  const visible = tableTracks.filter(track => checked.has(track.id)).map(track => track.id);
+  const inView = new Set(visible);
+  return [...visible, ...[...checked].filter(id => !inView.has(id))];
+}
+
+function selectTrack(id, { extend = false, toggle = false } = {}) {
+  if (!id) return;
+  focusedTrack = id;
+  if (extend) {
+    const end = tableTracks.findIndex(track => track.id === id);
+    const anchor = tableTracks.findIndex(track => track.id === selectionAnchor);
+    const start = anchor < 0 ? end : anchor;
+    if (!toggle) checked.clear();
+    for (const track of tableTracks.slice(Math.min(start, end), Math.max(start, end) + 1)) checked.add(track.id);
+    if (anchor < 0) selectionAnchor = id;
+  } else {
+    if (!toggle) checked.clear();
+    if (toggle && checked.has(id)) checked.delete(id);
+    else checked.add(id);
+    selectionAnchor = id;
+  }
+  updateSelection();
+  guarded(() => inspect(id));
+}
+
+function selectTrackFromPointer(id, event) {
+  // Keep the table as the primary keyboard target after a mouse selection.
+  $('track-table').focus({ preventScroll: true });
+  selectTrack(id, { extend: event.shiftKey, toggle: event.metaKey });
+}
+
+function focusTrackAt(index, { extend = false } = {}) {
+  const track = tableTracks[index];
+  if (!track) return;
+  selectTrack(track.id, { extend });
+  const container = $('track-list');
+  const pitch = trackLayout.density === 'compact' ? 31 : 36;
+  if (index < paintedTrackRange[0] || index >= paintedTrackRange[1]) {
+    container.scrollTop = index * pitch;
+    paintTrackWindow();
+  }
+  const row = $('tracks').querySelector(`tr[data-id="${CSS.escape(track.id)}"]`);
+  row?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  $('track-table').focus({ preventScroll: true });
+}
 
 function updateSelection() {
   const total = tableTracks.length;
   const allInView = collection().length;
-  const hasFilter = Boolean($('search').value.trim() || $('genre').value || $('tag-filter')?.value || quickFilter !== 'all');
+  const hasFilter = Boolean($('search').value.trim() || $('genre').value || $('tag-filter')?.value || extraFilters.length || quickFilter !== 'all');
   const countLabel = hasFilter && total !== allInView
     ? `${total} of ${allInView} matching`
     : `${total} ${total === 1 ? 'track' : 'tracks'}`;
   $('footer-count').textContent = `${countLabel}${checked.size ? ` · ${checked.size} selected` : ''}`;
-  $('selection-actions').hidden = !checked.size;
-  $('selection-actions').textContent = `Selected tracks (${checked.size})`;
   const selected = checked.size ? tableTracks.reduce((count, track) => count + Number(checked.has(track.id)), 0) : 0;
+  const hiddenCount = checked.size - selected;
+  $('selection-bar').hidden = !checked.size || view === 'duplicates';
+  $('selection-count').textContent = `${checked.size} selected${hiddenCount ? ` · ${hiddenCount} hidden` : ''}`;
+  $('selection-bar').querySelector('[data-ui="clear-hidden-selection"]').hidden = !hiddenCount;
+  for (const input of $('tracks').querySelectorAll('[data-check]')) input.checked = checked.has(input.dataset.check);
+  syncTrackPlaybackRows();
   $('select-all').checked = total > 0 && selected === total;
   $('select-all').indeterminate = selected > 0 && selected < total;
   $('select-all').disabled = total === 0;
+  const review = $('context-actions').querySelector('[data-ui="review-all-incoming"]');
+  if (review) {
+    const count = checked.size ? selected : total;
+    review.textContent = `Mark ${count} ${checked.size ? 'selected' : 'visible'} reviewed`;
+    review.disabled = !count;
+  }
 }
 
 function setVisibleTrackSelection(selected) {
   for (const track of tableTracks) {
     if (selected) checked.add(track.id);
     else checked.delete(track.id);
-  }
-  for (const input of $('tracks').querySelectorAll('[data-check]')) {
-    input.checked = selected;
   }
   updateSelection();
 }
@@ -4399,19 +5092,154 @@ document.addEventListener('submit', event => {
 });
 
 /* ── Control Bindings ────────────────────────────────────────────── */
-for (const name of ['import', 'new-playlist', 'selection-actions', 'rekordbox-sync']) {
+for (const name of ['import', 'new-playlist', 'selection-actions']) {
   $(name).onclick = event => guarded(() => handleAction(name), event.currentTarget);
 }
 $('command-palette').onclick = () => openCommandPalette();
 $('quick-export').onclick = () => chooseFormat(true);
+$('import-options').onclick = event => {
+  event.stopPropagation();
+  if (!contextMenu.hidden) {
+    closeContextMenu({ restoreFocus: true });
+    return;
+  }
+  const button = event.currentTarget;
+  const bounds = button.getBoundingClientRect();
+  const options = [
+    { label: 'Import audio files…', run: () => handleAction('import-files') },
+    { label: 'Import music folder…', run: () => handleAction('import-folder') },
+    'sep',
+    { label: 'Import DJ library…', run: () => handleAction('import-library') },
+    { label: 'Import tags and ratings from JSON…', run: () => handleAction('import-tags-json') },
+  ];
+  showContextMenu(options, bounds.right - 215, bounds.bottom + 5, { selector: '#import-options' });
+};
+
+window.addEventListener('openlib:menu-action', event => {
+  const action = event.detail;
+  if (action === 'find-commands') {
+    if ($('cmd-input')) dialog.close();
+    else if (!document.querySelector('dialog[open]')) openCommandPalette();
+    return;
+  }
+  if (dialog.open || document.querySelector('dialog[open]')) return;
+  if (action === 'focus-search') {
+    $('search').focus();
+    $('search').select();
+    return;
+  }
+  if (action === 'toggle-details') {
+    $('toggle-inspector').click();
+    return;
+  }
+  if (action === 'show-queue') {
+    $('queue').click();
+    return;
+  }
+  if (action === 'show-activity') {
+    toggleActivity(true);
+    return;
+  }
+  if (action === 'reveal-selected') {
+    const track = tracksById.get(selectedTrackIds()[0]);
+    if (track) guarded(() => api.revealFile(track.path));
+    return;
+  }
+  guarded(() => handleAction(action));
+});
+
+$('library-activity').onclick = () => toggleActivity();
+$('close-activity').onclick = () => toggleActivity(false);
+$('toggle-automatic-analysis').onclick = () => {
+  automaticAnalysisPaused = !automaticAnalysisPaused;
+  renderActivity();
+  scheduleAutoAnalysis();
+};
+$('activity-panel').addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    event.stopPropagation();
+    event.preventDefault();
+    toggleActivity(false);
+  }
+});
+$('activity-panel').addEventListener('click', event => {
+  const stop = event.target.closest('[data-stop-analysis]');
+  if (stop) {
+    const job = analysisJobs.find(item => item.id === Number(stop.dataset.stopAnalysis));
+    if (job?.active) {
+      job.stopped = true;
+      automaticAnalysisPaused = true;
+      renderActivity();
+    }
+    return;
+  }
+  const retry = event.target.closest('[data-retry-analysis]');
+  if (retry) {
+    const id = retry.dataset.retryAnalysis;
+    guarded(() => analyze([id], analysisFailures.get(id)?.reanalyze), retry);
+    return;
+  }
+  const retryAll = event.target.closest('[data-retry-analysis-all]');
+  if (retryAll) {
+    const groups = new Map();
+    for (const [id, { reanalyze }] of analysisFailures) {
+      const key = JSON.stringify(reanalyze ?? []);
+      if (!groups.has(key)) groups.set(key, { ids: [], reanalyze });
+      groups.get(key).ids.push(id);
+    }
+    guarded(async () => {
+      for (const group of groups.values()) await analyze(group.ids, group.reanalyze);
+    }, retryAll);
+  }
+});
 
 $('playlist-settings').onclick = () => {
   if (view === 'history') savePlaybackHistory();
-  else openCommandPalette('Current playlist');
+  else {
+    const button = $('playlist-settings');
+    const rect = button.getBoundingClientRect();
+    showPlaylistContextMenu(button, rect.left, rect.bottom + 5);
+  }
 };
 $('save-smartlist').onclick = saveFilterAsSmartlist;
+$('more-filters').onclick = openTrackFilters;
 $('table-columns-btn').onclick = openTrackLayout;
 $('toggle-inspector').onclick = () => guarded(toggleInspector);
+for (const handle of document.querySelectorAll('[data-resize-pane]')) {
+  const pane = handle.dataset.resizePane;
+  const workspace = $('workspace');
+  const min = Number(handle.getAttribute('aria-valuemin'));
+  const max = Number(handle.getAttribute('aria-valuemax'));
+  const direction = pane === 'sidebar' ? 1 : -1;
+  const key = `openlib.pane.${pane}`;
+  const width = () => $(pane).getBoundingClientRect().width;
+  const resize = (next, persist = false) => {
+    const value = Math.max(min, Math.min(max, Math.round(next)));
+    workspace.style.setProperty(`--${pane}-width`, `${value}px`);
+    handle.setAttribute('aria-valuenow', String(value));
+    if (persist) localStorage.setItem(key, String(value));
+  };
+  const saved = Number(localStorage.getItem(key));
+  if (saved > 0) resize(saved);
+  let drag;
+  handle.onpointerdown = event => {
+    if (event.button !== 0) return;
+    drag = { start: event.clientX, width: width() };
+    handle.setPointerCapture(event.pointerId);
+  };
+  handle.onpointermove = event => { if (drag) resize(drag.width + direction * (event.clientX - drag.start)); };
+  handle.onlostpointercapture = () => { if (drag) resize(width(), true); drag = null; };
+  handle.onkeydown = event => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    resize(width() + (event.key === 'ArrowRight' ? 1 : -1) * direction * (event.shiftKey ? 24 : 8), true);
+  };
+  handle.ondblclick = () => {
+    workspace.style.removeProperty(`--${pane}-width`);
+    localStorage.removeItem(key);
+    handle.setAttribute('aria-valuenow', String(Math.round(width())));
+  };
+}
 $('inspector-backdrop')?.addEventListener('click', () => guarded(closeInspector));
 window.addEventListener('resize', () => {
   const nowCompact = isCompactLayout();
@@ -4444,7 +5272,8 @@ $('deck-analyze-hint').onclick = event => guarded(() => playing && analyze([play
 $('deck-extra-cues').onclick = () => {
   if (playing) guarded(async () => {
     await inspect(playing, { openDrawer: true });
-    $('inspector-cues')?.scrollIntoView({ block: 'nearest' });
+    const cues = $('inspector-cues');
+    if (cues) { cues.open = true; cues.scrollIntoView({ block: 'nearest' }); }
   });
 };
 $('deck-add-loop').onclick = event => guarded(async () => {
@@ -4475,6 +5304,11 @@ $('volume').oninput = event => {
   syncVolumeFill();
 };
 $('queue').onclick = showQueue;
+$('toggle-prep').onclick = () => {
+  prepExpanded = !prepExpanded;
+  if (!prepExpanded && !$('precision-editor').hidden) $('precision-close').click();
+  renderPlayer();
+};
 $('seek').oninput = event => {
   if (trackDuration(tracksById.get(playing)) > 0) previewDeckSeek(Number(event.target.value), true);
 };
@@ -4500,8 +5334,10 @@ audio.onplay = audio.onpause = () => { renderPlayer(); syncTrackPlaybackRows(); 
 audio.onplaying = () => {
   if (!playing || playbackRecorded) return;
   playbackRecorded = true;
+  const id = playing;
+  setSessionIds?.add(id);
   guarded(async () => {
-    await api.run('recordPlayback', { id: playing });
+    await api.run('recordPlayback', { id });
     if (view === 'history') {
       playHistory = await api.run('playHistory');
       if (view === 'history') renderCollection();
@@ -4631,7 +5467,8 @@ document.addEventListener('keydown', event => {
       showPlaylistContextMenu(playlist, anchor.left + Math.min(anchor.width, 40), anchor.bottom + 2);
       return;
     }
-    const row = event.target.closest('#tracks tr[data-id]');
+    const row = event.target.closest('#tracks tr[data-id]') ||
+      (event.target === $('track-table') && focusedTrack ? $('tracks').querySelector(`tr[data-id="${CSS.escape(focusedTrack)}"]`) : null);
     if (row) {
       event.preventDefault();
       const anchor = event.target.getBoundingClientRect();
@@ -4639,19 +5476,34 @@ document.addEventListener('keydown', event => {
       return;
     }
   }
-  if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !mod && !event.altKey && !event.shiftKey && contextMenu.hidden) {
-    const titleBtn = event.target.closest('#tracks .title-button');
-    if (titleBtn) {
-      const row = titleBtn.closest('tr[data-id]');
-      const sibling = event.key === 'ArrowDown' ? row?.nextElementSibling : row?.previousElementSibling;
-      const nextBtn = sibling?.matches('tr[data-id]') ? sibling.querySelector('.title-button') : null;
-      if (nextBtn) {
-        event.preventDefault();
-        nextBtn.focus();
-        nextBtn.scrollIntoView({ block: 'nearest' });
-      }
+  const trackTableFocused = event.target === $('track-table') || event.target.closest('#tracks');
+  if (trackTableFocused && !mod && !event.altKey && contextMenu.hidden) {
+    const activeId = focusedTrack || event.target.closest('tr[data-id]')?.dataset.id;
+    const index = tableTracks.findIndex(track => track.id === activeId);
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
+      event.preventDefault();
+      const step = Math.max(1, Math.floor($('track-list').clientHeight / (trackLayout.density === 'compact' ? 31 : 36)) - 1);
+      const target = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: tableTracks.length - 1,
+        PageUp: index - step, PageDown: index + step }[event.key];
+      focusTrackAt(Math.max(0, Math.min(tableTracks.length - 1, target)), { extend: event.shiftKey });
       return;
     }
+    if (event.key === 'Enter' || event.code === 'Space' || event.key === 'F2') {
+      event.preventDefault();
+      if (!activeId || event.repeat) return;
+      if (event.code === 'Space') guarded(() => playTrack(activeId));
+      else guarded(async () => {
+        await inspect(activeId, { openDrawer: true });
+        if (event.key === 'F2') $('track-form')?.elements.namedItem('title')?.select();
+      });
+      return;
+    }
+  }
+  if (trackTableFocused && event.altKey && !mod && !event.shiftKey && ['ArrowDown', 'ArrowUp'].includes(event.key) &&
+      canReorderPlaylist() && checked.size) {
+    event.preventDefault();
+    guarded(() => moveSelectedPlaylistTracks(event.key === 'ArrowUp' ? -1 : 1));
+    return;
   }
   if (event.code === 'Space' && !event.repeat && !event.target.closest('button')) {
     event.preventDefault();
@@ -4685,9 +5537,166 @@ document.addEventListener('keydown', event => {
 });
 
 let fileDragDepth = 0;
+let pointerDrag = null;
+let dragPreview = null;
+
+function clearDropHighlight() {
+  const target = document.querySelector('.drop-target, .drop-before, .drop-after');
+  target?.classList.remove('drop-target', 'drop-before', 'drop-after');
+}
+
+function resetLibraryDrag() {
+  pointerDrag = null;
+  trackDrag = null;
+  queueDrag = null;
+  dragPreview?.remove();
+  dragPreview = null;
+  document.body.classList.remove('is-library-dragging');
+  clearDropHighlight();
+}
+
+function dragDestination(x, y) {
+  const target = document.elementFromPoint(x, y);
+  if (!target) return null;
+  const queueRow = target.closest('#queue-panel [data-queue-index]');
+  if (queueDrag !== null) return queueRow ? { type: 'queue-order', element: queueRow } : null;
+  if (!trackDrag) return null;
+  const queueTarget = target.closest('#queue-panel, #queue');
+  if (queueTarget) return { type: 'queue', element: queueTarget };
+  const deckTarget = target.closest('.now-playing, #waveform-wrap');
+  if (deckTarget && trackDrag.ids.length === 1 && !tracksById.get(trackDrag.ids[0])?.missing) {
+    return { type: 'load', element: deckTarget };
+  }
+  const destination = target.closest('#sidebar [data-view^="playlist:"]');
+  if (destination) {
+    const playlist = library.playlists.find(item => destination.dataset.view === `playlist:${item.id}`);
+    if (isManualPlaylist(playlist)) return { type: 'playlist', element: destination, playlist };
+  }
+  const row = target.closest('#tracks tr[data-id]');
+  if (row && view === trackDrag.view && canReorderPlaylist() && !trackDrag.ids.includes(row.dataset.id)) {
+    return { type: 'order', element: row };
+  }
+  return null;
+}
+
+function lowerHalf(element, y) {
+  const bounds = element.getBoundingClientRect();
+  return y >= bounds.top + bounds.height / 2;
+}
+
+document.addEventListener('pointerdown', event => {
+  if (!event.isPrimary || event.button !== 0 || event.ctrlKey || event.shiftKey || event.metaKey ||
+      document.querySelector('dialog[open]')) return;
+  const row = event.target.closest('#tracks tr[data-id]');
+  const queueRow = event.target.closest('#queue-panel [data-queue-index]');
+  if (!row && !queueRow || event.target.closest('input, button:not([data-inspect], [data-queue-play])')) return;
+  pointerDrag = {
+    pointer: event.pointerId, x: event.clientX, y: event.clientY,
+    id: row?.dataset.id,
+    queueIndex: queueRow ? Number(queueRow.dataset.queueIndex) : null,
+  };
+});
+
+document.addEventListener('pointermove', event => {
+  if (pointerDrag?.pointer !== event.pointerId) return;
+  if (!dragPreview) {
+    if (Math.hypot(event.clientX - pointerDrag.x, event.clientY - pointerDrag.y) < 6) return;
+    window.getSelection()?.removeAllRanges();
+    if (pointerDrag.id) {
+      const id = pointerDrag.id;
+      const ids = checked.has(id) ? tableTracks.filter(track => checked.has(track.id)).map(track => track.id) : [id];
+      trackDrag = { ids, view };
+    } else queueDrag = pointerDrag.queueIndex;
+    document.body.setPointerCapture(event.pointerId);
+    document.body.classList.add('is-library-dragging');
+    dragPreview = document.createElement('div');
+    dragPreview.className = 'library-drag-preview';
+    dragPreview.setAttribute('aria-hidden', 'true');
+    const ids = trackDrag?.ids ?? [queue[queueDrag]];
+    dragPreview.textContent = ids.length > 1 ? `${ids.length} tracks` : tracksById.get(ids[0])?.title || 'Track';
+    document.body.append(dragPreview);
+  }
+
+  dragPreview.style.left = `${Math.min(window.innerWidth - dragPreview.offsetWidth - 8, event.clientX + 14)}px`;
+  dragPreview.style.top = `${Math.min(window.innerHeight - dragPreview.offsetHeight - 8, event.clientY + 13)}px`;
+  clearDropHighlight();
+  const destination = dragDestination(event.clientX, event.clientY);
+  if (!destination) return;
+  const reorder = destination.type === 'order' || destination.type === 'queue-order';
+  const position = lowerHalf(destination.element, event.clientY) ? 'drop-after' : 'drop-before';
+  destination.element.classList.add(reorder ? position : 'drop-target');
+});
+
+document.addEventListener('pointerup', event => {
+  if (pointerDrag?.pointer !== event.pointerId) return;
+  if (!dragPreview) { pointerDrag = null; return; }
+  const destination = dragDestination(event.clientX, event.clientY);
+  const ids = trackDrag?.ids ?? [];
+  const sourceIndex = queueDrag;
+  resetLibraryDrag();
+  if (!destination) return;
+  event.preventDefault();
+  const { type, element, playlist } = destination;
+  if (type === 'queue') enqueue(ids);
+  else if (type === 'load') loadDeckTrack(ids[0]);
+  else if (type === 'playlist') guarded(() => addTracksToPlaylist(playlist.id, ids));
+  else if (type === 'queue-order') {
+    const target = Number(element.dataset.queueIndex);
+    const insert = target + Number(lowerHalf(element, event.clientY));
+    const [moved] = queue.splice(sourceIndex, 1);
+    if (moved) queue.splice(insert - Number(sourceIndex < insert), 0, moved);
+    renderPlayer();
+  } else if (type === 'order') {
+    const current = currentPlaylist();
+    const moved = new Set(ids);
+    const order = current.trackIds.filter(id => !moved.has(id));
+    const target = order.indexOf(element.dataset.id);
+    if (target < 0) return;
+    order.splice(target + Number(lowerHalf(element, event.clientY)), 0, ...ids);
+    guarded(() => savePlaylistOrder(current, order));
+  }
+});
+document.addEventListener('pointercancel', resetLibraryDrag);
+document.addEventListener('lostpointercapture', event => {
+  if (event.target === document.body && pointerDrag?.pointer === event.pointerId) resetLibraryDrag();
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && pointerDrag) {
+    resetLibraryDrag();
+  }
+}, true);
+
 function setDropOverlayVisible(visible) {
   const overlay = $('drop-overlay');
-  if (overlay) overlay.hidden = !visible;
+  if (!overlay) return;
+  overlay.hidden = !visible;
+  if (!visible) updateExternalDropDestination();
+}
+
+function externalDropDestination(position) {
+  const hit = position && document.elementFromPoint(...position);
+  if (!hit || document.querySelector('dialog[open]')) return {};
+  const button = hit.closest('#sidebar button[data-view^="playlist:"]');
+  const playlist = button
+    ? library.playlists.find(playlist => button.dataset.view === `playlist:${playlist.id}`)
+    : hit.closest('#track-list, #collection-header, #table-toolbar') ? currentPlaylist() : null;
+  return playlist && !playlist.isFolder && !playlist.smartRules ? { playlist, button } : {};
+}
+
+function updateExternalDropDestination({ playlist, button } = {}) {
+  const previous = document.querySelector('#sidebar [data-external-drop-target]');
+  if (previous !== button) {
+    previous?.removeAttribute('data-external-drop-target');
+    button?.setAttribute('data-external-drop-target', '');
+  }
+  const overlay = $('drop-overlay');
+  if (overlay.dataset.playlist === playlist?.id) return;
+  if (playlist) {
+    overlay.dataset.playlist = playlist.id;
+    overlay.style.setProperty('--drag-sidebar-width', `${$('sidebar').offsetWidth + 10}px`);
+  } else delete overlay.dataset.playlist;
+  const title = overlay.querySelector('strong');
+  title.textContent = playlist ? `Drop audio files into ${playlist.name}` : 'Drop audio files to import';
 }
 
 window.addEventListener('openlib:drag-state', event => {
@@ -4695,10 +5704,17 @@ window.addEventListener('openlib:drag-state', event => {
   setDropOverlayVisible(Boolean(event.detail));
 });
 
+window.addEventListener('openlib:drag-position', event => {
+  updateExternalDropDestination(externalDropDestination(event.detail));
+});
+
 window.addEventListener('openlib:import', event => {
+  const { paths, position } = event.detail;
+  const { playlist } = externalDropDestination(position);
   fileDragDepth = 0;
   setDropOverlayVisible(false);
-  guarded(() => importFiles(event.detail));
+  if (document.querySelector('dialog[open]')) return;
+  guarded(() => importFiles(paths, playlist));
 });
 
 window.addEventListener('blur', () => {

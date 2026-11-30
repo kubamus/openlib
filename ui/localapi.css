@@ -22,7 +22,13 @@
   margin: 0;
   padding-inline-start: 20px;
 }
-.local-api-body > code {
+.local-api-endpoint:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.local-api-endpoint > code {
+  flex: 1;
   color: var(--accent);
   font-family: var(--mono);
   padding: 7px 11px;

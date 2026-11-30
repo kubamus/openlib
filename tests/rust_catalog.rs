@@ -26,6 +26,108 @@ fn wave(directory: &Path, name: &str) -> String {
 }
 
 #[test]
+fn smart_playlist_keeps_cross_field_search_prep_status_and_source_membership() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = Library::open(&temp.path().join("library.sqlite")).unwrap();
+    let tracks = [
+        ("Night Driver", "Rin Mata", "House"),
+        ("Night Shift", "Rin Mata", "house"),
+        ("Night Train", "Rin Mata", "House"),
+    ];
+    let paths = tracks.map(|(title, artist, genre)| {
+        json!({"path": wave(temp.path(), &format!("{title}.wav")), "title": title, "artist": artist, "genre": genre})
+    });
+    call(&library, "importLibraryData", json!({"tracks": paths}));
+    let state = call(&library, "workspaceState", json!({}));
+    let identifier = |title| {
+        state["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|track| track["title"] == title)
+            .unwrap()["id"]
+            .clone()
+    };
+    let first = identifier("Night Driver");
+    let lower_genre = identifier("Night Shift");
+    let third = identifier("Night Train");
+    let source = call(
+        &library,
+        "createPlaylist",
+        json!({"name":"Source", "trackIds":[&lower_genre,&first]}),
+    );
+    let smart = call(
+        &library,
+        "createPlaylist",
+        json!({
+            "name":"Filtered source",
+            "smartRules":[
+                {"field":"collection","operator":"is","value":format!("playlist:{}", source["id"].as_str().unwrap())},
+                {"field":"trackSearch","operator":"contains","value":"mata night"},
+                {"field":"prepStatus","operator":"is","value":"nocues"},
+                {"field":"genre","operator":"exact","value":"House"}
+            ]
+        }),
+    );
+    let members = || {
+        let playlists = call(&library, "workspaceState", json!({}))["playlists"]
+            .as_array()
+            .unwrap()
+            .clone();
+        playlists
+            .iter()
+            .find(|playlist| playlist["id"] == smart["id"])
+            .unwrap()["trackIds"]
+            .clone()
+    };
+    assert_eq!(members(), json!([&first]));
+    call(
+        &library,
+        "updateRegularPlaylist",
+        json!({"id":source["id"], "changes":{"addTrackIds":[&third]}}),
+    );
+    assert_eq!(members(), json!([&first, &third]));
+    call(
+        &library,
+        "updateTrack",
+        json!({"id":first, "changes":{"cues":[{"type":"cue","time":0}]}}),
+    );
+    assert_eq!(members(), json!([&third]));
+}
+
+#[test]
+fn import_to_playlist_adds_existing_tracks_and_undoes_membership_with_import() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = Library::open(&temp.path().join("catalog.sqlite")).unwrap();
+    let first = wave(temp.path(), "A.wav");
+    let second = wave(temp.path(), "B.wav");
+    let imported = call(&library, "importFiles", json!({"paths": [first]}));
+    let first_id = &imported["tracks"][0]["id"];
+    let playlist = call(&library, "createPlaylist", json!({"name": "Set"}));
+    let report = call(
+        &library,
+        "importFiles",
+        json!({"paths": [first, second, second, temp.path().join("Missing.wav")], "playlistId": playlist["id"]}),
+    );
+    assert_eq!(report["imported"], 1);
+    assert_eq!(report["playlistAdded"], 2);
+    assert_eq!(
+        report["skippedFiles"][0]["reason"],
+        "Included more than once."
+    );
+    assert_eq!(report["errors"][0]["error"], "File or folder is missing.");
+    assert_eq!(
+        call(&library, "state", json!({}))["playlists"][0]["trackIds"],
+        json!([first_id, report["tracks"][0]["id"]]),
+    );
+    call(&library, "undo", json!({}));
+    let state = call(&library, "state", json!({}));
+    assert_eq!(state["playlists"][0]["trackIds"], json!([]));
+    assert_eq!(state["tracks"].as_array().unwrap().len(), 1);
+    assert!(Path::new(&second).is_file());
+}
+
+#[test]
 fn concurrent_native_import_is_idempotent() {
     let temp = tempfile::tempdir().unwrap();
     let library = Library::open(&temp.path().join("catalog.sqlite")).unwrap();
@@ -213,7 +315,23 @@ fn json_tag_import_merges_unique_matches_and_undoes_as_one_edit() {
         {"filename":"Missing.wav", "tags":["Unmatched"]}
     ]);
     fs::write(&source, format!("\u{feff}{entries}")).unwrap();
-    let result = run("importTagsJson", json!({"path":source}));
+    let before_preview = run("state", json!({}));
+    let preview = run("previewTagsJson", json!({"path":source}));
+    assert_eq!(preview["updated"], 2);
+    assert_eq!(run("state", json!({})), before_preview);
+    assert!(
+        backend
+            .run(
+                "importTagsJson",
+                json!({"path":source, "previewToken":"stale"})
+            )
+            .is_err()
+    );
+    assert_eq!(run("state", json!({})), before_preview);
+    let result = run(
+        "importTagsJson",
+        json!({"path":source, "previewToken":preview["previewToken"]}),
+    );
     assert_eq!(
         result,
         json!({

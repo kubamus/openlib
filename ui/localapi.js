@@ -20,16 +20,19 @@
     ]);
   }
 
-  window.openLocalApi = function openLocalApi({ call, onClose }) {
+  window.openLocalApi = function openLocalApi({
+    call, copyText = text => navigator.clipboard.writeText(text), onClose,
+  }) {
     if (document.getElementById("local-api-dialog")?.open) return;
     if (!document.getElementById("local-api-style")) {
       document.head.append(node("link", { id: "local-api-style", rel: "stylesheet", href: "localapi.css" }));
     }
     const dialog = node("dialog", { id: "local-api-dialog" });
-    const heading = node("h2", { id: "local-api-header", textContent: "Local API" });
+    const heading = node("h2", { id: "local-api-header", textContent: "Advanced Settings · Local API" });
     dialog.setAttribute("aria-labelledby", heading.id);
     const port = node("input", { type: "number", min: "1024", max: "65535", step: "1" });
     const endpoint = node("code");
+    const example = node("code");
     const status = node("p", { className: "muted", role: "status" });
     const notice = node("p", { className: "muted", role: "status" });
     const setNotice = (message, error = false) => {
@@ -49,22 +52,45 @@
     const apply = button("Apply port", () => run(() => configure(true, readPort())));
     const copy = button("Copy API token", () => run(async () => {
       const result = await call("localApiToken");
-      token.value = result.token;
-      tokenField.hidden = false;
-      try {
-        await navigator.clipboard.writeText(result.token);
-        setNotice("API token copied.");
-      } catch {
-        token.focus();
-        token.select();
-        setNotice("Press your system copy shortcut to copy the selected token.");
+      await copyText(result.token);
+      setNotice("API token copied.");
+    }));
+    const reveal = button("Reveal token", () => run(async () => {
+      if (tokenField.hidden) {
+        token.value = (await call("localApiToken")).token;
+        tokenField.hidden = false;
+      } else {
+        hideToken();
       }
     }));
+    reveal.setAttribute("aria-expanded", "false");
+    tokenField.id = "local-api-token";
+    reveal.setAttribute("aria-controls", tokenField.id);
+    const copyEndpoint = button("Copy address", () => run(async () => {
+      await copyText(state.url);
+      setNotice("API address copied.");
+    }));
+    const copyExample = button("Copy test request", () => run(async () => {
+      await copyText(example.textContent);
+      setNotice("Test request copied. Set OPENLIB_API_TOKEN before running it.");
+    }));
+    const endpointRow = node("div", { className: "local-api-endpoint", hidden: true }, [endpoint, copyEndpoint]);
+    const exampleRow = node("div", { className: "local-api-endpoint", hidden: true }, [example, copyExample]);
+
+    function hideToken() {
+      token.value = "";
+      tokenField.hidden = true;
+    }
 
     function updateControls() {
       toggle.disabled = busy || !state;
       apply.disabled = busy || !state?.enabled || Number(port.value) === state.port;
       copy.disabled = busy || !state?.running;
+      reveal.disabled = copy.disabled;
+      copyEndpoint.disabled = copy.disabled;
+      copyExample.disabled = copy.disabled;
+      reveal.textContent = tokenField.hidden ? "Reveal token" : "Hide token";
+      reveal.setAttribute("aria-expanded", String(!tokenField.hidden));
       port.disabled = busy || !state;
     }
 
@@ -76,12 +102,12 @@
       status.classList.toggle("muted", !hasError);
       status.textContent = state.error || (state.running ? "Running on this computer" : "Disabled");
       endpoint.textContent = state.url;
-      endpoint.hidden = !state.running;
+      example.textContent = state.running
+        ? `curl --fail-with-body -H "Authorization: Bearer $OPENLIB_API_TOKEN" "${state.url.replace(/\/$/, "")}/library"`
+        : "";
+      endpointRow.hidden = exampleRow.hidden = !state.running;
       toggle.textContent = state.enabled ? "Disable API" : "Enable API";
-      if (!state.enabled) {
-        token.value = "";
-        tokenField.hidden = true;
-      }
+      hideToken();
       updateControls();
     }
 
@@ -126,10 +152,11 @@
       node("header", {}, [heading, close]),
       node("div", { className: "local-api-body" }, [
         node("p", { className: "muted", textContent: "Allow local scripts to read your library and edit metadata or playlists." }),
-        field("Port", port), node("div", { className: "action-row" }, [toggle, apply, copy]),
-        status, endpoint, tokenField, notice,
+        field("Port", port), node("div", { className: "action-row" }, [toggle, apply, copy, reveal]),
+        status, endpointRow, tokenField, notice,
         node("h2", { textContent: "Requests" }),
         node("p", { className: "muted", textContent: "Use the base address above with a Bearer token in the Authorization header." }),
+        exampleRow,
         routeList,
       ]),
     );

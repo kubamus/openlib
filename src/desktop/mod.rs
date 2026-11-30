@@ -16,8 +16,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
-use objc2_foundation::NSString;
+use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSWorkspace};
+use objc2_foundation::{NSArray, NSString, NSURL};
 use openlib::Backend;
 use rfd::{MessageDialog, MessageLevel};
 use serde::Deserialize;
@@ -58,6 +58,10 @@ enum Request {
         id: u64,
         text: String,
     },
+    RevealFile {
+        id: u64,
+        path: String,
+    },
 }
 
 #[derive(Default, Deserialize)]
@@ -73,6 +77,7 @@ enum DesktopEvent {
     CloseReady(bool),
     LibraryDrained,
     SelectAll,
+    MenuAction(String),
     #[cfg(debug_assertions)]
     SmokeFinished(Option<String>),
     Response(String),
@@ -84,8 +89,13 @@ enum DesktopEvent {
         id: u64,
         text: String,
     },
+    RevealFile {
+        id: u64,
+        path: String,
+    },
     DragState(bool),
-    Import(Vec<PathBuf>),
+    DragPosition((i32, i32)),
+    Import(Vec<PathBuf>, (i32, i32)),
 }
 
 struct Job {
@@ -166,13 +176,21 @@ fn run() -> Result<()> {
         .with_inner_size(LogicalSize::new(1370, 900))
         .with_min_inner_size(LogicalSize::new(760, 600))
         .build(&event_loop)?;
+    let select_all_proxy = proxy.clone();
     let menu_proxy = proxy.clone();
     let picker_proxy = proxy.clone();
-    let menu_actions = menu::install(window.ns_window(), move || {
-        let _ = menu_proxy.send_event(DesktopEvent::SelectAll);
-    })?;
+    let menu_actions = menu::install(
+        window.ns_window(),
+        move || {
+            let _ = select_all_proxy.send_event(DesktopEvent::SelectAll);
+        },
+        move |action| {
+            let _ = menu_proxy.send_event(DesktopEvent::MenuAction(action));
+        },
+    )?;
     let messages = proxy.clone();
     let external_drag = Cell::new(false);
+    let drag_position = Cell::new(None);
     let origin = media.origin();
     let initialization = format!(
         "(() => {{ const media = {}; const draftScope = {}; {} }})();",
@@ -274,29 +292,44 @@ fn run() -> Result<()> {
                 Ok(Request::CopyText { id, text }) => {
                     let _ = messages.send_event(DesktopEvent::CopyText { id, text });
                 }
+                Ok(Request::RevealFile { id, path }) => {
+                    let _ = messages.send_event(DesktopEvent::RevealFile { id, path });
+                }
                 Err(error) => eprintln!("Invalid OpenLib desktop request: {error}"),
             }
         })
         .with_drag_drop_handler(move |event| match event {
-            DragDropEvent::Enter { paths, .. } => {
+            DragDropEvent::Enter { paths, position } => {
                 let dragging = !paths.is_empty();
                 if external_drag.replace(dragging) != dragging {
                     let _ = proxy.send_event(DesktopEvent::DragState(dragging));
                 }
+                if dragging {
+                    drag_position.set(Some(position));
+                    let _ = proxy.send_event(DesktopEvent::DragPosition(position));
+                }
                 dragging
             }
-            DragDropEvent::Over { .. } => external_drag.get(),
-            DragDropEvent::Drop { paths, .. } => {
+            DragDropEvent::Over { position } => {
+                let dragging = external_drag.get();
+                if dragging && drag_position.replace(Some(position)) != Some(position) {
+                    let _ = proxy.send_event(DesktopEvent::DragPosition(position));
+                }
+                dragging
+            }
+            DragDropEvent::Drop { paths, position } => {
+                drag_position.set(None);
                 if external_drag.replace(false) {
                     let _ = proxy.send_event(DesktopEvent::DragState(false));
                 }
                 if paths.is_empty() {
                     return false;
                 }
-                let _ = proxy.send_event(DesktopEvent::Import(paths));
+                let _ = proxy.send_event(DesktopEvent::Import(paths, position));
                 true
             }
             DragDropEvent::Leave => {
+                drag_position.set(None);
                 let dragging = external_drag.replace(false);
                 if dragging {
                     let _ = proxy.send_event(DesktopEvent::DragState(false));
@@ -379,6 +412,10 @@ fn run() -> Result<()> {
             Event::UserEvent(DesktopEvent::SelectAll) => {
                 "window.dispatchEvent(new Event('openlib:select-all'))".into()
             }
+            Event::UserEvent(DesktopEvent::MenuAction(action)) if actions.borrow().is_some() => format!(
+                "window.dispatchEvent(new CustomEvent('openlib:menu-action',{{detail:{}}}))",
+                json!(action)
+            ),
             Event::UserEvent(DesktopEvent::Response(script)) => script,
             Event::UserEvent(DesktopEvent::Pick { id, options }) => {
                 if actions.borrow().is_none() {
@@ -404,17 +441,20 @@ fn run() -> Result<()> {
                 let pasteboard = NSPasteboard::generalPasteboard();
                 response_script(id, copy_text(&pasteboard, &text).map(|()| Value::Null))
             }
+            Event::UserEvent(DesktopEvent::RevealFile { id, path }) => {
+                response_script(id, reveal_file(&path).map(|()| Value::Null))
+            }
             Event::UserEvent(DesktopEvent::DragState(dragging)) => format!(
                 "window.dispatchEvent(new CustomEvent('openlib:drag-state',{{detail:{dragging}}}))"
             ),
-            Event::UserEvent(DesktopEvent::Import(paths)) if actions.borrow().is_some() => format!(
+            Event::UserEvent(DesktopEvent::DragPosition(position)) => format!(
+                "window.dispatchEvent(new CustomEvent('openlib:drag-position',{{detail:{}}}))",
+                json!(position)
+            ),
+            Event::UserEvent(DesktopEvent::Import(paths, position)) if actions.borrow().is_some() => format!(
                 "window.dispatchEvent(new CustomEvent('openlib:import',{{detail:{}}}))",
-                json!(
-                    paths
-                        .iter()
-                        .filter_map(|path| path.to_str())
-                        .collect::<Vec<_>>()
-                )
+                json!({"paths": paths.iter().filter_map(|path| path.to_str()).collect::<Vec<_>>(),
+                    "position": position})
             ),
             _ => return,
         };
@@ -425,6 +465,18 @@ fn run() -> Result<()> {
             eprintln!("Could not deliver an OpenLib desktop event: {error}");
         }
     });
+}
+
+fn reveal_file(path: &str) -> Result<()> {
+    let location = Path::new(path);
+    ensure!(
+        location.is_absolute() && location.exists(),
+        "This file is unavailable."
+    );
+    let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), location.is_dir());
+    NSWorkspace::sharedWorkspace()
+        .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
+    Ok(())
 }
 
 fn lock_catalog(directory: &Path) -> Result<File> {

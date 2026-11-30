@@ -1,4 +1,7 @@
 mod compatibility;
+mod drone_key;
+mod key_analysis;
+mod myna_key;
 mod spectrogram;
 #[cfg(target_os = "macos")]
 mod thumbnail;
@@ -13,7 +16,6 @@ use lofty::{
     probe::Probe,
     tag::ItemKey,
 };
-use rustfft::{FftPlanner, num_complex::Complex32};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -36,6 +38,7 @@ const RATE: f64 = 11025.0;
 const RESOLUTION: u32 = 100;
 const MAX_ANALYSIS_SECONDS: u32 = 7200;
 const KEY_SAMPLE_SECONDS: u32 = 1800;
+const FAST_KEY_SAMPLE_SECONDS: u32 = 300;
 const TEMPO_SAMPLE_SECONDS: u32 = 60;
 const MAX_COVER: usize = 15 * 1024 * 1024;
 const DEMO_TRACKS: [(&str, &str, &str, &str, u32, &str, u32); 10] = [
@@ -295,6 +298,7 @@ impl Waveform {
 enum DecodePurpose {
     Verify,
     Fingerprint,
+    Key,
     Analyze { sample_seconds: u32 },
 }
 
@@ -303,6 +307,7 @@ impl DecodePurpose {
         match self {
             Self::Verify => 0,
             Self::Fingerprint => KEY_SAMPLE_SECONDS,
+            Self::Key => FAST_KEY_SAMPLE_SECONDS,
             Self::Analyze { sample_seconds } => sample_seconds,
         }
     }
@@ -334,10 +339,10 @@ fn decode(path: &Path, purpose: DecodePurpose) -> Result<DecodedAudio> {
         {
             let temporary = tempfile::tempdir()?;
             let wave = temporary.path().join("converted.wav");
-            let seconds = if matches!(purpose, DecodePurpose::Verify) {
-                1
-            } else {
-                MAX_ANALYSIS_SECONDS
+            let seconds = match purpose {
+                DecodePurpose::Verify => 1,
+                DecodePurpose::Key => purpose.sample_seconds(),
+                _ => MAX_ANALYSIS_SECONDS,
             };
             compatibility::convert(path, &wave, seconds).with_context(|| {
                 format!("The native decoder does not support this audio format ({error})")
@@ -448,7 +453,10 @@ fn decode_native(path: &Path, purpose: DecodePurpose) -> Result<DecodedAudio> {
         ensure!(channels > 0, "The audio track contains no channels.");
         let result = decoded.get_or_insert_with(|| {
             source_rate = rate;
-            step = (f64::from(rate) / RATE).round().max(1.0) as usize;
+            // Drone-v2 applies its own anti-aliasing filter before resampling.
+            if !matches!(purpose, DecodePurpose::Key) {
+                step = (f64::from(rate) / RATE).round().max(1.0) as usize;
+            }
             frame_limit = (rate as usize).saturating_mul(MAX_ANALYSIS_SECONDS as usize);
             let rate = f64::from(rate) / step as f64;
             sample_limit = (rate * f64::from(purpose.sample_seconds())).round() as usize;
@@ -487,7 +495,9 @@ fn decode_native(path: &Path, purpose: DecodePurpose) -> Result<DecodedAudio> {
             }
         }
         frame_count += frames;
-        if frame_count == frame_limit {
+        if frame_count == frame_limit
+            || (matches!(purpose, DecodePurpose::Key) && result.samples.len() >= sample_limit)
+        {
             break;
         }
     }
@@ -608,124 +618,6 @@ fn tempo(samples: &[f32], rate: f64, hint: f64) -> Option<(f64, f64)> {
     ))
 }
 
-fn offsets(length: usize, size: usize, maximum: usize) -> impl Iterator<Item = usize> {
-    let count = (length / size).min(maximum);
-    (0..count).map(move |index| (length - size) * index / count.saturating_sub(1).max(1))
-}
-
-fn centered(mut profile: [f32; 12]) -> [f32; 12] {
-    let mean = profile.iter().sum::<f32>() / 12.0;
-    profile.iter_mut().for_each(|value| *value -= mean);
-    let norm = profile
-        .iter()
-        .map(|value| value * value)
-        .sum::<f32>()
-        .sqrt();
-    if norm > 0.0 {
-        profile.iter_mut().for_each(|value| *value /= norm);
-    }
-    profile
-}
-
-fn musical_key(samples: &[f32], rate: f64) -> Option<(String, f64)> {
-    const WINDOW: usize = 8192;
-    const NAMES: [&str; 12] = [
-        "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B",
-    ];
-    const MAJOR: [f32; 12] = [
-        6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88,
-    ];
-    const MINOR: [f32; 12] = [
-        6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17,
-    ];
-    if samples.len() < 3 * WINDOW {
-        return None;
-    }
-    static FFT: LazyLock<Arc<dyn rustfft::Fft<f32>>> =
-        LazyLock::new(|| FftPlanner::new().plan_fft_forward(WINDOW));
-    static WEIGHTS: LazyLock<Vec<f32>> = LazyLock::new(|| {
-        (0..WINDOW)
-            .map(|index| (0.5 - 0.5 * (TAU * index as f64 / (WINDOW - 1) as f64).cos()) as f32)
-            .collect()
-    });
-    let mut spectrum = vec![Complex32::default(); WINDOW];
-    let mut mags = vec![0.0f32; WINDOW / 2];
-    let mut scratch = vec![Complex32::default(); FFT.get_inplace_scratch_len()];
-    let bin_hz = rate / WINDOW as f64;
-    let lower = ((55.0 / bin_hz).round() as usize).max(2);
-    let upper = ((1500.0 / bin_hz).round() as usize).min(WINDOW / 2 - 1);
-    if lower >= upper {
-        return None;
-    }
-    let mut chroma = [0.0; 12];
-    let mut usable = 0;
-    for offset in offsets(samples.len(), WINDOW, 12) {
-        for (output, (sample, weight)) in spectrum
-            .iter_mut()
-            .zip(samples[offset..offset + WINDOW].iter().zip(WEIGHTS.iter()))
-        {
-            *output = Complex32::new(sample * weight, 0.0);
-        }
-        FFT.process_with_scratch(&mut spectrum, &mut scratch);
-        for (magnitude, sample) in mags.iter_mut().zip(&spectrum) {
-            *magnitude = sample.norm();
-        }
-        let loudest = mags[lower..upper].iter().copied().fold(0.0, f32::max);
-        if loudest < WINDOW as f32 * 2.0 / 32768.0 {
-            continue;
-        }
-        let mut frame = [0.0; 12];
-        for index in lower..upper {
-            let [left, center, right] = [mags[index - 1], mags[index], mags[index + 1]];
-            if center <= left.max(right).max(loudest * 0.07) {
-                continue;
-            }
-            let fraction = 0.5 * (right - left) / (2.0 * center - left - right);
-            let midi =
-                69.0 + 12.0 * (((index as f64 + f64::from(fraction)) * bin_hz / 440.0).log2());
-            let nearest = midi.round();
-            if (midi - nearest).abs() <= 0.4 {
-                frame[(nearest as i32).rem_euclid(12) as usize] +=
-                    center * (1.0 - (midi - nearest).abs() as f32);
-            }
-        }
-        let energy = frame.iter().sum::<f32>();
-        if energy > 0.0
-            && frame
-                .iter()
-                .filter(|value| **value > energy * 0.025)
-                .count()
-                >= 2
-        {
-            for (value, note) in chroma.iter_mut().zip(frame) {
-                *value += note / energy;
-            }
-            usable += 1;
-        }
-    }
-    let floor = chroma.iter().sum::<f32>() * 0.035;
-    if usable < 3 || chroma.iter().filter(|value| **value > floor).count() < 3 {
-        return None;
-    }
-    let measured = centered(chroma);
-    let mut ranked = Vec::with_capacity(24);
-    for (mode, profile) in [("major", MAJOR), ("minor", MINOR)] {
-        for (root, name) in NAMES.iter().enumerate() {
-            let expected = centered(std::array::from_fn(|note| profile[(note + 12 - root) % 12]));
-            let score = measured
-                .iter()
-                .zip(expected)
-                .map(|(a, b)| a * b)
-                .sum::<f32>();
-            ranked.push((score, name, mode));
-        }
-    }
-    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let (score, name, mode) = ranked[0];
-    (score >= 0.72 && score - ranked[1].0 >= 0.045)
-        .then(|| (format!("{name} {mode}"), round(f64::from(score), 100.0)))
-}
-
 fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
     let fields = payload
         .get("reanalyze")
@@ -763,24 +655,38 @@ fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
             .as_ref()
             .map_or(default, |fields| fields.contains(&field))
     };
-    let bpm_wanted = wants("bpm", existing_bpm == 0.0);
-    let grid_wanted = wants("grid", array(&track["grid"]).is_empty());
-    let key_wanted = wants("key", track["key"].as_str().unwrap_or_default().is_empty());
-    let sample_seconds = if key_wanted {
-        KEY_SAMPLE_SECONDS
-    } else if bpm_wanted || grid_wanted {
-        TEMPO_SAMPLE_SECONDS
+    let missing_key_only = payload["missingKeyOnly"] == true;
+    ensure!(
+        !missing_key_only || fields.is_none(),
+        "Choose either missing keys or fields to re-analyze."
+    );
+    let bpm_wanted = !missing_key_only && wants("bpm", existing_bpm == 0.0);
+    let grid_wanted = !missing_key_only && wants("grid", array(&track["grid"]).is_empty());
+    let key_missing = track["key"].as_str().unwrap_or_default().trim().is_empty();
+    let key_wanted = wants("key", key_missing);
+    let key_only = missing_key_only || fields.as_deref() == Some(&["key"]);
+    let mut changes = json!({});
+    let audio = if key_only {
+        None
     } else {
-        0
+        let sample_seconds = if bpm_wanted || grid_wanted {
+            TEMPO_SAMPLE_SECONDS
+        } else {
+            0
+        };
+        let audio = decode(path, DecodePurpose::Analyze { sample_seconds })
+            .with_context(|| format!("Could not decode {} for audio analysis.", path.display()))?;
+        if let Some(waveform) = &audio.waveform {
+            changes["peaks"] = json!(waveform.overview());
+        }
+        if number(&track["duration"]).unwrap_or(0.0) == 0.0 {
+            changes["duration"] = json!(audio.duration);
+        }
+        Some(audio)
     };
-    let audio = decode(path, DecodePurpose::Analyze { sample_seconds })
-        .with_context(|| format!("Could not decode {} for audio analysis.", path.display()))?;
-    let waveform = audio
-        .waveform
-        .context("Audio analysis did not produce a waveform.")?;
-    let mut changes = json!({"peaks": waveform.overview()});
     let hint = if bpm_wanted { 0.0 } else { existing_bpm };
     if (bpm_wanted || grid_wanted)
+        && let Some(audio) = &audio
         && let Some((bpm, anchor)) = tempo(&audio.samples, audio.rate, hint)
     {
         if bpm_wanted {
@@ -791,19 +697,24 @@ fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
                 json!([{"time": anchor, "bpm": if hint > 0.0 { hint } else { bpm }, "beat": 1}]);
         }
     }
-    if number(&track["duration"]).unwrap_or(0.0) == 0.0 {
-        changes["duration"] = json!(audio.duration);
+    let mut key_error = None;
+    if key_wanted {
+        let mode = key_analysis::Mode::selected(lib)?;
+        match mode.detect(path) {
+            Ok(Some(key)) => changes["key"] = json!(key),
+            Ok(None) => {}
+            Err(error) if key_only => return Err(error),
+            Err(error) => key_error = Some(format!("{error:#}")),
+        }
     }
-    let mut confidence = None;
-    if key_wanted && let Some((key, score)) = musical_key(&audio.samples, audio.rate) {
-        changes["key"] = json!(key);
-        confidence = Some(score);
-    }
-    let unresolved: Vec<_> = fields
+    let mut unresolved: Vec<_> = fields
         .iter()
         .flatten()
         .filter(|&&field| changes.get(field).is_none())
         .collect();
+    if missing_key_only && key_wanted && changes.get("key").is_none() {
+        unresolved.push(&"key");
+    }
     let background =
         fields.is_none() && payload["background"] == true && payload["recordUndo"] != true;
     let (saved, committed) = lib.save_analysis_with_replacements(
@@ -812,15 +723,18 @@ fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
         signature,
         generation,
         &changes,
-        audio.duration,
+        audio.as_ref().map_or(0.0, |audio| audio.duration),
         RESOLUTION,
-        &waveform.bins,
+        audio
+            .as_ref()
+            .and_then(|audio| audio.waveform.as_ref())
+            .map_or(&[], |waveform| waveform.bins.as_slice()),
         background,
         fields.as_deref().map(|fields| (fields, &track)),
     )?;
     Ok(
         json!({"peaks": saved["peaks"], "bpm": saved["bpm"], "grid": saved["grid"], "duration": saved["duration"],
-        "key": saved["key"], "keyConfidence": confidence, "changes": committed, "unresolved": unresolved}),
+        "key": saved["key"], "keyConfidence": null, "keyError": key_error, "changes": committed, "unresolved": unresolved}),
     )
 }
 
@@ -1358,6 +1272,8 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
             Ok(Value::Object(specs))
         }
         "analyzeTrack" => analyze(lib, payload),
+        "keyAnalysisSettings" => key_analysis::settings(lib, None),
+        "setKeyAnalysisMode" => key_analysis::settings(lib, Some(&payload["mode"])),
         "loadDemo" => load_demo(lib, payload),
         "generateCues" | "previewCues" | "applyCuePreview" => generate_cues(lib, action, payload),
         "trackCover" => {
@@ -1502,6 +1418,49 @@ mod tests {
         assert_eq!(replaced["key"], "8A");
         lib.dispatch("undo", &json!({}))?;
         assert_eq!(lib.dispatch("getTrack", &json!({"id": id}))?["grid"], grid);
+        Ok(())
+    }
+
+    #[test]
+    fn fast_key_analysis_fills_only_missing_keys_without_rebuilding_waveforms() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let catalog = directory.path().join("catalog.sqlite");
+        let lib = Library::open(&catalog)?;
+        assert_eq!(
+            dispatch(&lib, "keyAnalysisSettings", &json!({}))?["mode"],
+            "fast"
+        );
+        assert!(dispatch(&lib, "setKeyAnalysisMode", &json!({"mode": "unknown"})).is_err());
+        dispatch(&lib, "setKeyAnalysisMode", &json!({"mode": "fast"}))?;
+        let file = directory.path().join("Track.wav");
+        write_demo(&file, 120, 45, 0)?;
+        lib.dispatch(
+            "importLibraryData",
+            &json!({"tracks": [{"path": file, "key": "8A", "bpm": 119}]}),
+        )?;
+        let state = lib.dispatch("state", &json!({}))?;
+        let id = &state["tracks"][0]["id"];
+        let existing = dispatch(
+            &lib,
+            "analyzeTrack",
+            &json!({"id": id, "missingKeyOnly": true}),
+        )?;
+        assert_eq!(existing["changes"], json!({}));
+        assert_eq!(existing["key"], "8A");
+        lib.dispatch("updateTrack", &json!({"id": id, "changes": {"key": ""}}))?;
+        let filled = dispatch(
+            &lib,
+            "analyzeTrack",
+            &json!({"id": id, "missingKeyOnly": true}),
+        )?;
+        assert!(
+            filled["key"]
+                .as_str()
+                .is_some_and(|key| key.ends_with(" major") || key.ends_with(" minor"))
+        );
+        assert_eq!(filled["bpm"], json!(119.0));
+        assert_eq!(filled["changes"], json!({"key": filled["key"]}));
+        assert!(lib.dispatch("getWaveform", &json!({"id": id}))?.is_null());
         Ok(())
     }
 

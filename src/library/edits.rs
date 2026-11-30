@@ -116,7 +116,31 @@ pub(super) fn edit_playlist(db: &Connection, action: &str, payload: &Value) -> R
                     "This endpoint edits regular playlists."
                 );
             }
-            let updated = playlist(db, payload.get("changes").unwrap_or(payload), Some(&old))?;
+            let mut values = payload.get("changes").unwrap_or(payload).clone();
+            if let Some(expected) = values.get("expectedOrder") {
+                ensure!(
+                    expected == &old["trackIds"],
+                    "Playlist order changed. Try again on the current order."
+                );
+            }
+            if values.get("addTrackIds").is_some() || values.get("removeTrackIds").is_some() {
+                ensure!(
+                    !truthy(&old["isFolder"]) && old["smartRules"].is_null(),
+                    "Choose a manual playlist."
+                );
+                let remove = unique_ids(optional_list(
+                    values.get("removeTrackIds"),
+                    "Tracks to remove",
+                )?)?;
+                let add = unique_ids(optional_list(values.get("addTrackIds"), "Tracks to add")?)?;
+                let mut ids = unique_ids(list(&old["trackIds"], "Track IDs")?)?;
+                let remove: HashSet<_> = remove.into_iter().collect();
+                ids.retain(|id| !remove.contains(id));
+                let mut present: HashSet<_> = ids.iter().copied().collect();
+                ids.extend(add.into_iter().filter(|id| present.insert(id)));
+                values["trackIds"] = json!(ids);
+            }
+            let updated = playlist(db, &values, Some(&old))?;
             if truthy(&old["isFolder"]) && !truthy(&updated["isFolder"]) {
                 ensure!(
                     !rows(db, Playlists)?

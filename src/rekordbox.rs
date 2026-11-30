@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet, hash_map::Entry},
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -288,10 +288,32 @@ fn apply(
         !plan.changes.is_empty() && payload["previewToken"] == preview_token(&plan.changes)?,
         "The metadata or matched tracks have changed. Refresh the preview."
     );
+    let excluded: HashSet<_> = match payload.get("excludeChangeIds") {
+        None => HashSet::new(),
+        Some(ids) => {
+            let ids = ids
+                .as_array()
+                .context("Review the excluded Rekordbox tracks.")?;
+            crate::library::unique_track_ids(ids)?.into_iter().collect()
+        }
+    };
+    let changes: Vec<_> = plan
+        .changes
+        .iter()
+        .filter(|change| !excluded.contains(change.id.as_str()))
+        .collect();
+    ensure!(
+        changes.len() + excluded.len() == plan.changes.len(),
+        "The excluded tracks have changed. Refresh the preview."
+    );
+    ensure!(
+        !changes.is_empty(),
+        "Choose at least one track change to sync."
+    );
     let backup_path =
         backup(path, directory).context("Could not back up the Rekordbox database.")?;
     check_closed()?;
-    for change in &plan.changes {
+    for change in &changes {
         ensure!(
             tx.execute(
                 "UPDATE djmdContent SET Rating = ?, Commnt = ? WHERE ID = ?",
@@ -301,7 +323,7 @@ fn apply(
         );
     }
     tx.commit()?;
-    Ok(json!({"updated": plan.changes.len(), "backup": backup_path}))
+    Ok(json!({"updated": changes.len(), "backup": backup_path}))
 }
 
 pub(crate) fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
@@ -402,8 +424,10 @@ mod tests {
             [],
         )?;
 
-        let result = apply(&path, &backups, &tracks, &payload, || Ok(()))?;
-        assert_eq!(result["updated"], 2);
+        let mut first_pass = payload.clone();
+        first_pass["excludeChangeIds"] = json!(["5"]);
+        let result = apply(&path, &backups, &tracks, &first_pass, || Ok(()))?;
+        assert_eq!(result["updated"], 1);
         let backup = PathBuf::from(result["backup"].as_str().context("Backup path missing")?);
         assert!(!fs::read(&backup)?.starts_with(b"SQLite format 3"));
         let saved = open_database(&backup, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -425,6 +449,15 @@ mod tests {
                 ),
                 1000
             )
+        );
+        let plan = preview(&db, &tracks)?;
+        assert_eq!(plan.changes.len(), 1);
+        assert_eq!(plan.changes[0].id, "5");
+        let mut second_pass = payload;
+        second_pass["previewToken"] = json!(preview_token(&plan.changes)?);
+        assert_eq!(
+            apply(&path, &backups, &tracks, &second_pass, || Ok(()))?["updated"],
+            1
         );
         let plan = preview(&db, &tracks)?;
         assert!(plan.changes.is_empty());

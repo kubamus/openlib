@@ -20,6 +20,9 @@ mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "$target_dir/$host_target/release/openlib" "$bundle/Contents/MacOS/OpenLib"
 cp assets/OpenLib.Info.plist "$bundle/Contents/Info.plist"
 cp ui/fonts/*-LICENSE.txt "$bundle/Contents/Resources/"
+mkdir -p "$bundle/Contents/Resources/key-analysis"
+cp scripts/setup-keymyna.sh scripts/keymyna.py "$bundle/Contents/Resources/key-analysis/"
+cp assets/models/drone-v2-LICENSE.txt "$bundle/Contents/Resources/"
 printf '%s' 'APPL????' > "$bundle/Contents/PkgInfo"
 
 if [ -n "${OPENLIB_ICON:-}" ]; then

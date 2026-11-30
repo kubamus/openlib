@@ -37,6 +37,7 @@ Object.defineProperty(window, 'openlib', {
     run: (action, payload = {}) => call('run', { action, payload }),
     pick: (options = {}) => call('pick', { options }),
     copyText: text => call('copyText', { text }),
+    revealFile: path => call('revealFile', { path }),
     audioURL: id => media + '/track/' + encodeURIComponent(id),
     coverURL: (id, stamp = '') => media + '/cover/' + encodeURIComponent(id) +
       (stamp ? '?v=' + encodeURIComponent(stamp) : ''),
