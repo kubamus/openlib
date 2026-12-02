@@ -1,0 +1,42 @@
+import { Theme } from "theme.slint";
+
+export component PaneHandle inherits Rectangle {
+    in property <string> label;
+    callback drag(length);
+    callback step(int);
+    callback commit();
+    callback reset();
+    width: 9px;
+    background: hit.pressed || hit.has-hover || arrows.has-focus ? Theme.accent.transparentize(0.58) : transparent;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-action-increment => { root.step(8); root.commit(); }
+    accessible-action-decrement => { root.step(-8); root.commit(); }
+    forward-focus: arrows;
+
+    arrows := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                root.step((event.text == Key.LeftArrow ? -1 : 1) * (event.modifiers.shift ? 24 : 8));
+                root.commit();
+                return accept;
+            }
+            if (event.text == Key.Home) { root.reset(); return accept; }
+            return reject;
+        }
+    }
+
+    hit := TouchArea {
+        mouse-cursor: col-resize;
+        moved => {
+            if (self.pressed) { root.drag(root.absolute-position.x + self.mouse-x); }
+        }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left) {
+                if (event.kind == PointerEventKind.down) { arrows.focus(); }
+                if (event.kind == PointerEventKind.up) { root.commit(); }
+            }
+        }
+        double-clicked => { root.reset(); }
+    }
+}

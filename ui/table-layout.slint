@@ -1,0 +1,145 @@
+import { CheckBox, ListView } from "std-widgets.slint";
+import { Theme, ActionButton, IconButton, Divider, Subtle, VectorIcon } from "theme.slint";
+
+export struct TrackColumn {
+    id: string,
+    label: string,
+    width: length,
+    numeric: bool,
+    flexible: bool,
+}
+
+export struct ColumnOption {
+    id: string,
+    label: string,
+    shown: bool,
+}
+
+export global TableLayout {
+    in property <[TrackColumn]> columns;
+    in property <[ColumnOption]> options;
+    in property <length> total-width;
+    in property <length> row-height: 36px;
+    in property <bool> editor-open;
+    in property <bool> compact;
+    in-out property <string> preview-column;
+    in-out property <length> preview-width;
+    in-out property <length> preview-original;
+
+    callback open-editor();
+    callback cancel-editor();
+    callback apply-editor();
+    callback reset-editor();
+    callback set-compact(bool);
+    callback set-visible(string, bool);
+    callback move-column(int, int);
+    pure callback drag-column(string) -> data-transfer;
+    callback can-drop-column(string, data-transfer) -> bool;
+    callback drop-column(string, bool, data-transfer);
+    callback resize-column(string, length);
+    callback viewport-changed(int, int);
+    callback deselect-visible();
+    pure callback cue-color(string, int) -> color;
+    pure callback cue-is-loop(string, int) -> bool;
+}
+
+export component TrackColumnEditor inherits Rectangle {
+    background: #000a;
+    accessible-role: groupbox;
+    accessible-label: "Track columns";
+    TouchArea { clicked => { TableLayout.cancel-editor(); } }
+    FocusScope {
+        init => { density.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { TableLayout.cancel-editor(); return accept; }
+            return reject;
+        }
+        Rectangle {
+            width: min(parent.width - 48px, 472px);
+            height: min(parent.height - 40px, 632px);
+            background: Theme.panel;
+            border-radius: 12px;
+            border-color: Theme.line;
+            border-width: 1px;
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text { text: "Track columns"; color: Theme.fg; font-size: 16px; font-weight: 650; }
+                Text {
+                    text: "Show the columns you need. Move a column with its arrows or drag its handle. Title stays first.";
+                    wrap: word-wrap;
+                    color: Theme.muted;
+                    font-size: 13px;
+                }
+                density := CheckBox {
+                    text: "Compact rows";
+                    checked: TableLayout.compact;
+                    toggled => { TableLayout.set-compact(self.checked); }
+                }
+                Divider {}
+                ListView {
+                    vertical-stretch: 1;
+                    for option[index] in TableLayout.options : Rectangle {
+                        width: parent.width;
+                        height: 39px;
+                        background: destination.has-drag ? Theme.selection : mod(index, 2) == 1 ? Theme.base : Theme.panel;
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 8px;
+                            spacing: 6px;
+                            CheckBox {
+                                text: option.label;
+                                checked: option.shown;
+                                horizontal-stretch: 1;
+                                toggled => { TableLayout.set-visible(option.id, self.checked); }
+                            }
+                            IconButton {
+                                icon: "arrow-up"; icon-size: 12px;
+                                description: "Move " + option.label + " up";
+                                enabled: index > 0;
+                                quiet: true;
+                                clicked => { TableLayout.move-column(index, -1); }
+                            }
+                            IconButton {
+                                icon: "arrow-down"; icon-size: 12px;
+                                description: "Move " + option.label + " down";
+                                enabled: index + 1 < TableLayout.options.length;
+                                quiet: true;
+                                clicked => { TableLayout.move-column(index, 1); }
+                            }
+                            Rectangle {
+                                width: 26px;
+                                VectorIcon {
+                                    name: "grip"; size: 14px; tint: Theme.muted;
+                                    x: (parent.width - 14px) / 2;
+                                    y: (parent.height - 14px) / 2;
+                                }
+                                DragArea {
+                                    allow-move: true;
+                                    data: TableLayout.drag-column(option.id);
+                                    TouchArea { mouse-cursor: grab; }
+                                }
+                            }
+                        }
+                        destination := DropArea {
+                            can-drop(event) => { return TableLayout.can-drop-column(option.id, event.data) ? DragAction.move : DragAction.none; }
+                            dropped(event) => {
+                                TableLayout.drop-column(option.id, event.position.y > 19px, event.data);
+                                return DragAction.move;
+                            }
+                        }
+                    }
+                }
+                Divider {}
+                HorizontalLayout {
+                    spacing: 8px;
+                    ActionButton { label: "Reset defaults"; quiet: true; clicked => { TableLayout.reset-editor(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    ActionButton { label: "Cancel"; clicked => { TableLayout.cancel-editor(); } }
+                    ActionButton { label: "Apply"; primary: true; clicked => { TableLayout.apply-editor(); } }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,273 @@
+import { Theme, ActionButton, IconButton, Subtle, Divider } from "theme.slint";
+
+export struct SpectrogramTick {
+    label: string,
+    fraction: float,
+}
+
+export global SpectrogramState {
+    in-out property <bool> open;
+    in property <bool> loading;
+    in property <string> title;
+    in property <string> specs;
+    in property <string> error;
+    in property <image> image;
+    in property <float> duration;
+    in property <float> max-khz;
+    in property <[SpectrogramTick]> freq-ticks;
+    in property <[string]> time-ticks;
+    callback close();
+}
+
+export component SpectrogramOverlay inherits Rectangle {
+    background: #000b;
+    accessible-role: groupbox;
+    accessible-label: SpectrogramState.title == "" ? "Track spectrogram" : "Spectrogram for " + SpectrogramState.title;
+
+    pure function format-time(seconds: float) -> string {
+        let ms = round(max(0, seconds) * 1000);
+        let mins = floor(ms / 60000);
+        let secs = floor(Math.mod(ms, 60000) / 1000);
+        let rem = Math.mod(ms, 1000);
+        return mins + ":" + (secs < 10 ? "0" : "") + secs + "." + (rem < 10 ? "00" : rem < 100 ? "0" : "") + rem;
+    }
+
+    pure function format-khz(khz: float) -> string {
+        let hundredths = round(max(0, khz) * 100);
+        let whole = floor(hundredths / 100);
+        let frac = Math.mod(hundredths, 100);
+        return whole + "." + (frac < 10 ? "0" : "") + frac + " kHz";
+    }
+
+    TouchArea {
+        clicked => { SpectrogramState.close(); }
+    }
+
+    Rectangle {
+        width: min(parent.width - 48px, 880px);
+        height: min(content.preferred-height, parent.height - 48px);
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: Theme.line;
+        background: Theme.panel;
+
+        TouchArea {}
+
+        content := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: SpectrogramState.title;
+                        color: Theme.fg;
+                        font-size: 16px;
+                        font-weight: 650;
+                        overflow: elide;
+                    }
+                    Subtle {
+                        text: SpectrogramState.specs != "" ? SpectrogramState.specs :
+                            SpectrogramState.loading ? "Analyzing frequency spectrum…" :
+                            "0–" + round(SpectrogramState.max-khz * 10) / 10 + " kHz frequency spectrum";
+                        font-size: 12px;
+                    }
+                }
+                IconButton {
+                    icon: "close"; icon-size: 13px;
+                    description: "Close spectrogram";
+                    quiet: true;
+                    clicked => { SpectrogramState.close(); }
+                }
+            }
+
+            Divider {}
+
+            if SpectrogramState.loading : Rectangle {
+                height: 300px;
+                border-radius: 8px;
+                background: #090a15;
+                border-width: 1px;
+                border-color: Theme.line;
+                Text {
+                    text: "Generating spectrogram…";
+                    color: Theme.muted;
+                    font-size: 14px;
+                    width: 100%;
+                    height: 100%;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    accessible-live-region: polite;
+                }
+            }
+
+            if !SpectrogramState.loading && SpectrogramState.error != "" : Rectangle {
+                height: 160px;
+                border-radius: 8px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.danger;
+                Text {
+                    text: SpectrogramState.error;
+                    color: Theme.danger;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    width: parent.width - 32px;
+                    x: 16px;
+                    height: 100%;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                    accessible-live-region: assertive;
+                }
+            }
+
+            if !SpectrogramState.loading && SpectrogramState.error == "" && SpectrogramState.image.width > 0 : VerticalLayout {
+                spacing: 6px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    // Y-axis frequency labels
+                    Rectangle {
+                        width: 52px;
+                        height: 300px;
+                        for tick in SpectrogramState.freq-ticks : Text {
+                            x: 0px;
+                            y: clamp(tick.fraction * parent.height - 7px, 0px, parent.height - 14px);
+                            width: parent.width;
+                            height: 14px;
+                            text: tick.label;
+                            color: Theme.muted;
+                            font-size: 11px;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // Main crisp spectrogram plot with interactive crosshair
+                    plot := Rectangle {
+                        horizontal-stretch: 1;
+                        height: 300px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        background: #090a15;
+                        clip: true;
+
+                        Image {
+                            width: 100%;
+                            height: 100%;
+                            source: SpectrogramState.image;
+                            image-fit: fill;
+                            image-rendering: pixelated;
+                        }
+
+                        // Subtle horizontal frequency reference gridlines
+                        for tick in SpectrogramState.freq-ticks : Rectangle {
+                            visible: tick.fraction > 0.01 && tick.fraction < 0.99;
+                            x: 0px;
+                            y: tick.fraction * parent.height;
+                            width: parent.width;
+                            height: 1px;
+                            background: #ffffff1c;
+                        }
+
+                        // Crosshair lines when hovering
+                        if hover.has-hover : Rectangle {
+                            x: hover.mouse-x;
+                            y: 0px;
+                            width: 1px;
+                            height: parent.height;
+                            background: #f5efe5aa;
+                        }
+                        if hover.has-hover : Rectangle {
+                            x: 0px;
+                            y: hover.mouse-y;
+                            width: parent.width;
+                            height: 1px;
+                            background: #f5efe5aa;
+                        }
+
+                        // Floating hover pill inside plot
+                        if hover.has-hover : Rectangle {
+                            property <float> hover-time: clamp(hover.mouse-x / max(plot.width, 1px), 0, 1) * SpectrogramState.duration;
+                            property <float> hover-khz: (1 - clamp(hover.mouse-y / max(plot.height, 1px), 0, 1)) * SpectrogramState.max-khz;
+                            property <string> readout: root.format-time(self.hover-time) + "  ·  " + root.format-khz(self.hover-khz);
+                            x: clamp(hover.mouse-x + 12px > plot.width - 156px ? hover.mouse-x - 156px : hover.mouse-x + 12px, 6px, plot.width - 156px);
+                            y: clamp(hover.mouse-y - 28px < 6px ? hover.mouse-y + 10px : hover.mouse-y - 28px, 6px, plot.height - 28px);
+                            width: 150px;
+                            height: 24px;
+                            border-radius: 5px;
+                            background: #141418ee;
+                            border-width: 1px;
+                            border-color: Theme.accent;
+                            Text {
+                                text: parent.readout;
+                                color: Theme.fg;
+                                font-size: 11px;
+                                font-weight: 600;
+                                width: 100%;
+                                height: 100%;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        hover := TouchArea {
+                            mouse-cursor: crosshair;
+                        }
+                    }
+                }
+
+                // X-axis time ticks aligned under plot
+                HorizontalLayout {
+                    padding-left: 60px;
+                    for tick[i] in SpectrogramState.time-ticks : Text {
+                        horizontal-stretch: 1;
+                        text: tick;
+                        color: Theme.muted;
+                        font-size: 11px;
+                        horizontal-alignment: i == 0 ? left : i == SpectrogramState.time-ticks.length - 1 ? right : center;
+                    }
+                }
+
+                // Legend bar + live readout footer
+                HorizontalLayout {
+                    padding-top: 4px;
+                    padding-left: 60px;
+                    spacing: 8px;
+                    Subtle { text: "−90 dBFS"; font-size: 11px; }
+                    Rectangle {
+                        width: 160px;
+                        height: 10px;
+                        y: (parent.height - 10px) / 2;
+                        border-radius: 3px;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        background: @linear-gradient(90deg, #090a15 0%, #2a246a 25%, #893378 50%, #e46a44 75%, #ffe794 100%);
+                    }
+                    Subtle { text: "0 dBFS"; font-size: 11px; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Subtle {
+                        font-size: 11px;
+                        text: hover.has-hover ?
+                            root.format-time(clamp(hover.mouse-x / max(plot.width, 1px), 0, 1) * SpectrogramState.duration)
+                            + " · " + root.format-khz((1 - clamp(hover.mouse-y / max(plot.height, 1px), 0, 1)) * SpectrogramState.max-khz)
+                            : "Hover over the plot to inspect exact time and frequency";
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                ActionButton {
+                    label: "Done";
+                    clicked => { SpectrogramState.close(); }
+                }
+            }
+        }
+    }
+}

@@ -84,6 +84,28 @@ impl Backend {
         }
     }
 
+    /// Returns the duplicate groups the user chose to keep in this catalog.
+    #[cfg(target_os = "macos")]
+    pub fn kept_duplicate_groups(&self) -> Result<Option<std::collections::BTreeSet<String>>> {
+        self.inner
+            .library
+            .get_setting("duplicateKeepBoth.v1")?
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    /// Persists the duplicate review decisions alongside this catalog.
+    #[cfg(target_os = "macos")]
+    pub fn save_kept_duplicate_groups(
+        &self,
+        groups: &std::collections::BTreeSet<String>,
+    ) -> Result<()> {
+        self.inner
+            .library
+            .set_setting("duplicateKeepBoth.v1", &serde_json::to_value(groups)?)
+    }
+
     pub fn track_path(&self, id: &str) -> Result<PathBuf> {
         self.inner.library.track_path(id)
     }

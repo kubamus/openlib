@@ -30,35 +30,47 @@ pub(super) const NUMBER_FIELDS: &[&str] = &[
     "bitrate",
 ];
 const ARRAY_FIELDS: &[&str] = &["cues", "grid", "tags", "peaks", "waveform"];
+const DEFAULT_COLUMNS: &[&str] = &[
+    "artist", "bpm", "key", "rating", "tags", "cueCount", "genre", "duration",
+];
 const COLUMNS: &[&str] = &[
-    "artist", "cueCount", "bpm", "key", "genre", "duration", "rating", "tags", "album", "year",
-    "comment", "label", "remixer", "addedAt",
+    "artist",
+    "bpm",
+    "key",
+    "rating",
+    "tags",
+    "cueCount",
+    "genre",
+    "duration",
+    "album",
+    "albumArtist",
+    "year",
+    "comment",
+    "label",
+    "remixer",
+    "composer",
+    "grouping",
+    "mix",
+    "trackNumber",
+    "addedAt",
+    "audioSpecs",
 ];
 
 pub(super) type Vocabulary = BTreeMap<String, String>;
 pub(super) type Object = Map<String, Value>;
+
+pub const AUDIO_EXTENSIONS: &[&str] = &[
+    "aac", "aif", "aiff", "alac", "flac", "m4a", "mp3", "mp4", "ogg", "opus", "wav", "wave", "wma",
+];
 
 pub fn is_audio(path: impl AsRef<Path>) -> bool {
     path.as_ref()
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "aac"
-                    | "aif"
-                    | "aiff"
-                    | "alac"
-                    | "flac"
-                    | "m4a"
-                    | "mp3"
-                    | "mp4"
-                    | "ogg"
-                    | "opus"
-                    | "wav"
-                    | "wave"
-                    | "wma"
-            )
+            AUDIO_EXTENSIONS
+                .iter()
+                .any(|allowed| ext.eq_ignore_ascii_case(allowed))
         })
 }
 
@@ -375,7 +387,7 @@ pub(super) fn table_preferences(raw: &Value) -> Value {
         .iter()
         .filter(|&&column| {
             requested.as_ref().map_or_else(
-                || COLUMNS[..6].contains(&column),
+                || DEFAULT_COLUMNS.contains(&column),
                 |set| set.contains(column),
             )
         })
@@ -386,7 +398,18 @@ pub(super) fn table_preferences(raw: &Value) -> Value {
     } else {
         "default"
     };
-    json!({"visible": visible, "order": order, "density": density})
+    let widths = std::iter::once("title")
+        .chain(COLUMNS.iter().copied())
+        .filter_map(|column| {
+            let width = raw["widths"][column].as_f64()?;
+            let minimum = if column == "title" { 128.0 } else { 48.0 };
+            Some((
+                column.to_owned(),
+                json!(width.round().clamp(minimum, 2400.0) as u16),
+            ))
+        })
+        .collect::<Object>();
+    json!({"visible": visible, "order": order, "density": density, "widths": widths})
 }
 
 pub(super) const RULE_OPERATORS: &[&str] = &[

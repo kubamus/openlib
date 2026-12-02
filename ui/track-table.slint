@@ -1,0 +1,627 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, Subtle, VectorIcon, VinylSleeve } from "theme.slint";
+import { Workspace, TrackRow } from "workspace-data.slint";
+import { Deck } from "deck.slint";
+import { TableLayout, TrackColumn } from "table-layout.slint";
+
+component SelectionBox inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> mixed;
+    in property <string> label;
+    callback activated();
+
+    accessible-role: checkbox;
+    accessible-label: root.mixed ? root.label + " (partially selected)" : root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.activated(); }
+    forward-focus: focus;
+
+    Rectangle {
+        width: 14px; height: 14px;
+        border-width: 1px; border-radius: 3px;
+        border-color: root.checked || root.mixed || press.has-hover || focus.has-focus ? Theme.accent : #6b6b68;
+        background: root.checked || root.mixed ? Theme.accent : transparent;
+        if root.checked || root.mixed : VectorIcon {
+            x: 1px; y: 1px;
+            size: 12px;
+            name: root.checked ? "check" : "minus";
+            tint: Theme.ink;
+        }
+    }
+    press := TouchArea { mouse-cursor: pointer; clicked => { root.activated(); } }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { root.activated(); return accept; }
+            return reject;
+        }
+    }
+}
+
+component ColumnHeader inherits Rectangle {
+    in property <TrackColumn> column;
+    private property <bool> active: Workspace.sort-field == root.column.id;
+    private property <length> minimum: root.column.id == "title" ? 140px : 48px;
+    accessible-role: button;
+    accessible-label: "Sort by " + root.column.label + (root.active ? (Workspace.sort-descending ? ", sorted descending" : ", sorted ascending") : "");
+    accessible-action-default => { Workspace.sort(root.column.id); }
+    background: touch.has-hover || sort-focus.has-focus ? Theme.hover : transparent;
+    forward-focus: sort-focus;
+
+    Text {
+        x: 6px; width: max(0px, root.width - 14px); height: parent.height;
+        text: root.column.label + (root.active ? (Workspace.sort-descending ? " ↓" : " ↑") : "");
+        color: root.active ? Theme.accent : Theme.faint;
+        font-size: 11.5px; font-weight: 500;
+        vertical-alignment: center;
+        horizontal-alignment: root.column.numeric ? right : left;
+        overflow: elide;
+    }
+    touch := TouchArea {
+        width: parent.width - 8px; x: 0px;
+        mouse-cursor: pointer;
+        clicked => { Workspace.sort(root.column.id); }
+    }
+    sort-focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { Workspace.sort(root.column.id); return accept; }
+            return reject;
+        }
+    }
+    Rectangle {
+        x: parent.width - 8px; width: 8px;
+        accessible-role: button;
+        accessible-label: "Resize " + root.column.label + " (arrow keys)";
+        accessible-action-default => { resize-focus.focus(); }
+        forward-focus: resize-focus;
+        Rectangle {
+            x: 3px; y: 6px; width: 1px;
+            height: parent.height - 12px;
+            background: handle.has-hover || handle.pressed || resize-focus.has-focus ? Theme.accent : #94a3b847;
+        }
+        resize-focus := FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                    let step = event.modifiers.shift ? 24px : 8px;
+                    let movement = event.text == Key.LeftArrow ? -step : step;
+                    TableLayout.resize-column(root.column.id, (root.width + movement).clamp(root.minimum, 2400px));
+                    return accept;
+                }
+                if (event.text == Key.Home) { TableLayout.resize-column(root.column.id, 0px); return accept; }
+                return reject;
+            }
+        }
+        handle := TouchArea {
+            property <length> origin-x;
+            property <length> initial-width;
+            mouse-cursor: col-resize;
+            pointer-event(event) => {
+                if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                    self.origin-x = self.absolute-position.x + self.mouse-x;
+                    self.initial-width = root.width;
+                    resize-focus.focus();
+                }
+                if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                    if (TableLayout.preview-column == root.column.id) {
+                        let width = TableLayout.preview-width;
+                        TableLayout.preview-column = "";
+                        if (event.kind == PointerEventKind.up) { TableLayout.resize-column(root.column.id, width); }
+                    }
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    let delta = self.absolute-position.x + self.mouse-x - self.origin-x;
+                    if (TableLayout.preview-column != root.column.id) {
+                        TableLayout.preview-original = root.column.width;
+                        TableLayout.preview-column = root.column.id;
+                    }
+                    TableLayout.preview-width = (self.initial-width + delta).clamp(root.minimum, 2400px);
+                }
+            }
+            double-clicked => { TableLayout.resize-column(root.column.id, 0px); }
+        }
+    }
+    Tooltip { text: @markdown("Click to sort by \{root.column.label}. Drag the right edge to resize."); }
+    ContextMenuArea {
+        Menu {
+            MenuItem { title: "Track columns…"; activated => { TableLayout.open-editor(); } }
+            MenuItem { title: "Reset column width"; activated => { TableLayout.resize-column(root.column.id, 0px); } }
+        }
+    }
+}
+
+component RowCell inherits Rectangle {
+    in property <TrackRow> track;
+    in property <TrackColumn> column;
+    in property <int> index;
+    in property <bool> playing;
+    private property <length> art-size: TableLayout.row-height <= 30px ? 22px : 28px;
+    private property <string> value:
+        root.column.id == "title" ? root.track.title :
+        root.column.id == "artist" ? root.track.artist :
+        root.column.id == "bpm" ? root.track.bpm :
+        root.column.id == "key" ? root.track.key :
+        root.column.id == "duration" ? root.track.duration :
+        root.column.id == "genre" ? root.track.genre :
+        root.column.id == "rating" ? root.track.rating :
+        root.column.id == "tags" ? root.track.tags :
+        root.column.id == "album" ? root.track.album :
+        root.column.id == "albumArtist" ? root.track.album-artist :
+        root.column.id == "year" ? root.track.year :
+        root.column.id == "comment" ? root.track.comment :
+        root.column.id == "label" ? root.track.label :
+        root.column.id == "remixer" ? root.track.remixer :
+        root.column.id == "composer" ? root.track.composer :
+        root.column.id == "grouping" ? root.track.grouping :
+        root.column.id == "mix" ? root.track.mix :
+        root.column.id == "trackNumber" ? root.track.track-number :
+        root.column.id == "addedAt" ? root.track.added-at :
+        root.column.id == "audioSpecs" ? root.track.audio-specs : "";
+    private property <bool> quick-edit: root.column.id == "rating" || root.column.id == "tags";
+    private property <string> tip: root.column.id == "cueCount" ?
+        (root.track.cue-count > 0 ? "\{root.track.cue-count} cues/loops" : "") :
+        (root.value == "—" ? "" : root.value);
+    function edit() {
+        Workspace.context-command(root.index, root.column.id == "rating" ? "rate-track" : "tags-track");
+    }
+    clip: true;
+
+    if root.tip != "" : Tooltip {
+        Rectangle {
+            background: Theme.over;
+            border-color: Theme.line;
+            border-width: 1px;
+            border-radius: 5px;
+            VerticalLayout {
+                padding: 7px;
+                Text { text: root.tip; color: Theme.fg; font-size: 12px; max-width: 400px; wrap: word-wrap; }
+            }
+        }
+    }
+
+    // Title cell with 28x28 (or 22x22) cover art thumbnail, subtle 5px analyzed dot, title, and Missing/New pills
+    if root.column.id == "title" : HorizontalLayout {
+        padding-left: 4px; padding-right: 8px;
+        spacing: 8px;
+        // Cover art thumbnail or concentric vinyl sleeve fallback
+        Rectangle {
+            width: root.art-size;
+            height: root.art-size;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            background: Theme.well;
+            clip: true;
+            if root.track.has-cover : Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.track.cover;
+                image-fit: cover;
+            }
+            if !root.track.has-cover : VinylSleeve {
+                width: parent.width;
+                height: parent.height;
+            }
+        }
+        if root.track.analyzed && !root.track.missing : Rectangle {
+            width: 5px; height: 5px;
+            y: (parent.height - 5px) / 2;
+            border-radius: 2.5px;
+            background: Theme.accent.transparentize(0.22);
+        }
+        Text {
+            horizontal-stretch: 1; min-width: 24px;
+            text: root.track.title;
+            color: root.playing || root.track.selected ? Theme.accent : Theme.fg;
+            font-size: 12.5px;
+            font-weight: 550;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        if root.track.missing : Rectangle {
+            width: miss-lbl.preferred-width + 12px;
+            height: 17px;
+            y: (parent.height - 17px) / 2;
+            border-radius: 8.5px;
+            background: #ffb0aa29;
+            miss-lbl := Text {
+                text: "Missing"; color: Theme.danger; font-size: 10px; font-weight: 650;
+                width: parent.width; height: parent.height;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+        if root.track.incoming && !root.track.missing : Rectangle {
+            width: new-lbl.preferred-width + 12px;
+            height: 17px;
+            y: (parent.height - 17px) / 2;
+            border-radius: 8.5px;
+            background: Theme.accent-dim;
+            new-lbl := Text {
+                text: "New"; color: Theme.accent; font-size: 10px; font-weight: 650;
+                width: parent.width; height: parent.height;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+    }
+
+    // Key cell rendered as an auto-clamped pill badge (style.css:1118-1132)
+    if root.column.id == "key" : HorizontalLayout {
+        padding-left: 6px; padding-right: 6px;
+        alignment: start;
+        if root.value == "" || root.value == "—" : Text {
+            text: "—"; color: Theme.dim; font-size: 12px; vertical-alignment: center;
+        }
+        if root.value != "" && root.value != "—" : Rectangle {
+            width: min(key-text.preferred-width + 14px, max(24px, root.width - 12px));
+            height: 20px;
+            y: (parent.height - 20px) / 2;
+            border-radius: 10px;
+            background: #ffffff13;
+            border-width: 1px;
+            border-color: #ffffff14;
+            clip: true;
+            key-text := Text {
+                x: 6px;
+                width: max(0px, parent.width - 12px);
+                height: parent.height;
+                text: root.value;
+                color: Theme.fg;
+                font-size: 11.5px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+
+    // Rating column: crisp vector stars (never emoji or mismatched glyphs!)
+    if root.column.id == "rating" : HorizontalLayout {
+        padding-left: 6px; padding-right: 8px;
+        alignment: end;
+        spacing: 2px;
+        if root.track.rating-value == 0 : Text {
+            text: "—"; color: Theme.dim; font-size: 12px; vertical-alignment: center;
+        }
+        if root.track.rating-value > 0 : HorizontalLayout {
+            spacing: 2px;
+            for s in 5 : VectorIcon {
+                y: (parent.height - 11px) / 2;
+                size: 11px;
+                name: s < root.track.rating-value ? "star-filled" : "star-outline";
+                tint: s < root.track.rating-value ? Theme.warm : Theme.dim;
+            }
+        }
+    }
+
+    // Standard text cells (Artist, BPM, Tags, Genre, Duration, etc.)
+    if root.column.id != "cueCount" && root.column.id != "title" && root.column.id != "key" && root.column.id != "rating" : Text {
+        x: 6px; width: max(0px, root.width - 14px); height: parent.height;
+        text: root.value == "" ? "—" : root.value;
+        color: root.value == "" || root.value == "—" ? Theme.dim : Theme.muted;
+        font-size: 12.5px;
+        font-weight: 400;
+        overflow: elide;
+        vertical-alignment: center;
+        horizontal-alignment: root.column.numeric ? right : left;
+    }
+
+    // Hot Cues column: 8x8 colored pips (rounded squares for cues, circles for loops — style.css:1094-1104)
+    if root.column.id == "cueCount" : HorizontalLayout {
+        padding-left: 6px;
+        spacing: 3.5px;
+        alignment: start;
+        if root.track.cue-count == 0 : Text {
+            text: "—"; color: Theme.dim; font-size: 12px; vertical-alignment: center;
+        }
+        for pip in min(root.track.cue-count, 6) : Rectangle {
+            private property <bool> is-loop: TableLayout.cue-is-loop(root.track.cue-loops, pip);
+            width: 8px; height: 8px;
+            y: (parent.height - 8px) / 2;
+            border-radius: self.is-loop ? 4px : 2px;
+            background: TableLayout.cue-color(root.track.cue-colors, pip);
+        }
+        if root.track.cue-count > 6 : Text {
+            text: "+\{root.track.cue-count - 6}";
+            font-size: 10.5px;
+            color: Theme.faint;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.quick-edit : Rectangle {
+        forward-focus: qe-focus;
+        accessible-role: button;
+        accessible-label: "Edit " + root.column.label + " for " + root.track.title;
+        accessible-action-default => { root.edit(); }
+        background: quick.has-hover || qe-focus.has-focus ? #ffffff0d : transparent;
+        qe-focus := FocusScope {
+            key-pressed(event) => {
+                if (event.text == " " || event.text == Key.Return) { root.edit(); return accept; }
+                return reject;
+            }
+        }
+        quick := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.edit(); }
+        }
+    }
+}
+
+component RowPlayButton inherits Rectangle {
+    in property <int> index;
+    in property <bool> playing;
+    in property <bool> missing;
+    forward-focus: play-focus;
+    accessible-role: button;
+    accessible-label: root.missing ? "Relink missing audio file" : root.playing ? "Play or pause track" : "Play track";
+    accessible-action-default => { root.activate(); }
+
+    function activate() {
+        if (root.missing) { Workspace.context-command(root.index, "relink"); }
+        else if (root.playing) { Deck.toggle(); }
+        else { Workspace.play(root.index); }
+    }
+
+    Rectangle {
+        width: 26px; height: 26px;
+        x: (parent.width - 26px) / 2;
+        y: (parent.height - 26px) / 2;
+        border-radius: 3px;
+        background: root.playing ? Theme.accent-dim : hit.has-hover ? Theme.hover : transparent;
+        VectorIcon {
+            x: (parent.width - 11px) / 2;
+            y: (parent.height - 11px) / 2;
+            size: 11px;
+            name: root.missing ? "alert" : root.playing && Deck.playing ? "pause" : "play";
+            tint: root.missing ? Theme.danger : root.playing || hit.has-hover ? Theme.accent : Theme.faint;
+        }
+    }
+    play-focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { root.activate(); return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activate(); }
+    }
+}
+
+component RowContent inherits HorizontalLayout {
+    in property <TrackRow> track;
+    in property <int> index;
+    in property <length> flex-space;
+    padding-right: 10px;
+    Rectangle { width: 32px; }
+    Rectangle { width: 32px; }
+    for column in TableLayout.columns : RowCell {
+        track: root.track;
+        index: root.index;
+        column: column;
+        playing: Deck.track-id == root.track.id;
+        width: TableLayout.preview-column == column.id ? TableLayout.preview-width :
+            column.width + (column.flexible ? root.flex-space : 0px);
+    }
+}
+
+export component TrackTable inherits Rectangle {
+    in property <bool> wide;
+    background: Theme.base;
+    forward-focus: table-focus;
+    private property <length> needed-width: TableLayout.total-width +
+        (TableLayout.preview-column != "" ? TableLayout.preview-width - TableLayout.preview-original : 0px);
+    private property <length> content-width: max(list.visible-width, root.needed-width);
+    private property <length> flex-space: max(0px, list.visible-width - root.needed-width);
+    private property <int> first-row: max(0, floor(-list.content-y / TableLayout.row-height) - 6);
+    private property <int> last-row: root.first-row + ceil(list.visible-height / TableLayout.row-height) + 12;
+    changed content-width => {
+        if (list.content-x < list.visible-width - root.content-width) {
+            list.content-x = list.visible-width - root.content-width;
+        }
+    }
+    changed first-row => { TableLayout.viewport-changed(root.first-row, root.last-row); }
+    changed last-row => { TableLayout.viewport-changed(root.first-row, root.last-row); }
+
+    public function reset-scroll() { list.content-y = 0px; }
+    public function activate() { table-focus.focus(); }
+    public function reveal-cursor() {
+        let start = Workspace.cursor-index * TableLayout.row-height;
+        let bottom = start + TableLayout.row-height;
+        if (Workspace.cursor-index >= 0) {
+            if (start < -list.content-y) {
+                list.content-y = -start;
+            } else if (bottom > -list.content-y + list.visible-height) {
+                list.content-y = list.visible-height - bottom;
+            }
+        }
+    }
+
+    table-focus := FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.alt && (event.text == Key.UpArrow || event.text == Key.DownArrow) && Workspace.manual-playlist) {
+                Workspace.command(event.text == Key.UpArrow ? "playlist-up" : "playlist-down");
+                return accept;
+            }
+            if (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+                Workspace.move-cursor(event.text == Key.DownArrow ? 1 : -1, event.modifiers.shift);
+                root.reveal-cursor();
+                return accept;
+            }
+            if (event.text == Key.PageDown || event.text == Key.PageUp) {
+                let page = max(1, floor(list.visible-height / TableLayout.row-height) - 1);
+                Workspace.move-cursor(event.text == Key.PageDown ? page : -page, event.modifiers.shift);
+                root.reveal-cursor();
+                return accept;
+            }
+            if (event.text == Key.Home || event.text == Key.End) {
+                let jump = Workspace.tracks.length;
+                Workspace.move-cursor(event.text == Key.End ? jump : -jump, event.modifiers.shift);
+                root.reveal-cursor();
+                return accept;
+            }
+            if (event.text == Key.F2 && Workspace.cursor-index >= 0) {
+                Workspace.command("inspect");
+                return accept;
+            }
+            if (event.text == Key.Return && Workspace.cursor-index >= 0) {
+                Workspace.play(Workspace.cursor-index);
+                return accept;
+            }
+            if (event.text == " " && !event.repeat) {
+                if (Workspace.cursor-index >= 0) {
+                    if (Deck.track-id == Workspace.tracks[Workspace.cursor-index].id) { Deck.toggle(); }
+                    else { Workspace.play(Workspace.cursor-index); }
+                } else {
+                    Deck.toggle();
+                }
+                return accept;
+            }
+            if ((event.modifiers.control || event.modifiers.meta) && (event.text == "a" || event.text == "A")) {
+                Workspace.command("select-all");
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            padding-left: 7px; padding-right: 7px;
+            Rectangle {
+                height: 30px;
+                background: Theme.base;
+                clip: true;
+                HorizontalLayout {
+                    x: list.content-x;
+                    width: root.content-width;
+                    padding-right: 10px;
+                    SelectionBox {
+                        width: 32px;
+                        checked: Workspace.tracks.length > 0 && Workspace.selection-count - Workspace.hidden-selection-count == Workspace.tracks.length;
+                        mixed: Workspace.selection-count - Workspace.hidden-selection-count > 0 && !self.checked;
+                        label: self.checked ? "Deselect visible tracks" : "Select visible tracks";
+                        activated => { if (self.checked) { TableLayout.deselect-visible(); } else { Workspace.command("select-all"); } }
+                    }
+                    Rectangle { width: 32px; }
+                    for column in TableLayout.columns : ColumnHeader {
+                        column: column;
+                        width: TableLayout.preview-column == column.id ? TableLayout.preview-width :
+                            column.width + (column.flexible ? root.flex-space : 0px);
+                    }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+            }
+
+            list := ListView {
+                vertical-stretch: 1;
+                content-width: root.content-width;
+                for track[index] in Workspace.tracks : row := Rectangle {
+                    private property <bool> is-playing: Deck.track-id == track.id;
+                    private property <bool> drop-after;
+                    width: root.content-width;
+                    height: TableLayout.row-height;
+                    background: track-drop.has-drag ? Theme.hover : track.selected ? Theme.selection : touch.has-hover ? Theme.hover : Theme.base;
+                    accessible-role: list-item;
+                    accessible-label: track.title + ", " + track.artist + (track.cue-count > 0 ? ", " + track.cue-count + " cues" : "");
+                    accessible-item-index: index;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: track.selected;
+                    accessible-action-default => { Workspace.select(index, false, false); }
+
+                    // 3px left accent bar on currently playing track (style.css:1010-1012)
+                    Rectangle {
+                        width: 3px; x: 0px;
+                        background: row.is-playing ? Theme.accent : transparent;
+                    }
+                    // Subtle bottom row hairline (rgba(255,255,255,0.045))
+                    Rectangle {
+                        height: 1px; y: parent.height - 1px;
+                        background: #ffffff0c;
+                    }
+                    // Before/After drag-reorder insertion indicator lines
+                    if track-drop.has-drag && !row.drop-after : Rectangle {
+                        y: 0px; height: 2px; width: parent.width; background: Theme.accent;
+                    }
+                    if track-drop.has-drag && row.drop-after : Rectangle {
+                        y: parent.height - 2px; height: 2px; width: parent.width; background: Theme.accent;
+                    }
+                    DragArea {
+                        enabled: !Workspace.busy;
+                        allow-copy: true;
+                        allow-move: true;
+                        data: Workspace.transfer-for-track(track.id, 0);
+                        touch := TouchArea {
+                            property <bool> preserve-selection;
+                            mouse-cursor: pointer;
+                            pointer-event(event) => {
+                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                    table-focus.focus();
+                                    self.preserve-selection = track.selected && Workspace.selection-count > 1
+                                        && !event.modifiers.shift && !event.modifiers.meta && !event.modifiers.control;
+                                    if (!self.preserve-selection) {
+                                        Workspace.select(index, event.modifiers.shift, event.modifiers.meta || event.modifiers.control);
+                                    }
+                                }
+                            }
+                            clicked => { if (self.preserve-selection) { Workspace.select(index, false, false); } }
+                            double-clicked => { Workspace.play(index); }
+                            RowContent { track: track; index: index; flex-space: root.flex-space; }
+                        }
+                    }
+                    SelectionBox {
+                        x: 0px; width: 32px;
+                        checked: track.selected;
+                        label: (self.checked ? "Deselect " : "Select ") + track.title;
+                        activated => { Workspace.select(index, false, true); }
+                    }
+                    RowPlayButton {
+                        x: 32px; width: 32px;
+                        index: index; missing: track.missing; playing: row.is-playing;
+                    }
+                    track-drop := DropArea {
+                        enabled: Workspace.manual-playlist && Workspace.sort-field == "" && Workspace.query == "" && !Workspace.filters-active && !Workspace.busy;
+                        can-drop(event) => {
+                            row.drop-after = event.position.y > TableLayout.row-height / 2;
+                            return Workspace.can-reorder-track(track.id, event.data) ? DragAction.move : DragAction.none;
+                        }
+                        dropped(event) => {
+                            Workspace.drop-on-track(track.id, event.position.y > TableLayout.row-height / 2, event.data);
+                            return DragAction.move;
+                        }
+                    }
+                    ContextMenuArea {
+                        Menu {
+                            MenuItem {
+                                title: row.is-playing && Deck.playing ? "Pause" : "Play";
+                                enabled: !track.missing;
+                                activated => { if (row.is-playing && Deck.playing) { Deck.toggle(); } else { Workspace.play(index); } }
+                            }
+                            MenuItem { title: "Load in deck"; enabled: !track.missing; activated => { Workspace.context-command(index, "load-deck"); } }
+                            MenuItem { title: "Track details"; activated => { Workspace.context-command(index, "inspect"); } }
+                            MenuSeparator {}
+                            MenuItem { title: "Play next"; enabled: !track.missing; activated => { Workspace.context-command(index, "play-next"); } }
+                            MenuItem { title: "Add to queue"; enabled: !track.missing; activated => { Workspace.context-command(index, "queue"); } }
+                            MenuItem { title: "Add to playlist…"; activated => { Workspace.context-command(index, "add-to-playlist"); } }
+                            if Workspace.manual-playlist : MenuItem { title: "Remove from this playlist"; activated => { Workspace.context-command(index, "playlist-remove"); } }
+                            MenuSeparator {}
+                            MenuItem { title: "Bulk edit…"; activated => { Workspace.context-command(index, "bulk-edit"); } }
+                            MenuItem { title: "Tag tracks…"; activated => { Workspace.context-command(index, "tag-selection"); } }
+                            MenuItem { title: "Analyze tracks…"; enabled: !track.missing; activated => { Workspace.context-command(index, "analyze"); } }
+                            MenuItem { title: "Find mixable tracks…"; activated => { Workspace.context-command(index, "workflow:mixable"); } }
+                            MenuItem { title: "View spectrogram"; enabled: !track.missing; activated => { Workspace.context-command(index, "spectrogram"); } }
+                            MenuItem { title: "Write audio tags…"; enabled: !track.missing; activated => { Workspace.context-command(index, "workflow:file-tags"); } }
+                            MenuItem { title: "Organize audio files…"; enabled: !track.missing; activated => { Workspace.context-command(index, "workflow:organize"); } }
+                            MenuItem { title: "Copy titles"; activated => { Workspace.context-command(index, "copy-titles"); } }
+                            MenuSeparator {}
+                            MenuItem { title: "Reveal in Finder"; enabled: !track.missing; activated => { Workspace.context-command(index, "reveal"); } }
+                            MenuItem { title: "Copy path"; activated => { Workspace.context-command(index, "copy-track-path"); } }
+                            MenuItem { title: "Relink audio…"; enabled: track.missing; activated => { Workspace.context-command(index, "relink"); } }
+                            MenuItem { title: Workspace.view == "archive" ? "Restore to library" : "Archive from library"; activated => { Workspace.context-command(index, "archive"); } }
+                            MenuItem { title: "Remove from library…"; activated => { Workspace.context-command(index, "delete-tracks"); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

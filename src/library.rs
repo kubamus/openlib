@@ -22,7 +22,7 @@ pub(crate) use values::public_track;
 pub(crate) use values::signature_from_metadata;
 pub(crate) use values::unique_ids as unique_track_ids;
 use values::*;
-pub use values::{FileSignature, file_signature, is_audio, path};
+pub use values::{AUDIO_EXTENSIONS, FileSignature, file_signature, is_audio, path};
 
 const TAG_VOCABULARY: &str = "tagVocabulary";
 const TABLE_PREFERENCES: &str = "tablePreferences";
@@ -454,9 +454,12 @@ impl Library {
                 }
                 Ok(Value::Array(tracks))
             }
-            "getTablePreferences" => Ok(table_preferences(
-                &self.get_setting(TABLE_PREFERENCES)?.unwrap_or_default(),
-            )),
+            "getTablePreferences" => {
+                let stored = self.get_setting(TABLE_PREFERENCES)?;
+                let mut preferences = table_preferences(stored.as_ref().unwrap_or(&Value::Null));
+                preferences["configured"] = json!(stored.is_some());
+                Ok(preferences)
+            }
             "setTablePreferences" => {
                 let prefs = table_preferences(payload);
                 self.set_setting(TABLE_PREFERENCES, &prefs)?;

@@ -1,0 +1,2594 @@
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet, VecDeque},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, ensure};
+use openlib::Backend;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+
+use super::{
+    Deck, EditorField, MainWindow, MarkerRow, NavigationRow, TrackRow, Workflows, Workspace,
+    actions::Form, jobs::Jobs, playback::Playback, workflows,
+};
+
+const METADATA: &[(&str, &str, &str)] = &[
+    ("title", "Title", "Track title"),
+    ("artist", "Artist", "Artist name"),
+    ("album", "Album", "Album or release"),
+    ("genre", "Genre", "e.g. House"),
+    ("bpm", "BPM", "e.g. 124"),
+    ("key", "Musical key", "e.g. 8A"),
+    ("rating", "Rating", "Whole stars from 1 to 5"),
+    ("tags", "Tags", "Separate tags with commas"),
+    ("comment", "Comment", "Production or set notes"),
+];
+
+#[derive(Default)]
+pub(super) struct Catalog {
+    pub tracks: Vec<Value>,
+    pub playlists: Vec<Value>,
+    index: HashMap<String, usize>,
+    search: RefCell<HashMap<String, String>>,
+    pub history: Vec<Value>,
+    pub tag_names: Vec<String>,
+    pub can_undo: bool,
+}
+
+impl Catalog {
+    fn new(snapshot: &Value) -> Self {
+        let tracks = array(&snapshot["tracks"]).to_vec();
+        let index = tracks
+            .iter()
+            .enumerate()
+            .map(|(i, track)| (string(track, "id").into(), i))
+            .collect();
+        Self {
+            tracks,
+            playlists: array(&snapshot["playlists"]).to_vec(),
+            index,
+            search: RefCell::default(),
+            history: array(&snapshot["playHistory"]).to_vec(),
+            tag_names: array(&snapshot["tagNames"])
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            can_undo: snapshot["canUndo"] == true,
+        }
+    }
+
+    pub fn track(&self, id: &str) -> Option<&Value> {
+        self.index.get(id).map(|&i| &self.tracks[i])
+    }
+
+    pub fn playlist(&self, id: &str) -> Option<&Value> {
+        self.playlists.iter().find(|playlist| playlist["id"] == id)
+    }
+}
+
+#[derive(Default, Clone)]
+pub(super) struct Filters {
+    pub bpm_min: Option<f64>,
+    pub bpm_max: Option<f64>,
+    pub key: String,
+    pub genre: String,
+    pub tag: String,
+    pub rating: Option<i64>,
+    pub prep: String,
+    pub missing: String,
+}
+
+impl Filters {
+    pub fn active(&self) -> bool {
+        self.count() > 0
+    }
+
+    pub fn count(&self) -> i32 {
+        i32::from(self.bpm_min.is_some())
+            + i32::from(self.bpm_max.is_some())
+            + i32::from(!self.key.is_empty())
+            + i32::from(!self.genre.is_empty())
+            + i32::from(!self.tag.is_empty())
+            + i32::from(self.rating.is_some())
+            + i32::from(!self.prep.is_empty())
+            + i32::from(!self.missing.is_empty())
+    }
+
+    fn includes(&self, track: &Value) -> bool {
+        let bpm = track["bpm"].as_f64();
+        self.bpm_min
+            .is_none_or(|min| bpm.is_some_and(|bpm| bpm >= min))
+            && self
+                .bpm_max
+                .is_none_or(|max| bpm.is_some_and(|bpm| bpm <= max))
+            && self.rating.is_none_or(|min| {
+                track["rating"]
+                    .as_f64()
+                    .is_some_and(|rating| rating >= min as f64)
+            })
+            && (self.key.is_empty() || fold(string(track, "key")) == fold(&self.key))
+            && (self.genre.is_empty() || fold(string(track, "genre")) == fold(&self.genre))
+            && self
+                .tag
+                .split(',')
+                .map(str::trim)
+                .filter(|tag| !tag.is_empty())
+                .all(|wanted| {
+                    array(&track["tags"])
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|tag| fold(tag) == fold(wanted))
+                })
+            && (self.missing.is_empty() || {
+                let field = &track[&self.missing];
+                field.is_null()
+                    || field.as_str().is_some_and(|value| value.trim().is_empty())
+                    || field.as_array().is_some_and(Vec::is_empty)
+            })
+            && match self.prep.as_str() {
+                "Needs analysis" => track["hasPeaks"] != true,
+                "Has cues" => !array(&track["cues"]).is_empty(),
+                "No cues" => array(&track["cues"]).is_empty(),
+                _ => true,
+            }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Draft {
+    values: HashMap<String, String>,
+    expected: Map<String, Value>,
+}
+
+#[derive(Clone, Default)]
+struct ViewState {
+    query: String,
+    sort: String,
+    descending: bool,
+    filters: Filters,
+    cursor: Option<String>,
+}
+
+#[derive(Clone)]
+pub(super) struct AnalysisFailure {
+    pub id: String,
+    pub label: String,
+    pub reanalyze: Vec<String>,
+    pub missing_key: bool,
+}
+
+pub(super) struct State {
+    pub catalog: Catalog,
+    pub view: String,
+    collection_views: HashMap<String, ViewState>,
+    pub visible: Vec<String>,
+    pub selected: HashSet<String>,
+    pub cursor: Option<String>,
+    anchor: Option<String>,
+    collapsed: HashSet<String>,
+    pub query: String,
+    pub sort: String,
+    pub descending: bool,
+    pub filters: Filters,
+    pub last_import: HashSet<String>,
+    pub session: Option<Vec<String>>,
+    drafts: HashMap<String, Draft>,
+    save_at: Option<Instant>,
+    saving: HashSet<String>,
+    inspection: Option<String>,
+    inspector_tag_query: String,
+    pub form: Option<Form>,
+    pub ready: bool,
+    refresh_pending: bool,
+    last_refresh: Instant,
+    watch_revision: Option<u64>,
+    last_watch_poll: Instant,
+    watch_polling: bool,
+    notice_error_current: bool,
+    analysis_attempted: HashSet<String>,
+    analysis_candidates: VecDeque<(String, String)>,
+    analysis_running: bool,
+    pub analysis_paused: bool,
+    pub analysis_failures: Vec<AnalysisFailure>,
+    manual_analysis: Option<Arc<AnalysisProgress>>,
+    pub spectrogram_gen: u64,
+}
+
+impl State {
+    fn new(drafts: HashMap<String, Draft>) -> Self {
+        Self {
+            catalog: Catalog::default(),
+            view: "library".into(),
+            collection_views: HashMap::new(),
+            visible: Vec::new(),
+            selected: HashSet::new(),
+            cursor: None,
+            anchor: None,
+            collapsed: HashSet::new(),
+            query: String::new(),
+            sort: String::new(),
+            descending: false,
+            filters: Filters::default(),
+            last_import: HashSet::new(),
+            session: None,
+            drafts,
+            save_at: None,
+            saving: HashSet::new(),
+            inspection: None,
+            inspector_tag_query: String::new(),
+            form: None,
+            ready: false,
+            refresh_pending: false,
+            last_refresh: Instant::now(),
+            watch_revision: None,
+            last_watch_poll: Instant::now() - Duration::from_secs(10),
+            watch_polling: false,
+            notice_error_current: false,
+            analysis_attempted: HashSet::new(),
+            analysis_candidates: VecDeque::new(),
+            analysis_running: false,
+            analysis_paused: false,
+            analysis_failures: Vec::new(),
+            manual_analysis: None,
+            spectrogram_gen: 0,
+        }
+    }
+
+    pub fn current_playlist(&self) -> Option<&Value> {
+        self.view
+            .strip_prefix("playlist:")
+            .and_then(|id| self.catalog.playlist(id))
+    }
+
+    pub fn selected_ids(&self) -> Vec<String> {
+        let visible = self.visible.iter().filter(|id| self.selected.contains(*id));
+        let visible_ids = self
+            .visible
+            .iter()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
+        let hidden = self
+            .collection(&self.view)
+            .into_iter()
+            .map(|track| string(track, "id"))
+            .filter(|id| self.selected.contains(*id) && !visible_ids.contains(id));
+        visible
+            .map(String::as_str)
+            .chain(hidden)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn collection<'a>(&'a self, view: &str) -> Vec<&'a Value> {
+        if let Some(playlist) = view
+            .strip_prefix("playlist:")
+            .and_then(|id| self.catalog.playlist(id))
+        {
+            return array(&playlist["trackIds"])
+                .iter()
+                .filter_map(|id| self.catalog.track(id.as_str()?))
+                .collect();
+        }
+        if view == "history" {
+            return self
+                .catalog
+                .history
+                .iter()
+                .filter_map(|entry| self.catalog.track(string(entry, "id")))
+                .collect();
+        }
+        self.catalog
+            .tracks
+            .iter()
+            .filter(|track| match view {
+                "missing" => track["archived"] != true && track["missing"] == true,
+                "incoming" => track["archived"] != true && track["incoming"] == true,
+                "archive" => track["archived"] == true,
+                "last-import" => self.last_import.contains(string(track, "id")),
+                _ => track["archived"] != true,
+            })
+            .collect()
+    }
+
+    fn visible_ids(&self, table: &super::table::Table) -> Vec<String> {
+        let query = fold(&self.query);
+        let terms: Vec<_> = query.split_whitespace().collect();
+        let mut tracks = self.collection(&self.view);
+        tracks.retain(|track| {
+            if !self.filters.includes(track) {
+                return false;
+            }
+            if terms.is_empty() {
+                return true;
+            }
+            let mut search = self.catalog.search.borrow_mut();
+            let id = string(track, "id");
+            let haystack = search.entry(id.to_owned()).or_insert_with(|| {
+                fold(
+                    &[
+                        string(track, "title"),
+                        string(track, "artist"),
+                        string(track, "album"),
+                        string(track, "genre"),
+                        string(track, "key"),
+                        string(track, "comment"),
+                        &tags(track),
+                        string(track, "path"),
+                    ]
+                    .join(" "),
+                )
+            });
+            terms.iter().all(|term| haystack.contains(term))
+        });
+        table.sort_tracks(&mut tracks, &self.sort, self.descending);
+        tracks
+            .into_iter()
+            .map(|track| string(track, "id").into())
+            .collect()
+    }
+}
+
+struct AnalysisProgress {
+    total: usize,
+    done: AtomicUsize,
+    cancel: AtomicBool,
+}
+
+struct Inner {
+    ui: slint::Weak<MainWindow>,
+    #[cfg(debug_assertions)]
+    backend: Backend,
+    pub state: RefCell<State>,
+    jobs: Jobs,
+    assets: Jobs,
+    analysis: Jobs,
+    rows: Rc<VecModel<TrackRow>>,
+    table: super::table::Table,
+    metadata: Rc<VecModel<EditorField>>,
+    playback: RefCell<Option<Playback>>,
+    draft_path: PathBuf,
+    tick: Timer,
+    drop_timer: Timer,
+    dropped: RefCell<Vec<PathBuf>>,
+    notice_timer: Timer,
+    closing: Cell<bool>,
+}
+
+#[derive(Clone)]
+pub(super) struct Controller(Rc<Inner>);
+
+impl Controller {
+    pub fn install(ui: &MainWindow, backend: Backend, directory: &Path) -> Result<Self> {
+        let draft_path = directory.join("slint-metadata-drafts.json");
+        let mut drafts = match std::fs::read(&draft_path) {
+            Ok(raw) => {
+                serde_json::from_slice(&raw).context("Could not read the saved track edits.")?
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+            Err(error) => return Err(error).context("Could not read the saved track edits."),
+        };
+        let imported = import_legacy_drafts(directory, &mut drafts);
+        let import_legacy_layout = std::env::var_os("OPENLIB_DATA_DIR")
+            .filter(|path| !path.is_empty())
+            .is_none()
+            && !std::env::args_os().any(|arg| arg == "--smoke-test");
+        let table = super::table::Table::new(&backend, import_legacy_layout)?;
+        let controller = Self(Rc::new(Inner {
+            ui: ui.as_weak(),
+            #[cfg(debug_assertions)]
+            backend: backend.clone(),
+            state: RefCell::new(State::new(drafts)),
+            jobs: Jobs::new(backend.clone(), "openlib-library")?,
+            assets: Jobs::new(backend.clone(), "openlib-assets")?,
+            analysis: Jobs::new(backend, "openlib-analysis")?,
+            rows: Rc::new(VecModel::default()),
+            table,
+            metadata: Rc::new(VecModel::default()),
+            playback: RefCell::new(None),
+            draft_path,
+            tick: Timer::default(),
+            drop_timer: Timer::default(),
+            dropped: RefCell::new(Vec::new()),
+            notice_timer: Timer::default(),
+            closing: Cell::new(false),
+        }));
+        if imported && controller.persist_drafts() {
+            let _ = std::fs::write(directory.join(".slint-drafts-migrated"), []);
+        }
+        let view = ui.global::<Workspace>();
+        view.set_tracks(controller.0.rows.clone().into());
+        view.set_metadata(controller.0.metadata.clone().into());
+        let this = controller.clone();
+        view.on_navigate(move |id| this.navigate(id.as_str()));
+        let this = controller.clone();
+        view.on_expand(move |id| {
+            let mut state = this.state().borrow_mut();
+            if !state.collapsed.remove(id.as_str()) {
+                state.collapsed.insert(id.into());
+            }
+            drop(state);
+            this.render_navigation();
+        });
+        let this = controller.clone();
+        view.on_search(move |query| {
+            this.state().borrow_mut().query = query.into();
+            this.render_tracks();
+            if let Some(ui) = this.ui() {
+                ui.invoke_reset_table();
+            }
+        });
+        let this = controller.clone();
+        view.on_sort(move |field| {
+            let mut state = this.state().borrow_mut();
+            if state.sort == field.as_str() {
+                if state.descending {
+                    state.sort.clear();
+                    state.descending = false;
+                } else {
+                    state.descending = true;
+                }
+            } else {
+                state.sort = field.into();
+                state.descending = false;
+            }
+            drop(state);
+            this.render_tracks();
+        });
+        let this = controller.clone();
+        view.on_select(move |i, extend, toggle| this.select(i, extend, toggle));
+        let this = controller.clone();
+        view.on_move_cursor(move |direction, extend| {
+            let index = {
+                let state = this.state().borrow();
+                let index = state
+                    .cursor
+                    .as_ref()
+                    .and_then(|id| state.visible.iter().position(|row| row == id));
+                index.map_or(0, |i| {
+                    (i as i32 + direction).clamp(0, state.visible.len().saturating_sub(1) as i32)
+                })
+            };
+            this.select(index, extend, false);
+        });
+        let this = controller.clone();
+        view.on_play(move |i| {
+            let track = this
+                .state()
+                .borrow()
+                .visible
+                .get(i as usize)
+                .and_then(|id| this.state().borrow().catalog.track(id).cloned());
+            if let (Some(playback), Some(track)) = (this.playback(), track) {
+                playback.play(&track);
+            }
+        });
+        let this = controller.clone();
+        view.on_edit_field(move |i, value| this.edit_metadata(i as usize, value.as_str()));
+        super::actions::bind(ui, &controller);
+        super::table::bind(ui, &controller);
+        super::drag::bind(ui, &controller);
+        let weak = Rc::downgrade(&controller.0);
+        controller
+            .0
+            .tick
+            .start(TimerMode::Repeated, Duration::from_millis(45), move || {
+                if let Some(inner) = weak.upgrade() {
+                    Self(inner).tick();
+                }
+            });
+        Ok(controller)
+    }
+
+    pub fn state(&self) -> &RefCell<State> {
+        &self.0.state
+    }
+
+    pub fn ui(&self) -> Option<MainWindow> {
+        self.0.ui.upgrade()
+    }
+
+    pub fn table(&self) -> &super::table::Table {
+        &self.0.table
+    }
+
+    pub fn sorted_playlist_ids(
+        &self,
+        playlist: &Value,
+        field: &str,
+        descending: bool,
+    ) -> Vec<String> {
+        let state = self.state().borrow();
+        let mut tracks: Vec<_> = array(&playlist["trackIds"])
+            .iter()
+            .filter_map(|id| state.catalog.track(id.as_str()?))
+            .collect();
+        self.table().sort_tracks(&mut tracks, field, descending);
+        tracks
+            .into_iter()
+            .map(|track| string(track, "id").into())
+            .collect()
+    }
+
+    pub fn save_table_preferences(&self, payload: Value) {
+        let this = self.clone();
+        let queued = self.0.jobs.submit(
+            move |backend| backend.run("setTablePreferences", payload),
+            move |result| {
+                if let Err(error) = result {
+                    this.notice(&format!("Could not save track layout: {error:#}"), true);
+                }
+            },
+        );
+        if let Err(error) = queued {
+            self.notice(&format!("Could not save track layout: {error:#}"), true);
+        }
+    }
+
+    fn schedule_table_specs(&self) {
+        let state = self.state().borrow();
+        let batch = self.table().specification_batch(
+            state
+                .visible
+                .iter()
+                .filter_map(|id| state.catalog.track(id)),
+            &state.sort,
+        );
+        drop(state);
+        if batch.is_empty() {
+            return;
+        }
+        let ids = batch.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        let this = self.clone();
+        let on_failure = batch.clone();
+        let queued = self.0.assets.submit(
+            move |backend| backend.run("trackAudioSpecsBatch", json!({"ids": ids})),
+            move |result| {
+                let ready_ids: HashSet<_> = batch.iter().map(|(id, _)| id.clone()).collect();
+                this.table()
+                    .receive_specs(batch, result.unwrap_or_default());
+                let state = this.state().borrow();
+                let mut unloaded = state
+                    .visible
+                    .iter()
+                    .filter_map(|id| state.catalog.track(id));
+                if state.sort == "audioSpecs" && !this.table().specs_pending(&mut unloaded) {
+                    drop(state);
+                    this.render_tracks();
+                } else {
+                    for (index, id) in state.visible.iter().enumerate() {
+                        if !ready_ids.contains(id) {
+                            continue;
+                        }
+                        if let Some(track) = state.catalog.track(id)
+                            && let Some(mut row) = this.0.rows.row_data(index)
+                        {
+                            row.audio_specs = this
+                                .table()
+                                .cached_display(track)
+                                .unwrap_or_default()
+                                .into();
+                            this.0.rows.set_row_data(index, row);
+                        }
+                    }
+                }
+            },
+        );
+        if let Err(error) = queued {
+            self.table().receive_specs(on_failure, Value::Null);
+            self.notice(
+                &format!("Could not read audio specifications: {error:#}"),
+                true,
+            );
+        }
+    }
+
+    pub(super) fn schedule_table_covers(&self) {
+        let state = self.state().borrow();
+        let batch = self.table().cover_batch(
+            state
+                .visible
+                .iter()
+                .filter_map(|id| state.catalog.track(id)),
+        );
+        drop(state);
+        if batch.is_empty() {
+            return;
+        }
+        let payload = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(
+            String,
+            String,
+            Option<(u32, u32, Vec<u8>)>,
+        )>::new()));
+        let worker_payload = payload.clone();
+        let worker_batch = batch.clone();
+        let this = self.clone();
+        let queued = self.0.assets.submit(
+            move |backend| {
+                let mut decoded = Vec::with_capacity(worker_batch.len());
+                for (id, path) in worker_batch {
+                    let pixels = backend.track_cover_thumbnail(&id).and_then(|(_, bytes)| {
+                        let img = image::load_from_memory(&bytes).ok()?;
+                        let thumb = img
+                            .resize_to_fill(56, 56, image::imageops::FilterType::Triangle)
+                            .into_rgba8();
+                        let (w, h) = thumb.dimensions();
+                        Some((w, h, thumb.into_raw()))
+                    });
+                    decoded.push((id, path, pixels));
+                }
+                if let Ok(mut guard) = worker_payload.lock() {
+                    *guard = decoded;
+                }
+                Ok(Value::Null)
+            },
+            move |_| {
+                let decoded = payload
+                    .lock()
+                    .map(|mut guard| std::mem::take(&mut *guard))
+                    .unwrap_or_default();
+                let updated = this.table().receive_covers(decoded);
+                if !updated.is_empty() {
+                    let state = this.state().borrow();
+                    for (index, id) in state.visible.iter().enumerate() {
+                        if !updated.contains(id) {
+                            continue;
+                        }
+                        if let Some(track) = state.catalog.track(id)
+                            && let Some(mut row) = this.0.rows.row_data(index)
+                            && let Some(img) = this.table().cached_cover(track)
+                        {
+                            row.cover = img;
+                            row.has_cover = true;
+                            this.0.rows.set_row_data(index, row);
+                        }
+                    }
+                }
+                this.schedule_table_covers();
+            },
+        );
+        if queued.is_err() {
+            let empty = batch
+                .into_iter()
+                .map(|(id, path)| (id, path, None))
+                .collect();
+            self.table().receive_covers(empty);
+        }
+    }
+
+    pub fn playback(&self) -> Option<Playback> {
+        self.0.playback.borrow().clone()
+    }
+
+    pub(super) fn assets(&self) -> &Jobs {
+        &self.0.assets
+    }
+
+    pub fn set_playback(&self, playback: Playback) {
+        self.0.playback.replace(Some(playback));
+    }
+
+    pub fn refresh_callback(&self) -> impl Fn() + 'static {
+        let weak = Rc::downgrade(&self.0);
+        move || {
+            if let Some(inner) = weak.upgrade() {
+                Self(inner).refresh();
+            }
+        }
+    }
+
+    pub fn context_callback(&self) -> impl Fn() -> workflows::Context + 'static {
+        let weak = Rc::downgrade(&self.0);
+        move || {
+            let Some(inner) = weak.upgrade() else {
+                return workflows::Context::default();
+            };
+            let state = inner.state.borrow();
+            workflows::Context {
+                selected: state.selected_ids(),
+                visible: state.visible.clone(),
+                playlist: state.current_playlist().map(|p| string(p, "id").into()),
+            }
+        }
+    }
+
+    pub fn prepare_backup_callback(&self) -> impl Fn(bool) -> Result<()> + 'static {
+        let weak = Rc::downgrade(&self.0);
+        move |restore| {
+            let this = Self(weak.upgrade().context("OpenLib is closing.")?);
+            this.save_metadata();
+            let state = this.state().borrow();
+            ensure!(
+                state.saving.is_empty(),
+                "Track edits are saving. Try again when they finish."
+            );
+            ensure!(
+                state
+                    .inspection
+                    .as_ref()
+                    .is_none_or(|id| !state.drafts.contains_key(id)),
+                "Save or revert the current track draft in Track details before continuing."
+            );
+            if restore {
+                ensure!(
+                    state.manual_analysis.is_none(),
+                    "Stop the current track analysis before restoring a catalog."
+                );
+                drop(state);
+                {
+                    let mut state = this.state().borrow_mut();
+                    state.analysis_failures.clear();
+                    state.analysis_attempted.clear();
+                }
+                if let Some(playback) = this.playback() {
+                    playback.unload();
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn tick(&self) {
+        self.0.jobs.poll();
+        self.0.assets.poll();
+        self.0.analysis.poll();
+        if self.0.closing.get() {
+            return;
+        }
+        let (save, poll_watch, manual_progress) = {
+            let state = self.state().borrow();
+            let manual = state.manual_analysis.as_ref().map(|job| {
+                let count = job.done.load(Ordering::Relaxed);
+                let status = if job.cancel.load(Ordering::Relaxed) {
+                    format!("Stopping analysis · {count} of {} tracks", job.total)
+                } else {
+                    format!("Analyzing · {count} of {} tracks", job.total)
+                };
+                let frac = if job.total > 0 {
+                    count as f32 / job.total as f32
+                } else {
+                    0.0
+                };
+                (status, frac)
+            });
+            (
+                state.save_at.is_some_and(|time| Instant::now() >= time),
+                state.ready
+                    && !state.watch_polling
+                    && state.last_watch_poll.elapsed() >= Duration::from_millis(3500),
+                manual,
+            )
+        };
+        if save {
+            self.save_metadata();
+        }
+        if poll_watch {
+            self.poll_watch_folder();
+        }
+        if let Some((status, frac)) = manual_progress {
+            self.set_analysis_status(&status);
+            if let Some(ui) = self.ui() {
+                ui.global::<Workspace>().set_activity_progress(frac);
+            }
+        }
+        self.schedule_analysis();
+        self.schedule_table_specs();
+        self.schedule_table_covers();
+    }
+
+    pub fn refresh(&self) {
+        let mut state = self.state().borrow_mut();
+        if self.0.closing.get() || state.refresh_pending {
+            return;
+        }
+        state.refresh_pending = true;
+        drop(state);
+        let this = self.clone();
+        let queued = self.0.jobs.submit(
+            |backend| {
+                let mut value = backend.run("workspaceState", json!({}))?;
+                value["playHistory"] = backend.run("playHistory", json!({}))?;
+                value["tagNames"] = backend.run("listTags", json!({})).unwrap_or_default();
+                Ok(value)
+            },
+            move |result| {
+                {
+                    let mut state = this.state().borrow_mut();
+                    state.refresh_pending = false;
+                    state.last_refresh = Instant::now();
+                }
+                match result {
+                    Ok(snapshot) => this.receive_snapshot(snapshot),
+                    Err(error) => this.notice(&format!("{error:#}"), true),
+                }
+            },
+        );
+        if let Err(error) = queued {
+            self.state().borrow_mut().refresh_pending = false;
+            self.notice(&format!("{error:#}"), true);
+        }
+    }
+
+    fn receive_snapshot(&self, snapshot: Value) {
+        let playing_id = self
+            .ui()
+            .map(|ui| ui.global::<Deck>().get_track_id())
+            .filter(|id| !id.is_empty());
+        let mut state = self.state().borrow_mut();
+        state.catalog = Catalog::new(&snapshot);
+        state.analysis_candidates = analysis_candidates(&state);
+        if state.view.starts_with("playlist:") && state.current_playlist().is_none() {
+            state.view = "library".into();
+        }
+        let recovered = if !state.ready {
+            state
+                .drafts
+                .keys()
+                .find(|id| state.catalog.track(id).is_some())
+                .cloned()
+        } else {
+            None
+        };
+        state.ready = true;
+        let playing = playing_id
+            .as_ref()
+            .and_then(|id| state.catalog.track(id.as_str()).cloned());
+        drop(state);
+
+        self.render_navigation();
+        self.render_tracks();
+        self.render_inspector(false);
+        if let Some(playback) = self.playback() {
+            if let Some(track) = playing {
+                playback.refresh(&track);
+            } else if playing_id.is_some() {
+                playback.unload();
+            }
+        }
+        if let Some(id) = recovered {
+            if let Some(ui) = self.ui() {
+                ui.global::<Workspace>().set_inspector_open(true);
+            }
+            self.select_id(&id);
+            self.notice(
+                "Recovered unsaved track edits. Review them in Track details.",
+                false,
+            );
+        }
+    }
+
+    pub fn notice(&self, message: &str, error: bool) {
+        if let Some(ui) = self.ui() {
+            let view = ui.global::<Workspace>();
+            view.set_notice(message.into());
+            view.set_notice_error(error);
+            self.state().borrow_mut().notice_error_current = error;
+            self.start_notice_timer(error);
+        }
+    }
+
+    fn start_notice_timer(&self, error: bool) {
+        let duration = if error {
+            Duration::from_secs(8)
+        } else {
+            Duration::from_millis(3500)
+        };
+        let weak = self.0.ui.clone();
+        self.0
+            .notice_timer
+            .start(TimerMode::SingleShot, duration, move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.global::<Workspace>().set_notice("".into());
+                }
+            });
+    }
+
+    pub fn dismiss_notice(&self) {
+        self.0.notice_timer.stop();
+        if let Some(ui) = self.ui() {
+            ui.global::<Workspace>().set_notice("".into());
+        }
+    }
+
+    pub fn pause_notice(&self, paused: bool) {
+        if paused {
+            self.0.notice_timer.stop();
+        } else if self
+            .ui()
+            .is_some_and(|ui| !ui.global::<Workspace>().get_notice().is_empty())
+        {
+            let err = self.state().borrow().notice_error_current;
+            self.start_notice_timer(err);
+        }
+    }
+
+    fn poll_watch_folder(&self) {
+        {
+            let mut state = self.state().borrow_mut();
+            state.watch_polling = true;
+            state.last_watch_poll = Instant::now();
+        }
+        let this = self.clone();
+        let _ = self.0.assets.submit(
+            |backend| backend.run("watchStatus", json!({})),
+            move |result| {
+                let mut state = this.state().borrow_mut();
+                state.watch_polling = false;
+                let Ok(status) = result else {
+                    return;
+                };
+                let path = string(&status, "path");
+                let enabled = status["enabled"] == true;
+                let error = !string(&status, "error").is_empty();
+                let rev = status["revision"].as_u64();
+                let changed = rev.is_some() && state.watch_revision.is_some() && rev != state.watch_revision;
+                if rev.is_some() {
+                    state.watch_revision = rev;
+                }
+                drop(state);
+                if let Some(ui) = this.ui() {
+                    let view = ui.global::<Workspace>();
+                    let label = if error {
+                        "Watch error"
+                    } else if !path.is_empty() && enabled {
+                        "Watch active"
+                    } else if !path.is_empty() {
+                        "Watch paused"
+                    } else {
+                        "Watch folder"
+                    };
+                    view.set_watch_label(label.into());
+                    view.set_watch_active(!path.is_empty() && enabled && !error);
+                    view.set_watch_error(error);
+                }
+                if changed {
+                    this.refresh();
+                }
+            },
+        );
+    }
+
+    pub fn navigate(&self, id: &str) {
+        if self.state().borrow().form.is_some() {
+            return;
+        }
+        if let Some(ui) = self.ui() {
+            if ui.global::<Workflows>().get_busy() {
+                return;
+            }
+            ui.global::<Workflows>().set_open(false);
+            ui.invoke_reset_table();
+        }
+        self.save_metadata();
+        let restored_query = {
+            let mut state = self.state().borrow_mut();
+            // Persist current collection view state before leaving (legacy parity: app.js:2381-2399).
+            let current_view = state.view.clone();
+            let snapshot = ViewState {
+                query: state.query.clone(),
+                sort: state.sort.clone(),
+                descending: state.descending,
+                filters: state.filters.clone(),
+                cursor: state.cursor.clone(),
+            };
+            state.collection_views.insert(current_view, snapshot);
+
+            state.view = id.into();
+            if let Some(saved) = state.collection_views.get(id).cloned() {
+                state.query = saved.query;
+                state.sort = saved.sort;
+                state.descending = saved.descending;
+                state.filters = saved.filters;
+                state.cursor = saved.cursor;
+            } else {
+                state.query.clear();
+                state.sort.clear();
+                state.descending = false;
+                state.filters = Filters::default();
+                state.cursor = None;
+            }
+            state.selected.clear();
+            state.anchor = None;
+            if let Some(folder) = state
+                .current_playlist()
+                .filter(|list| list["isFolder"] == true)
+            {
+                let fid = string(folder, "id").to_owned();
+                state.collapsed.remove(&format!("playlist:{fid}"));
+            }
+            state.query.clone()
+        };
+        if let Some(ui) = self.ui() {
+            ui.global::<Workspace>().set_query(restored_query.into());
+        }
+        self.render_navigation();
+        self.render_tracks();
+        self.render_inspector(false);
+    }
+
+    pub fn select_id(&self, id: &str) {
+        if self.state().borrow().cursor.as_deref() != Some(id) {
+            self.save_metadata();
+        }
+        let mut state = self.state().borrow_mut();
+        state.selected = HashSet::from([id.to_owned()]);
+        state.cursor = Some(id.into());
+        state.anchor = Some(id.into());
+        drop(state);
+        self.render_selection();
+    }
+
+    fn select(&self, index: i32, extend: bool, toggle: bool) {
+        let mut state = self.state().borrow_mut();
+        let Some(id) = state.visible.get(index as usize).cloned() else {
+            return;
+        };
+        if state.cursor.as_ref() != Some(&id) {
+            drop(state);
+            self.save_metadata();
+            state = self.state().borrow_mut();
+        }
+        if extend {
+            let anchor = state
+                .anchor
+                .as_ref()
+                .and_then(|id| state.visible.iter().position(|row| row == id))
+                .unwrap_or(index as usize);
+            let current = index as usize;
+            let range: Vec<String> = state.visible[anchor.min(current)..=anchor.max(current)].to_vec();
+            if toggle {
+                state.selected.extend(range);
+            } else {
+                state.selected = range.into_iter().collect();
+            }
+        } else {
+            if toggle {
+                if !state.selected.remove(&id) {
+                    state.selected.insert(id.clone());
+                }
+            } else {
+                state.selected = HashSet::from([id.clone()]);
+            }
+            state.anchor = Some(id.clone());
+        }
+        state.cursor = Some(id);
+        drop(state);
+        self.render_selection();
+    }
+
+    pub fn select_all(&self) {
+        let mut state = self.state().borrow_mut();
+        let ids = state.visible.clone();
+        state.selected.extend(ids);
+        if state.cursor.is_none() {
+            state.cursor = state.visible.first().cloned();
+        }
+        drop(state);
+        self.render_selection();
+    }
+
+    pub fn clear_selection(&self, hidden_only: bool) {
+        let mut state = self.state().borrow_mut();
+        if hidden_only {
+            let visible = state.visible.iter().cloned().collect::<HashSet<_>>();
+            state.selected.retain(|id| visible.contains(id));
+        } else {
+            state.selected.clear();
+            state.anchor = None;
+        }
+        drop(state);
+        self.render_selection();
+    }
+
+    pub fn clear_visible_selection(&self) {
+        let mut state = self.state().borrow_mut();
+        let visible = state.visible.iter().cloned().collect::<HashSet<_>>();
+        state.selected.retain(|id| !visible.contains(id));
+        if state.anchor.as_ref().is_some_and(|id| visible.contains(id)) {
+            state.anchor = None;
+        }
+        drop(state);
+        self.render_selection();
+    }
+
+    pub fn playback_recorded(&self) -> impl Fn(&str) + 'static {
+        let weak = Rc::downgrade(&self.0);
+        move |id| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let app = Self(inner);
+            let mut state = app.state().borrow_mut();
+            if let Some(session) = state.session.as_mut()
+                && !session.iter().any(|track| track == id)
+            {
+                session.push(id.to_owned());
+            }
+            drop(state);
+            app.publish_session();
+            app.refresh();
+        }
+    }
+
+    pub fn publish_session(&self) {
+        if let Some(ui) = self.ui() {
+            let state = self.state().borrow();
+            ui.global::<Workspace>().set_session_count(
+                state
+                    .session
+                    .as_ref()
+                    .map_or(-1, |session| session.len() as i32),
+            );
+        }
+    }
+
+    fn render_selection(&self) {
+        let state = self.state().borrow();
+        if let Some(playback) = self.playback() {
+            playback.set_preferred_track(state.cursor.clone());
+        }
+        for index in 0..self.0.rows.row_count() {
+            let Some(mut row) = self.0.rows.row_data(index) else {
+                continue;
+            };
+            let selected = state.selected.contains(row.id.as_str());
+            if selected != row.selected {
+                row.selected = selected;
+                self.0.rows.set_row_data(index, row);
+            }
+        }
+        if let Some(ui) = self.ui() {
+            let view = ui.global::<Workspace>();
+            let index = state
+                .cursor
+                .as_ref()
+                .and_then(|id| state.visible.iter().position(|row| row == id));
+            view.set_cursor_index(index.map_or(-1, |i| i as i32));
+            view.set_selection_count(state.selected.len() as i32);
+            view.set_hidden_selection_count(
+                state.selected.len().saturating_sub(
+                    state
+                        .visible
+                        .iter()
+                        .filter(|id| state.selected.contains(*id))
+                        .count(),
+                ) as i32,
+            );
+            view.set_selection_revision(view.get_selection_revision().wrapping_add(1));
+        }
+        drop(state);
+        self.render_inspector(false);
+    }
+
+    pub fn set_quick_filter(&self, kind: &str, value: &str) {
+        let mut state = self.state().borrow_mut();
+        match kind {
+            "genre" => {
+                state.filters.genre = if value == "All genres" {
+                    String::new()
+                } else {
+                    value.to_owned()
+                };
+            }
+            "tag" => {
+                state.filters.tag = if value == "All tags" {
+                    String::new()
+                } else {
+                    value.to_owned()
+                };
+            }
+            "prep" => {
+                state.filters.prep = if value == "Any prep" {
+                    String::new()
+                } else {
+                    value.to_owned()
+                };
+            }
+            _ => return,
+        }
+        drop(state);
+        self.render_tracks();
+        if let Some(ui) = self.ui() {
+            ui.invoke_reset_table();
+        }
+    }
+
+    pub fn render_tracks(&self) {
+        let Some(ui) = self.ui() else {
+            return;
+        };
+        let mut state = self.state().borrow_mut();
+        let table = self.table();
+        let visible = state.visible_ids(table);
+        let active: HashSet<_> = visible.iter().collect();
+        let known_selection = state
+            .selected
+            .iter()
+            .filter(|id| state.catalog.track(id).is_some())
+            .cloned()
+            .collect();
+        state.selected = known_selection;
+        if state.cursor.as_ref().is_some_and(|id| !active.contains(id)) {
+            state.cursor = None;
+        }
+        let view = ui.global::<Workspace>();
+        view.set_ready(state.ready);
+        view.set_can_undo(state.catalog.can_undo);
+        view.set_view(state.view.as_str().into());
+        view.set_sort_field(state.sort.as_str().into());
+        view.set_sort_descending(state.descending);
+        view.set_filters_active(state.filters.active());
+        view.set_active_filter_count(state.filters.count());
+        view.set_library_empty(state.ready && state.catalog.tracks.is_empty());
+        let current_pl = state.current_playlist();
+        view.set_is_playlist(current_pl.is_some());
+        view.set_is_folder_view(current_pl.is_some_and(|p| p["isFolder"] == true));
+        view.set_is_smart_playlist(
+            current_pl.is_some_and(|p| p["isFolder"] != true && !manual(p)),
+        );
+        view.set_manual_playlist(current_pl.is_some_and(manual));
+
+        // Populate inline toolbar Genre, Tag, and Prep dropdown options & current indices
+        let mut genres = std::collections::BTreeSet::new();
+        for t in &state.catalog.tracks {
+            let g = string(t, "genre").trim();
+            if !g.is_empty() {
+                genres.insert(g.to_owned());
+            }
+        }
+        let genre_list: Vec<String> = std::iter::once("All genres".to_owned())
+            .chain(genres)
+            .collect();
+        let genre_idx = if state.filters.genre.is_empty() {
+            0
+        } else {
+            genre_list
+                .iter()
+                .position(|g| fold(g) == fold(&state.filters.genre))
+                .unwrap_or(0)
+        };
+        view.set_genre_options(model(genre_list.into_iter().map(Into::into).collect()));
+        view.set_genre_index(genre_idx as i32);
+
+        let tag_list: Vec<String> = std::iter::once("All tags".to_owned())
+            .chain(state.catalog.tag_names.iter().cloned())
+            .collect();
+        let tag_idx = if state.filters.tag.is_empty() {
+            0
+        } else {
+            tag_list
+                .iter()
+                .position(|t| fold(t) == fold(&state.filters.tag))
+                .unwrap_or(0)
+        };
+        view.set_tag_options(model(tag_list.into_iter().map(Into::into).collect()));
+        view.set_tag_index(tag_idx as i32);
+
+        let prep_idx = match state.filters.prep.as_str() {
+            "Needs analysis" => 1,
+            "Has cues" => 2,
+            "No cues" => 3,
+            _ => 0,
+        };
+        view.set_prep_index(prep_idx);
+
+        let heading = current_pl.map_or_else(
+            || view_label(&state.view),
+            |playlist| string(playlist, "name"),
+        );
+        view.set_heading(heading.into());
+        let total = state.collection(&state.view).len();
+        let n = visible.len();
+        let total_secs: f64 = visible
+            .iter()
+            .filter_map(|id| state.catalog.track(id))
+            .filter_map(|t| t["duration"].as_f64())
+            .sum();
+        let dur = format_total_duration(total_secs);
+        let count_part = if n != total {
+            format!("{n} of {total} tracks")
+        } else if state.view == "missing" {
+            format!("{n} {} with missing audio files", if n == 1 { "track" } else { "tracks" })
+        } else if state.view == "incoming" {
+            format!("{n} {} to review", if n == 1 { "track" } else { "tracks" })
+        } else if state.view == "archive" {
+            format!("{n} {} in the archive", if n == 1 { "track" } else { "tracks" })
+        } else if n == 1 {
+            "1 track".into()
+        } else {
+            format!("{n} tracks")
+        };
+        let mut summary = count_part.clone();
+        if !dur.is_empty() {
+            summary.push_str(&format!(" · {dur}"));
+        }
+        if current_pl.is_some_and(|p| p["isFolder"] != true && !manual(p)) {
+            summary.push_str(" · Smartlist");
+        }
+        view.set_summary(summary.into());
+        view.set_footer_count(if n != total {
+            format!("Showing {n} of {total} tracks").into()
+        } else if n == 1 {
+            "1 track".into()
+        } else {
+            format!("{n} tracks").into()
+        });
+        let rows: Vec<_> = visible
+            .iter()
+            .filter_map(|id| {
+                state.catalog.track(id).map(|track| {
+                    let mut row = make_row(track, state.selected.contains(id));
+                    table.update_row(&mut row, track);
+                    row
+                })
+            })
+            .collect();
+        if self.0.rows.row_count() != rows.len() || !self.0.rows.iter().eq(rows.iter().cloned()) {
+            self.0.rows.set_vec(rows);
+        }
+        if let Some(playback) = self.playback() {
+            playback.set_collection_label(heading);
+            playback.set_collection(visible.iter().filter_map(|id| state.catalog.track(id)));
+        }
+        let loading_specs = state.sort == "audioSpecs"
+            && table.specs_pending(visible.iter().filter_map(|id| state.catalog.track(id)));
+        state.visible = visible;
+        drop(state);
+        super::table::report_loading(self, loading_specs);
+        self.render_selection();
+        self.schedule_table_covers();
+    }
+
+    fn render_navigation(&self) {
+        let Some(ui) = self.ui() else {
+            return;
+        };
+        let state = self.state().borrow();
+        let view = ui.global::<Workspace>();
+        let nav: Vec<_> = [
+            "library",
+            "incoming",
+            "history",
+            "archive",
+            "last-import",
+        ]
+        .into_iter()
+        .filter(|item| *item != "last-import" || !state.last_import.is_empty())
+        .map(|item| {
+            let count = state.collection(item).len();
+            NavigationRow {
+                id: item.into(),
+                name: view_label(item).into(),
+                selected: state.view == item,
+                count: if item == "history" {
+                    "".into()
+                } else {
+                    count_label(count)
+                },
+                alert: item == "incoming" && count > 0,
+                ..Default::default()
+            }
+        })
+        .collect();
+        view.set_navigation(model(nav));
+
+        // Favorites section (legacy parity: index.html:64-89)
+        let mut favs: Vec<NavigationRow> = state
+            .catalog
+            .playlists
+            .iter()
+            .filter(|p| p["isFolder"] != true && p["favorite"] == true)
+            .map(|p| {
+                let id = format!("playlist:{}", string(p, "id"));
+                NavigationRow {
+                    selected: state.view == id,
+                    id: id.into(),
+                    name: string(p, "name").into(),
+                    kind: if manual(p) { "playlist" } else { "smart" }.into(),
+                    count: count_label(array(&p["trackIds"]).len()),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        favs.sort_by_cached_key(|row| fold(row.name.as_str()));
+        view.set_favorites(model(favs));
+
+        let mut entries = Vec::new();
+        add_playlists(&state, "", 0, &mut entries);
+        view.set_playlists(model(entries));
+
+        // Maintenance section: Missing files + Duplicates (legacy parity: app.js:813)
+        let missing_count = state.collection("missing").len();
+        let maintenance = vec![
+            NavigationRow {
+                id: "missing".into(),
+                name: "Missing files".into(),
+                selected: state.view == "missing",
+                count: count_label(missing_count),
+                alert: missing_count > 0,
+                ..Default::default()
+            },
+            NavigationRow {
+                id: "duplicates".into(),
+                name: "Duplicates".into(),
+                ..Default::default()
+            },
+        ];
+        view.set_maintenance(model(maintenance));
+    }
+
+    pub fn render_inspector(&self, force: bool) {
+        let Some(ui) = self.ui() else {
+            return;
+        };
+        let view = ui.global::<Workspace>();
+        let mut state = self.state().borrow_mut();
+        let id = state
+            .cursor
+            .clone()
+            .filter(|id| state.catalog.track(id).is_some());
+        let changed = state.inspection != id;
+        if changed {
+            state.inspection = id.clone();
+            view.set_inspector_has_cover(false);
+            view.set_inspector_specs("".into());
+            view.set_inspector_cover(slint::Image::default());
+            view.set_inspector_error("".into());
+        }
+        let Some(id) = id else {
+            view.set_inspector_id("".into());
+            view.set_inspector_dirty(false);
+            return;
+        };
+        let track = state.catalog.track(&id).expect("existing track");
+        let draft = state.drafts.get(&id);
+        view.set_inspector_id(id.as_str().into());
+        view.set_inspector_title(title(track).into());
+        view.set_inspector_subtitle(artist(track).into());
+        view.set_inspector_path(string(track, "path").into());
+        view.set_inspector_missing(track["missing"] == true);
+        view.set_inspector_dirty(draft.is_some_and(|draft| !draft.values.is_empty()));
+        if changed || force || draft.is_none() {
+            let fields: Vec<_> = METADATA
+                .iter()
+                .map(|(key, label, placeholder)| {
+                    let value = draft
+                        .and_then(|draft| draft.values.get(*key))
+                        .cloned()
+                        .unwrap_or_else(|| metadata_value(track, key));
+                    text_field(label, &value, placeholder)
+                })
+                .collect();
+            let current = &self.0.metadata;
+            if changed || current.row_count() != fields.len() {
+                current.set_vec(fields);
+            } else {
+                for (index, field) in fields.into_iter().enumerate() {
+                    if current.row_data(index).as_ref() != Some(&field) {
+                        current.set_row_data(index, field);
+                    }
+                }
+            }
+        }
+        let rating = draft
+            .and_then(|draft| draft.values.get("rating"))
+            .and_then(|value| value.parse::<i32>().ok())
+            .or_else(|| track["rating"].as_f64().map(|value| value as i32))
+            .unwrap_or_default();
+        view.set_inspector_rating(rating);
+        let tag_text = draft
+            .and_then(|draft| draft.values.get("tags"))
+            .cloned()
+            .unwrap_or_else(|| tags(track));
+        let applied = tag_text
+            .split(',')
+            .map(str::trim)
+            .filter(|tag| !tag.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let available: Vec<SharedString> = state
+            .catalog
+            .tag_names
+            .iter()
+            .filter(|tag| !applied.iter().any(|name| fold(tag) == fold(name)))
+            .map(|tag| tag.as_str().into())
+            .collect();
+        let query_folded = fold(state.inspector_tag_query.trim());
+        let known_filtered: Vec<SharedString> = available
+            .iter()
+            .filter(|tag| query_folded.is_empty() || fold(tag.as_str()).contains(&query_folded))
+            .take(24)
+            .cloned()
+            .collect();
+        view.set_inspector_tags(model(
+            applied
+                .iter()
+                .map(|tag| tag.as_str().into())
+                .collect::<Vec<SharedString>>(),
+        ));
+        view.set_inspector_known_tags(model(known_filtered));
+        view.set_inspector_tag_choices(model(
+            std::iter::once("Add existing tag…".into())
+                .chain(available)
+                .collect::<Vec<SharedString>>(),
+        ));
+        if let Some(history) = state
+            .catalog
+            .history
+            .iter()
+            .find(|row| row["id"] == id.as_str())
+        {
+            let count = history["plays"].as_u64().unwrap_or_default();
+            if count > 0 {
+                view.set_inspector_subtitle(format!("{} · Played {count}×", artist(track)).into());
+            }
+        }
+        const CUE_HEX: [&str; 8] = [
+            "#22d3ee", "#818cf8", "#f472b6", "#fb923c", "#facc15", "#34d399", "#f87171", "#a3e635",
+        ];
+        let markers = [("cues", false), ("grid", true)]
+            .into_iter()
+            .flat_map(|(key, grid)| {
+                array(&track[key])
+                    .iter()
+                    .enumerate()
+                    .map(move |(index, marker)| {
+                        let slot = if grid {
+                            -1
+                        } else {
+                            marker["slot"].as_i64().filter(|s| (0..8).contains(s)).unwrap_or(-1) as i32
+                        };
+                        let hex = marker["color"]
+                            .as_str()
+                            .filter(|c| c.len() == 7 && c.starts_with('#'))
+                            .unwrap_or_else(|| {
+                                let idx = if slot >= 0 { slot as usize } else { index };
+                                CUE_HEX[idx % CUE_HEX.len()]
+                            });
+                        let rgb = u32::from_str_radix(&hex[1..], 16).unwrap_or(0x22d3ee);
+                        MarkerRow {
+                            index: index as i32,
+                            grid,
+                            slot,
+                            looping: !grid && marker["type"] == "loop",
+                            color: slint::Color::from_argb_encoded(0xff00_0000 | rgb),
+                            position: clock(marker["time"].as_f64(), true).into(),
+                            title: if grid {
+                                format!(
+                                    "{} BPM · Beat {}",
+                                    shown(&marker["bpm"]),
+                                    marker["beat"].as_i64().unwrap_or(1)
+                                )
+                                .into()
+                            } else {
+                                let name = string(marker, "name");
+                                if name.is_empty() {
+                                    if marker["type"] == "loop" {
+                                        "Loop".into()
+                                    } else {
+                                        "Cue".into()
+                                    }
+                                } else {
+                                    name.into()
+                                }
+                            },
+                        }
+                    })
+            })
+            .collect::<Vec<_>>();
+        view.set_markers(model(markers));
+        drop(state);
+        if (changed || force) && view.get_inspector_open() && view.get_inspector_specs().is_empty()
+        {
+            self.load_cover(id);
+        }
+    }
+
+    fn load_cover(&self, id: String) {
+        let lookup = id.clone();
+        let weak = self.0.ui.clone();
+        let _ = self.0.assets.submit(
+            move |backend| {
+                use base64::Engine;
+                let specs = backend
+                    .run("trackAudioSpecs", json!({"id":lookup}))
+                    .unwrap_or_default();
+                let cover = backend
+                    .track_cover_thumbnail(&lookup)
+                    .map(|(_, bytes)| base64::engine::general_purpose::STANDARD.encode(bytes));
+                Ok(json!({"specs":specs, "cover":cover}))
+            },
+            move |result| {
+                use base64::Engine;
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                let view = ui.global::<Workspace>();
+                if view.get_inspector_id() != id.as_str() {
+                    return;
+                }
+                let Ok(value) = result else {
+                    return;
+                };
+                view.set_inspector_specs(format_specs(&value["specs"]).into());
+                if let Some(data) = value["cover"].as_str()
+                    && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data)
+                    && let Ok(pixels) = image::load_from_memory(&bytes)
+                {
+                    let pixels = pixels.to_rgba8();
+                    let buffer = slint::SharedPixelBuffer::clone_from_slice(
+                        pixels.as_raw(),
+                        pixels.width(),
+                        pixels.height(),
+                    );
+                    view.set_inspector_cover(slint::Image::from_rgba8(buffer));
+                    view.set_inspector_has_cover(true);
+                }
+            },
+        );
+    }
+
+    pub fn rate_inspected(&self, rating: i32) {
+        let Some(id) = self.state().borrow().inspection.clone() else {
+            return;
+        };
+        // Clicking the active star keeps the saved rating; explicit Clear passes 0 (legacy parity).
+        let value = if rating <= 0 {
+            Value::Null
+        } else {
+            json!(rating.clamp(1, 5))
+        };
+        let this = self.clone();
+        self.run_action(
+            "updateTrack",
+            json!({"id": id, "changes": {"rating": value}}),
+            move |result| match result {
+                Ok(_) => this.refresh(),
+                Err(error) => this.notice(&format!("{error:#}"), true),
+            },
+        );
+    }
+
+    pub fn apply_quick_rate(&self, index: i32, stars: i32) {
+        if let Some(ui) = self.ui() {
+            ui.global::<Workspace>().set_quick_rate_index(-1);
+        }
+        let id = self
+            .state()
+            .borrow()
+            .visible
+            .get(index.max(0) as usize)
+            .cloned();
+        let Some(id) = id else {
+            return;
+        };
+        let value = if stars <= 0 {
+            Value::Null
+        } else {
+            json!(stars.clamp(1, 5))
+        };
+        let this = self.clone();
+        self.run_action(
+            "updateTrack",
+            json!({"id": id, "changes": {"rating": value}}),
+            move |result| match result {
+                Ok(_) => this.refresh(),
+                Err(error) => this.notice(&format!("{error:#}"), true),
+            },
+        );
+    }
+
+    pub fn filter_inspector_tags(&self, query: &str) {
+        self.state().borrow_mut().inspector_tag_query = query.to_owned();
+        self.render_inspector(false);
+    }
+
+    pub fn change_inspector_tag(&self, tag: &str, add: bool) {
+        let tag = tag.trim();
+        if tag.is_empty() || tag == "Add existing tag…" {
+            return;
+        }
+        let Some(id) = self.state().borrow().inspection.clone() else {
+            return;
+        };
+        let tag_owned = tag.to_owned();
+        let this = self.clone();
+        // Atomic immediate tag update via setTrackTag (legacy parity: app.js:1881).
+        self.run_action(
+            "setTrackTag",
+            json!({"id": id, "tag": tag_owned, "enabled": add}),
+            move |result| match result {
+                Ok(_) => this.refresh(),
+                Err(error) => this.notice(&format!("{error:#}"), true),
+            },
+        );
+    }
+
+    fn edit_metadata(&self, index: usize, value: &str) {
+        let Some(&(key, _, _)) = METADATA.get(index) else {
+            return;
+        };
+        let mut state = self.state().borrow_mut();
+        let Some(id) = state.inspection.clone() else {
+            return;
+        };
+        let Some(track) = state.catalog.track(&id) else {
+            return;
+        };
+        let previous = track[key].clone();
+        let original = metadata_value(track, key);
+        let saving = state.saving.contains(&id);
+        let draft = state.drafts.entry(id.clone()).or_default();
+        if value == original && !saving {
+            draft.values.remove(key);
+            draft.expected.remove(key);
+        } else {
+            draft.values.insert(key.to_owned(), value.to_owned());
+            draft.expected.entry(key.to_owned()).or_insert(previous);
+        }
+        let dirty = !draft.values.is_empty();
+        if !dirty {
+            state.drafts.remove(&id);
+        }
+        state.save_at = dirty.then(|| Instant::now() + Duration::from_millis(900));
+        drop(state);
+        self.persist_drafts();
+        if let Some(ui) = self.ui() {
+            let view = ui.global::<Workspace>();
+            view.set_inspector_dirty(dirty);
+            view.set_inspector_error("".into());
+        }
+    }
+
+    fn persist_drafts(&self) -> bool {
+        let result = (|| -> Result<()> {
+            let state = self.state().borrow();
+            if state.drafts.is_empty() {
+                match std::fs::remove_file(&self.0.draft_path) {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(error.into()),
+                }
+            } else {
+                let directory = self
+                    .0
+                    .draft_path
+                    .parent()
+                    .context("Draft directory missing")?;
+                let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+                serde_json::to_writer(temporary.as_file_mut(), &state.drafts)?;
+                temporary.persist(&self.0.draft_path)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.notice(&format!("Could not preserve track edits. {error:#}"), true);
+            return false;
+        }
+        true
+    }
+
+    pub fn save_metadata(&self) {
+        self.save_metadata_mode(false);
+    }
+
+    pub fn save_metadata_explicit(&self) {
+        self.save_metadata_mode(true);
+    }
+
+    fn save_metadata_mode(&self, explicit: bool) {
+        let mut state = self.state().borrow_mut();
+        state.save_at = None;
+        if let Some(id) = state.inspection.clone() {
+            drop(state);
+            self.save_draft(id, explicit);
+        }
+    }
+
+    pub fn ensure_draft_clean(&self) -> Result<()> {
+        self.save_metadata();
+        let state = self.state().borrow();
+        ensure!(
+            state.saving.is_empty(),
+            "Track edits are saving. Try again in a moment."
+        );
+        ensure!(
+            state
+                .inspection
+                .as_ref()
+                .is_none_or(|id| !state.drafts.contains_key(id)),
+            "Save or revert the current track draft in Track details before continuing."
+        );
+        Ok(())
+    }
+
+    pub fn revert_metadata(&self) {
+        let mut state = self.state().borrow_mut();
+        let Some(id) = state.inspection.clone() else {
+            return;
+        };
+        if state.saving.contains(&id) {
+            return;
+        }
+        state.drafts.remove(&id);
+        state.save_at = None;
+        drop(state);
+        self.persist_drafts();
+        self.inspector_error(&id, "");
+        self.render_inspector(true);
+    }
+
+    fn save_draft(&self, id: String, explicit: bool) {
+        let mut state = self.state().borrow_mut();
+        let Some(draft) = state.drafts.get(&id).cloned() else {
+            return;
+        };
+        if draft.values.is_empty() || state.saving.contains(&id) {
+            return;
+        }
+        let changes = match draft
+            .values
+            .iter()
+            .map(|(key, value)| metadata_change(key, value).map(|value| (key.clone(), value)))
+            .collect::<Result<Map<_, _>>>()
+        {
+            Ok(changes) => changes,
+            Err(error) => {
+                drop(state);
+                self.inspector_error(&id, &format!("{error:#}"));
+                return;
+            }
+        };
+        state.saving.insert(id.clone());
+        drop(state);
+        let payload = if explicit {
+            json!({"id": id, "changes": changes})
+        } else {
+            json!({"id": id, "changes": changes, "expected": draft.expected})
+        };
+        let this = self.clone();
+        let lookup = id.clone();
+        if let Err(error) = self.0.jobs.submit(
+            move |backend| backend.run("updateTrack", payload),
+            move |result| {
+                let mut state = this.state().borrow_mut();
+                state.saving.remove(&lookup);
+                match result {
+                    Ok(track) => {
+                        if let Some(&index) = state.catalog.index.get(&lookup) {
+                            state.catalog.tracks[index] = track.clone();
+                            state.catalog.search.borrow_mut().remove(&lookup);
+                        }
+                        if let Some(current) = state.drafts.get_mut(&lookup) {
+                            for (key, value) in draft.values {
+                                if current.values.get(&key) == Some(&value) {
+                                    current.values.remove(&key);
+                                    current.expected.remove(&key);
+                                } else if current.values.contains_key(&key) {
+                                    current.expected.insert(key.clone(), track[&key].clone());
+                                }
+                            }
+                            if current.values.is_empty() {
+                                state.drafts.remove(&lookup);
+                            }
+                        }
+                        let remaining = state.drafts.contains_key(&lookup);
+                        drop(state);
+                        this.persist_drafts();
+                        this.inspector_error(&lookup, "");
+                        this.render_tracks();
+                        this.render_inspector(true);
+                        if remaining && !this.0.closing.get() {
+                            this.save_draft(lookup, false);
+                        }
+                        this.refresh();
+                    }
+                    Err(error) => {
+                        drop(state);
+                        this.inspector_error(&lookup, &format!("{error:#}"));
+                    }
+                }
+            },
+        ) {
+            self.state().borrow_mut().saving.remove(&id);
+            self.inspector_error(&id, &format!("{error:#}"));
+        }
+    }
+
+    fn inspector_error(&self, id: &str, error: &str) {
+        if let Some(ui) = self.ui() {
+            let view = ui.global::<Workspace>();
+            if view.get_inspector_id() == id {
+                view.set_inspector_error(error.into());
+            } else if !error.is_empty() {
+                self.notice(error, true);
+            }
+        }
+    }
+
+    pub fn run_action(
+        &self,
+        action: &'static str,
+        payload: Value,
+        done: impl FnOnce(Result<Value>) + 'static,
+    ) {
+        self.work(move |backend| backend.run(action, payload), done);
+    }
+
+    pub fn work(
+        &self,
+        task: impl FnOnce(&Backend) -> Result<Value> + Send + 'static,
+        done: impl FnOnce(Result<Value>) + 'static,
+    ) {
+        if self.0.closing.get() {
+            return;
+        }
+        let Some(ui) = self.ui() else {
+            return;
+        };
+        if ui.global::<Workspace>().get_busy() {
+            self.notice("Wait for the current library action to finish.", false);
+            return;
+        }
+        ui.global::<Workspace>().set_busy(true);
+        let this = self.clone();
+        if let Err(error) = self.0.jobs.submit(task, move |result| {
+            if let Some(ui) = this.ui() {
+                ui.global::<Workspace>().set_busy(false);
+            }
+            done(result);
+        }) {
+            ui.global::<Workspace>().set_busy(false);
+            self.notice(&format!("{error:#}"), true);
+        }
+    }
+
+    fn schedule_analysis(&self) {
+        let mut state = self.state().borrow_mut();
+        if state.analysis_running
+            || state.analysis_paused
+            || state.manual_analysis.is_some()
+            || !state.ready
+        {
+            return;
+        }
+        // Prioritize currently loaded deck track in auto-analysis (legacy parity: app.js:512-513).
+        let playing_id = self
+            .ui()
+            .map(|ui| ui.global::<Deck>().get_track_id().to_string())
+            .filter(|id| !id.is_empty());
+        let next_candidate = if let Some(ref pid) = playing_id {
+            state
+                .analysis_candidates
+                .iter()
+                .position(|(cid, _)| cid == pid)
+                .and_then(|pos| state.analysis_candidates.remove(pos))
+                .or_else(|| state.analysis_candidates.pop_front())
+        } else {
+            state.analysis_candidates.pop_front()
+        };
+        let Some((id, title)) = next_candidate else {
+            return;
+        };
+        state.analysis_running = true;
+        state.analysis_attempted.insert(id.clone());
+        drop(state);
+        let is_deck = playing_id.as_deref() == Some(id.as_str());
+        if is_deck && let Some(ui) = self.ui() {
+            ui.global::<Deck>().set_analyzing(true);
+        }
+        self.set_analysis_status(&format!("Analyzing {title}"));
+        let this = self.clone();
+        let finished_id = id.clone();
+        let queued = self.0.analysis.submit(
+            move |backend| backend.run("analyzeTrack", json!({"id": id, "background": true})),
+            move |result| {
+                if let Some(ui) = this.ui()
+                    && ui.global::<Deck>().get_track_id() == finished_id.as_str()
+                {
+                    ui.global::<Deck>().set_analyzing(false);
+                }
+                let mut state = this.state().borrow_mut();
+                state.analysis_running = false;
+                match result {
+                    Err(error) => state.analysis_failures.push(AnalysisFailure {
+                        id: finished_id.clone(),
+                        label: format!("{title} · {error:#}"),
+                        reanalyze: Vec::new(),
+                        missing_key: false,
+                    }),
+                    Ok(value) if value["keyError"].is_string() => {
+                        state.analysis_failures.push(AnalysisFailure {
+                            id: finished_id.clone(),
+                            label: format!("{title} · {}", string(&value, "keyError")),
+                            reanalyze: vec!["key".into()],
+                            missing_key: true,
+                        });
+                    }
+                    _ => {}
+                }
+                if state.analysis_failures.len() > 50 {
+                    let excess = state.analysis_failures.len() - 50;
+                    state.analysis_failures.drain(..excess);
+                }
+                let status = if state.analysis_paused {
+                    "Analysis paused"
+                } else if state.analysis_failures.is_empty() {
+                    ""
+                } else {
+                    "Analysis completed with issues"
+                };
+                drop(state);
+                this.set_analysis_status(status);
+                this.publish_activity();
+                this.refresh();
+            },
+        );
+        if let Err(error) = queued {
+            self.state().borrow_mut().analysis_running = false;
+            self.notice(&format!("{error:#}"), true);
+        }
+    }
+
+    pub fn run_analysis(&self, ids: Vec<String>, fields: Vec<&'static str>, missing_key: bool) {
+        let mut state = self.state().borrow_mut();
+        if state.manual_analysis.is_some() {
+            drop(state);
+            self.notice("A track analysis is already running.", true);
+            return;
+        }
+        let targets = ids
+            .into_iter()
+            .filter_map(|id| {
+                state
+                    .catalog
+                    .track(&id)
+                    .map(|track| (id, title(track).to_owned()))
+            })
+            .collect::<Vec<_>>();
+        let count = targets.len();
+        if count == 0 {
+            drop(state);
+            self.notice("No tracks need this analysis.", false);
+            return;
+        }
+        let progress = Arc::new(AnalysisProgress {
+            total: count,
+            done: AtomicUsize::new(0),
+            cancel: AtomicBool::new(false),
+        });
+        state.manual_analysis = Some(Arc::clone(&progress));
+        drop(state);
+        if let Some(ui) = self.ui() {
+            ui.global::<Workspace>().set_manual_analysis(true);
+        }
+        self.set_analysis_status(&format!("Analyzing · 0 of {count} tracks"));
+        let this = self.clone();
+        let running = progress.clone();
+        let reanalyze_fields: Vec<String> = fields.iter().map(|s| (*s).to_owned()).collect();
+        let queued = self.0.analysis.submit(move |backend| {
+            let mut failed = Vec::new();
+            let mut unresolved = 0;
+            for (id, name) in targets {
+                if running.cancel.load(Ordering::Relaxed) { break; }
+                let mut payload = json!({"id":id, "recordUndo":true});
+                if missing_key { payload["missingKeyOnly"] = json!(true); }
+                else if !fields.is_empty() { payload["reanalyze"] = json!(fields); }
+                match backend.run("analyzeTrack", payload) {
+                    Err(error) => failed.push(json!({"id": id, "label": format!("{name} · {error:#}")})),
+                    Ok(result) if result["keyError"].is_string() => failed.push(json!({"id": id, "label": format!("{name} · {}", string(&result, "keyError"))})),
+                    Ok(result) if !array(&result["unresolved"]).is_empty() => unresolved += 1,
+                    _ => {}
+                }
+                running.done.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(json!({"failed":failed,"unresolved":unresolved}))
+        }, move |result| {
+            let mut state = this.state().borrow_mut();
+            state.manual_analysis = None;
+            let done = progress.done.load(Ordering::Relaxed);
+            let (status, error) = match result {
+                Ok(value) => {
+                    let failed = array(&value["failed"]);
+                    let unresolved = value["unresolved"].as_u64().unwrap_or_default();
+                    for item in failed {
+                        state.analysis_failures.push(AnalysisFailure {
+                            id: string(item, "id").to_owned(),
+                            label: string(item, "label").to_owned(),
+                            reanalyze: reanalyze_fields.clone(),
+                            missing_key,
+                        });
+                    }
+                    if state.analysis_failures.len() > 50 {
+                        let excess = state.analysis_failures.len() - 50;
+                        state.analysis_failures.drain(..excess);
+                    }
+                    let verb = if progress.cancel.load(Ordering::Relaxed) && done < count { "Stopped" } else { "Finished" };
+                    (format!("{verb} · {done} of {count} processed · {} failed · {unresolved} unresolved", failed.len()), !failed.is_empty())
+                }
+                Err(failure) => (format!("{failure:#}"), true)
+            };
+            drop(state);
+            if let Some(ui) = this.ui() { ui.global::<Workspace>().set_manual_analysis(false); }
+            this.set_analysis_status(&status);
+            this.publish_activity();
+            this.notice(&status, error);
+            this.refresh();
+        });
+        if let Err(error) = queued {
+            self.state().borrow_mut().manual_analysis = None;
+            if let Some(ui) = self.ui() {
+                ui.global::<Workspace>().set_manual_analysis(false);
+            }
+            self.notice(&format!("{error:#}"), true);
+        }
+    }
+
+    pub fn stop_analysis(&self) {
+        let mut state = self.state().borrow_mut();
+        if let Some(job) = &state.manual_analysis {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+        // Stopping analysis also pauses background auto-analysis (legacy parity: app.js:5169-5172).
+        state.analysis_paused = true;
+        drop(state);
+        self.publish_activity();
+    }
+
+    pub fn set_analysis_status(&self, status: &str) {
+        if let Some(ui) = self.ui() {
+            ui.global::<Workspace>().set_analysis_status(status.into());
+        }
+        self.publish_activity();
+    }
+
+    pub fn publish_activity(&self) {
+        let Some(ui) = self.ui() else {
+            return;
+        };
+        let state = self.state().borrow();
+        let view = ui.global::<Workspace>();
+        view.set_activity_running(state.analysis_running || state.manual_analysis.is_some());
+        view.set_activity_pending(state.analysis_candidates.len() as i32);
+        view.set_activity_errors(state.analysis_failures.len() as i32);
+        view.set_activity_failures(model(
+            state
+                .analysis_failures
+                .iter()
+                .rev()
+                .map(|f| f.label.as_str().into())
+                .collect(),
+        ));
+    }
+
+    pub fn retry_failure(&self, rev_index: usize) {
+        let failure = {
+            let mut state = self.state().borrow_mut();
+            let len = state.analysis_failures.len();
+            if rev_index >= len {
+                return;
+            }
+            state.analysis_failures.remove(len - 1 - rev_index)
+        };
+        self.publish_activity();
+        let mode = if failure.missing_key {
+            "Missing keys only"
+        } else if failure.reanalyze.is_empty() {
+            ""
+        } else {
+            match failure.reanalyze.as_slice() {
+                [a] if a == "bpm" => "BPM",
+                [a] if a == "key" => "Musical key",
+                [a] if a == "grid" => "Beat grid",
+                _ => "BPM, key and grid",
+            }
+        };
+        self.analyze_selection(vec![failure.id], mode);
+    }
+
+    pub fn retry_analysis(&self) {
+        let failures = {
+            let mut state = self.state().borrow_mut();
+            let prev = std::mem::take(&mut state.analysis_failures);
+            state.analysis_attempted.clear();
+            state.analysis_candidates = analysis_candidates(&state);
+            state.analysis_paused = false;
+            prev
+        };
+        self.set_analysis_status("");
+        self.publish_activity();
+        let retry_ids: Vec<String> = failures.into_iter().map(|f| f.id).collect();
+        if !retry_ids.is_empty() {
+            self.analyze_selection(retry_ids, "");
+        }
+    }
+
+    pub fn drag_state(&self, active: bool) {
+        if let Some(ui) = self.ui() {
+            let workspace = ui.global::<Workspace>();
+            workspace.set_dragging(
+                active
+                    && !ui.global::<Workflows>().get_open()
+                    && !ui.global::<super::TableLayout>().get_editor_open()
+                    && !ui.global::<super::SpectrogramState>().get_open()
+                    && workspace.get_form_title().is_empty(),
+            );
+            if !active {
+                workspace.set_file_drop_target("".into());
+                workspace.set_drop_target_label("Drop to import music".into());
+            }
+        }
+    }
+
+    pub fn dropped_file(&self, path: PathBuf, playlist: Option<String>) {
+        self.0.dropped.borrow_mut().push(path);
+        let weak = Rc::downgrade(&self.0);
+        self.0.drop_timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(120),
+            move || {
+                if let Some(inner) = weak.upgrade() {
+                    let paths = inner.dropped.take();
+                    Self(inner).import_into(paths, playlist.clone());
+                }
+            },
+        );
+    }
+
+    pub fn finish(&self) {
+        if self.0.closing.replace(true) {
+            return;
+        }
+        let ids = self
+            .state()
+            .borrow()
+            .drafts
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        for id in ids {
+            self.save_draft(id, false);
+        }
+        self.0.jobs.finish();
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn run_smoke(&self, ui: &MainWindow) -> Result<()> {
+        super::actions::run_smoke(self, ui, self.0.backend.clone())
+    }
+}
+
+fn format_specs(data: &Value) -> String {
+    let mut parts = Vec::new();
+    if let Some(codec) = data["codec"].as_str() {
+        parts.push(codec.to_owned());
+    }
+    if let Some(rate) = data["sampleRate"].as_f64() {
+        parts.push(format!("{} kHz", rate / 1000.0));
+    }
+    if let Some(depth) = data["bitDepth"].as_u64() {
+        parts.push(format!("{depth}-bit"));
+    }
+    if let Some(rate) = data["bitrateKbps"].as_u64() {
+        parts.push(format!("{rate} kbps"));
+    }
+    if parts.is_empty() {
+        "Audio specs unavailable".into()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn import_legacy_drafts(directory: &Path, drafts: &mut HashMap<String, Draft>) -> bool {
+    use sha2::{Digest, Sha256};
+
+    if directory.join(".slint-drafts-migrated").exists() {
+        return false;
+    }
+    let scope = Sha256::digest(directory.as_os_str().as_encoded_bytes());
+    let prefix = format!("openlib.metadataDraft.v1.{scope:x}.");
+    for (key, raw) in super::legacy_storage::read(&prefix) {
+        let Some(id) = key.strip_prefix(&prefix).filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if value["trackId"] != id {
+            continue;
+        }
+        if let Ok(mut draft) = serde_json::from_value::<Draft>(value) {
+            draft
+                .values
+                .retain(|key, _| METADATA.iter().any(|&(field, _, _)| field == key));
+            draft
+                .expected
+                .retain(|key, _| draft.values.contains_key(key));
+            if !draft.values.is_empty() {
+                drafts.entry(id.to_owned()).or_insert(draft);
+            }
+        }
+    }
+    true
+}
+
+fn analysis_candidates(state: &State) -> VecDeque<(String, String)> {
+    state
+        .catalog
+        .tracks
+        .iter()
+        .filter(|track| {
+            track["archived"] != true
+                && track["missing"] != true
+                && (track["hasPeaks"] != true || track["waveformVersion"] != 1)
+                && !state.analysis_attempted.contains(string(track, "id"))
+        })
+        .map(|track| (string(track, "id").into(), title(track).into()))
+        .collect()
+}
+
+fn add_playlists(state: &State, parent: &str, depth: i32, items: &mut Vec<NavigationRow>) {
+    let mut playlists: Vec<_> = state
+        .catalog
+        .playlists
+        .iter()
+        .filter(|item| string(item, "parentId") == parent)
+        .collect();
+    playlists.sort_by_cached_key(|item| (item["favorite"] != true, fold(string(item, "name"))));
+    for playlist in playlists {
+        let identifier = string(playlist, "id");
+        let id = format!("playlist:{identifier}");
+        let folder = playlist["isFolder"] == true;
+        let expanded = !state.collapsed.contains(&id);
+        items.push(NavigationRow {
+            selected: state.view == id,
+            id: id.into(),
+            name: string(playlist, "name").into(),
+            depth,
+            kind: if folder {
+                "folder"
+            } else if manual(playlist) {
+                "playlist"
+            } else {
+                "smart"
+            }
+            .into(),
+            count: if folder {
+                "".into()
+            } else {
+                count_label(array(&playlist["trackIds"]).len())
+            },
+            expanded,
+            alert: false,
+        });
+        if folder && expanded && depth < 64 {
+            add_playlists(state, identifier, depth + 1, items);
+        }
+    }
+}
+
+fn make_row(track: &Value, selected: bool) -> TrackRow {
+    let rating_val = track["rating"]
+        .as_f64()
+        .filter(|r| *r > 0.0)
+        .map_or(0, |r| r.round().clamp(0.0, 5.0) as i32);
+    let rating_str = if rating_val > 0 {
+        format!(
+            "{}{}",
+            "★".repeat(rating_val as usize),
+            "☆".repeat((5 - rating_val) as usize)
+        )
+    } else {
+        String::new()
+    };
+    let bpm_str = track["bpm"]
+        .as_f64()
+        .filter(|b| *b > 0.0)
+        .map_or_else(
+            || "—".to_owned(),
+            |bpm| {
+                let rounded = (bpm * 10.0).round() / 10.0;
+                if (rounded - rounded.round()).abs() < 0.05 {
+                    format!("{}", rounded.round() as i64)
+                } else {
+                    format!("{rounded:.1}")
+                }
+            },
+        );
+    TrackRow {
+        id: string(track, "id").into(),
+        title: title(track).into(),
+        artist: artist(track).into(),
+        bpm: bpm_str.into(),
+        key: track["key"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .unwrap_or("—")
+            .into(),
+        duration: clock(track["duration"].as_f64(), false).into(),
+        genre: string(track, "genre").into(),
+        rating: rating_str.into(),
+        rating_value: rating_val,
+        selected,
+        missing: track["missing"] == true,
+        incoming: track["incoming"] == true,
+        analyzed: track["hasPeaks"] == true,
+        cue_count: array(&track["cues"]).len() as i32,
+        ..Default::default()
+    }
+}
+
+fn format_total_duration(seconds: f64) -> String {
+    let total = seconds.round().max(0.0) as u64;
+    if total == 0 {
+        return String::new();
+    }
+    let hours = total / 3600;
+    let mins = (total % 3600) / 60;
+    if hours > 0 {
+        format!("{hours}h {mins:02}m")
+    } else if mins > 0 {
+        format!("{mins}m")
+    } else {
+        format!("{total}s")
+    }
+}
+
+fn view_label(view: &str) -> &'static str {
+    match view {
+        "incoming" => "Incoming",
+        "missing" => "Missing files",
+        "history" => "Play history",
+        "archive" => "Archive",
+        "last-import" => "Last import",
+        _ => "All tracks",
+    }
+}
+
+fn count_label(count: usize) -> SharedString {
+    if count == 0 {
+        "".into()
+    } else if count > 999 {
+        "999+".into()
+    } else {
+        count.to_string().into()
+    }
+}
+
+pub(super) fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
+    Rc::new(VecModel::from(items)).into()
+}
+
+pub(super) fn text_field(label: &str, value: &str, placeholder: &str) -> EditorField {
+    EditorField {
+        label: label.into(),
+        value: value.into(),
+        placeholder: placeholder.into(),
+        ..Default::default()
+    }
+}
+
+pub(super) fn choice_field(label: &str, value: &str, options: Vec<String>) -> EditorField {
+    let index = options
+        .iter()
+        .position(|option| option == value)
+        .unwrap_or(0);
+    EditorField {
+        label: label.into(),
+        value: options.get(index).map_or("", String::as_str).into(),
+        option_index: index as i32,
+        options: model(options.into_iter().map(Into::into).collect()),
+        ..Default::default()
+    }
+}
+
+pub(super) fn array(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+pub(super) fn string<'a>(item: &'a Value, key: &str) -> &'a str {
+    item[key].as_str().unwrap_or_default()
+}
+
+pub(super) fn fold(text: &str) -> String {
+    use unicode_casefold::UnicodeCaseFold;
+    use unicode_normalization::UnicodeNormalization;
+    text.nfkc().case_fold().collect()
+}
+
+pub(super) fn title(track: &Value) -> &str {
+    track["title"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Untitled track")
+}
+
+fn artist(track: &Value) -> &str {
+    track["artist"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Unknown artist")
+}
+
+pub(super) fn tags(track: &Value) -> String {
+    array(&track["tags"])
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub(super) fn shown(value: &Value) -> String {
+    value
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| value.as_number().map(ToString::to_string))
+        .unwrap_or_default()
+}
+
+fn metadata_value(track: &Value, key: &str) -> String {
+    if key == "tags" {
+        tags(track)
+    } else {
+        shown(&track[key])
+    }
+}
+
+pub(super) fn metadata_change(key: &str, value: &str) -> Result<Value> {
+    let value = value.trim();
+    Ok(match key {
+        "title" => {
+            ensure!(!value.is_empty(), "Enter a track title.");
+            json!(value)
+        }
+        "bpm" if value.is_empty() => Value::Null,
+        "bpm" => {
+            let bpm: f64 = value.parse().context("Enter a number for BPM.")?;
+            ensure!(
+                (1.0..=999.0).contains(&bpm),
+                "BPM must be between 1 and 999."
+            );
+            json!(bpm)
+        }
+        "rating" if value.is_empty() => Value::Null,
+        "rating" => {
+            let stars: u8 = value.parse().context("Enter a whole number for rating.")?;
+            ensure!((1..=5).contains(&stars), "Rating must be between 1 and 5.");
+            json!(stars)
+        }
+        "tags" => json!(
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|tag| !tag.is_empty())
+                .collect::<Vec<_>>()
+        ),
+        _ => json!(value),
+    })
+}
+
+pub(super) fn manual(playlist: &Value) -> bool {
+    playlist["isFolder"] != true && playlist["smartRules"].is_null()
+}
+
+fn clock(seconds: Option<f64>, detailed: bool) -> String {
+    let Some(seconds) = seconds.filter(|seconds| seconds.is_finite() && *seconds >= 0.0) else {
+        return "—".into();
+    };
+    let ms = (seconds * 1000.0).round() as u64;
+    let (minutes, seconds) = (ms / 60_000, (ms / 1000) % 60);
+    if detailed {
+        format!("{minutes}:{seconds:02}.{:03}", ms % 1000)
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}

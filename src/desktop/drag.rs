@@ -1,0 +1,241 @@
+use std::{collections::HashSet, rc::Rc};
+
+use serde_json::{Value, json};
+use slint::{ComponentHandle, DataTransfer};
+
+use super::{
+    MainWindow, Workspace,
+    workspace::{Controller, array, manual, string},
+};
+
+struct TrackDrag(String);
+
+fn resolved_ids(controller: &Controller, drag: &TrackDrag) -> Vec<String> {
+    let state = controller.state().borrow();
+    if state.selected.contains(&drag.0) {
+        state
+            .visible
+            .iter()
+            .filter(|id| state.selected.contains(*id))
+            .cloned()
+            .collect()
+    } else {
+        vec![drag.0.clone()]
+    }
+}
+
+pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
+    let workspace = ui.global::<Workspace>();
+    // Store only the dragged track ID so selection toggles never trigger O(visible * selected) cloning.
+    workspace.on_transfer_for_track(move |id, _| {
+        let mut data = DataTransfer::default();
+        data.set_user_data(Rc::new(TrackDrag(id.to_string())));
+        data
+    });
+    workspace.on_can_drop_on_playlist(|data| track_drag(&data).is_some() || data.has_file_paths());
+    let this = controller.clone();
+    workspace.on_can_reorder_track(move |target, data| {
+        track_drag(&data).is_some_and(|drag| {
+            let ids = resolved_ids(&this, &drag);
+            !ids.iter().any(|id| id == target.as_str())
+        })
+    });
+    let this = controller.clone();
+    workspace.on_drop_on_playlist(move |target, data| {
+        let Some(id) = target.strip_prefix("playlist:") else {
+            return;
+        };
+        if let Some(drag) = track_drag(&data) {
+            let ids = resolved_ids(&this, &drag);
+            this.change(
+                "updateRegularPlaylist",
+                json!({"id": id, "addTrackIds": ids}),
+                "Tracks added to playlist",
+            );
+        } else if let Ok(paths) = data.file_paths() {
+            this.import_into(
+                paths.map(std::path::Path::to_path_buf).collect(),
+                Some(id.to_owned()),
+            );
+        }
+    });
+    let this = controller.clone();
+    workspace.on_can_drop_on_deck(move |data, queue| {
+        let Some(drag) = track_drag(&data) else {
+            return false;
+        };
+        let ids = resolved_ids(&this, &drag);
+        if !queue && ids.len() != 1 {
+            return false;
+        }
+        let state = this.state().borrow();
+        ids.iter().any(|id| {
+            state
+                .catalog
+                .track(id)
+                .is_some_and(|track| track["missing"] != true)
+        })
+    });
+    let this = controller.clone();
+    workspace.on_drop_on_deck(move |data, queue| {
+        let Some(drag) = track_drag(&data) else {
+            return;
+        };
+        let Some(playback) = this.playback() else {
+            return;
+        };
+        let ids = resolved_ids(&this, &drag);
+        let state = this.state().borrow();
+        if queue {
+            playback.enqueue(
+                ids.iter().filter_map(|id| state.catalog.track(id)),
+                false,
+            );
+        } else if let Some(track) = ids
+            .first()
+            .and_then(|id| state.catalog.track(id))
+            .cloned()
+        {
+            drop(state);
+            playback.load(&track);
+        }
+    });
+    let this = controller.clone();
+    workspace.on_drop_on_track(move |target, after, data| {
+        let Some(drag) = track_drag(&data) else {
+            return;
+        };
+        let ids = resolved_ids(&this, &drag);
+        let state = this.state().borrow();
+        let Some(playlist) = state.current_playlist().filter(|playlist| manual(playlist)) else {
+            return;
+        };
+        let wanted = ids.iter().map(String::as_str).collect::<HashSet<_>>();
+        let current = array(&playlist["trackIds"]);
+        let (moved, mut remaining): (Vec<Value>, Vec<Value>) = current
+            .iter()
+            .cloned()
+            .partition(|id| id.as_str().is_some_and(|id| wanted.contains(id)));
+        let Some(target_index) = remaining.iter().position(|id| id == target.as_str()) else {
+            return;
+        };
+        let insert_at = target_index + usize::from(after);
+        remaining.splice(insert_at..insert_at, moved);
+        if remaining == current {
+            return;
+        }
+        let payload =
+            json!({"id": playlist["id"], "expectedOrder": current, "trackIds": remaining});
+        drop(state);
+        this.change("updateRegularPlaylist", payload, "Playlist order saved");
+    });
+}
+
+fn update_drop_destination(ui: &MainWindow, controller: &Controller) {
+    let target = file_destination(ui);
+    let label = target
+        .strip_prefix("playlist:")
+        .and_then(|pid| {
+            controller
+                .state()
+                .borrow()
+                .catalog
+                .playlist(pid)
+                .map(|p| format!("Drop audio files into {}", string(p, "name")))
+        })
+        .unwrap_or_else(|| "Drop to import music".into());
+    let workspace = ui.global::<Workspace>();
+    workspace.set_file_drop_target(target.into());
+    workspace.set_drop_target_label(label.into());
+}
+
+pub(super) fn install_file_drop(ui: &MainWindow, controller: &Controller) -> Rc<slint::Timer> {
+    use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+
+    let timer = Rc::new(slint::Timer::default());
+    let timer_ref = Rc::clone(&timer);
+    let weak = ui.as_weak();
+    let controller = controller.clone();
+    ui.window().on_winit_window_event(move |_, event| {
+        match event {
+            WindowEvent::HoveredFile(_) => {
+                controller.drag_state(true);
+                if let Some(ui) = weak.upgrade() {
+                    update_drop_destination(&ui, &controller);
+                }
+                if !timer_ref.running() {
+                    let poll_ui = weak.clone();
+                    let poll_controller = controller.clone();
+                    timer_ref.start(
+                        slint::TimerMode::Repeated,
+                        std::time::Duration::from_millis(80),
+                        move || {
+                            if let Some(ui) = poll_ui.upgrade()
+                                && ui.global::<Workspace>().get_dragging()
+                            {
+                                update_drop_destination(&ui, &poll_controller);
+                            }
+                        },
+                    );
+                }
+            }
+            WindowEvent::HoveredFileCancelled => {
+                timer_ref.stop();
+                controller.drag_state(false);
+            }
+            WindowEvent::DroppedFile(path) => {
+                timer_ref.stop();
+                if let Some(ui) = weak.upgrade()
+                    && ui.invoke_file_drop_enabled()
+                {
+                    let target = file_destination(&ui);
+                    controller.dropped_file(
+                        path.clone(),
+                        target.strip_prefix("playlist:").map(str::to_owned),
+                    );
+                }
+                controller.drag_state(false);
+            }
+            _ => return EventResult::Propagate,
+        }
+        EventResult::PreventDefault
+    });
+    timer
+}
+
+fn file_destination(ui: &MainWindow) -> String {
+    use objc2_app_kit::NSView;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    use slint::winit_030::WinitWindowAccessor;
+
+    ui.window()
+        .with_winit_window(|native| {
+            let handle = native.window_handle().ok()?;
+            let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
+                return None;
+            };
+            // AppKit provides an NSView for the lifetime of the borrowed Winit handle.
+            // This call is confined to the Slint main thread.
+            let view = unsafe { &*raw.ns_view.as_ptr().cast::<NSView>() };
+            let window = view.window()?;
+            let position =
+                view.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
+            let bounds = view.bounds();
+            let y = if view.isFlipped() {
+                position.y - bounds.origin.y
+            } else {
+                bounds.origin.y + bounds.size.height - position.y
+            };
+            Some(
+                ui.invoke_file_drop_destination((position.x - bounds.origin.x) as f32, y as f32)
+                    .to_string(),
+            )
+        })
+        .flatten()
+        .unwrap_or_default()
+}
+
+fn track_drag(data: &DataTransfer) -> Option<Rc<TrackDrag>> {
+    data.user_data()?.downcast().ok()
+}

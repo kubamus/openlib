@@ -1,0 +1,1310 @@
+import { ComboBox, LineEdit, ListView } from "std-widgets.slint";
+import { ActionButton, Divider, IconButton, StyledSlider, Subtle, Theme, VectorIcon, VinylSleeve } from "theme.slint";
+import { Workspace } from "workspace-data.slint";
+
+export struct CueMark {
+    start: float,
+    end: float,
+    tag: string,
+    color: color,
+}
+
+export struct CuePad {
+    slot: int,
+    index: int,
+    position: float,
+    time-label: string,
+    looping: bool,
+    label: string,
+    description: string,
+    populated: bool,
+    color: color,
+}
+
+export struct QueueTrack {
+    id: string,
+    title: string,
+    artist: string,
+}
+
+export struct WaveBin {
+    peak: float,
+    low: float,
+    mid: float,
+    high: float,
+}
+
+export struct BeatSegment {
+    anchor: float,
+    start: float,
+    end: float,
+    period: float,
+    beat: int,
+}
+
+export struct GridLabel {
+    label: string,
+    fraction: float,
+    downbeat: bool,
+}
+
+export struct RulerTick {
+    label: string,
+    fraction: float,
+}
+
+export global Deck {
+    in property <string> track-id;
+    in property <string> title;
+    in property <string> artist;
+    in property <string> bpm-label;
+    in property <string> key-label;
+    in property <string> nearby-cue;
+    in property <bool> needs-analysis;
+    in property <bool> analyzing;
+    in property <image> cover;
+    in property <image> overview-played;
+    in property <image> overview-unplayed;
+    in property <image> detail-image;
+    in property <[GridLabel]> detail-grid-labels;
+    in property <[RulerTick]> detail-ruler-ticks;
+    callback request-detail(float, float, bool);
+    callback drain-updates();
+    in property <bool> playing;
+    in property <bool> has-previous;
+    in property <bool> has-next;
+    in property <float> position;
+    in property <float> duration;
+    in property <float> volume: 0.8;
+    in property <string> elapsed: "0:00";
+    in property <string> precise-elapsed: "0:00.000";
+    in property <string> length: "0:00";
+    in property <[float]> peaks;
+    in property <[WaveBin]> detail-bins;
+    in property <[WaveBin]> overview-bins;
+    in property <float> detail-resolution;
+    in property <int> waveform-mode;
+    in property <[BeatSegment]> segments;
+    in property <int> memory-count;
+    in property <bool> has-grid;
+    in property <bool> auditioning;
+    in-out property <bool> preparation-open;
+    in-out property <bool> prep-open;
+    in-out property <bool> queue-open;
+    in property <string> queue-source;
+    pure callback queue-drag(string) -> data-transfer;
+    callback can-drop-on-queue(string, data-transfer) -> bool;
+    callback drop-on-queue(string, bool, data-transfer);
+    in property <float> beat-period;
+    in property <float> beat-anchor;
+    in property <int> beat-number;
+    in property <[CueMark]> markers;
+    in property <[CuePad]> pads;
+    in property <[QueueTrack]> queue;
+    in property <bool> snap: true;
+    in property <float> snapped-position;
+    in property <bool> looping;
+    in property <bool> saving-cues;
+    in property <bool> ready-for-cues;
+    in property <string> message;
+    in property <bool> error;
+    callback toggle();
+    callback play-id(string);
+    callback audition-id(string, bool);
+    callback stop-audition();
+    callback enqueue-id(string, bool);
+    callback step(int);
+    callback seek-to(float);
+    callback seek-seconds(float);
+    callback seek-exact(string);
+    callback begin-scrub(bool);
+    callback preview-scrub(float);
+    callback finish-scrub(float, bool);
+    callback nudge(float);
+    callback jump-beat(int);
+    callback adjust-volume(float);
+    callback set-snap(bool);
+    callback set-palette(int);
+    callback add-loop();
+    callback edit-cue(string, int);
+    callback edit-grid(string);
+    callback show-memory-cues(string);
+    callback analyze-waveform(string);
+    callback activate-cue(int);
+    callback set-cue(int, bool);
+    callback remove-cue(int);
+    callback set-beat-one();
+    callback exit-loop();
+    callback play-queued(int);
+    callback remove-queued(int);
+    callback move-queued(int, int);
+    callback clear-queue();
+    public function handle-shortcut(text: string, shift: bool, alt: bool, control: bool, meta: bool, repeat: bool) -> bool {
+        if (Deck.track-id == "") { return false; }
+        if ((text == "q" || text == "Q") && !alt && !control && !meta && !shift && !repeat && !Deck.auditioning) {
+            Deck.set-snap(!Deck.snap);
+            return true;
+        }
+        if ((text == Key.LeftArrow || text == Key.RightArrow) && (alt || control || meta)) {
+            Deck.jump-beat((text == Key.LeftArrow ? -1 : 1) * (control || meta ? 16 : 4));
+            return true;
+        }
+        if (alt || repeat || !Deck.ready-for-cues || Deck.saving-cues) { return false; }
+        let slot = text == "1" || text == "!" ? 0 : text == "2" || text == "@" ? 1 :
+            text == "3" || text == "#" ? 2 : text == "4" || text == "$" ? 3 :
+            text == "5" || text == "%" ? 4 : text == "6" || text == "^" ? 5 :
+            text == "7" || text == "&" ? 6 : text == "8" || text == "*" ? 7 : -1;
+        if (slot < 0) { return false; }
+        Deck.use-pad(slot, shift, control || meta);
+        return true;
+    }
+
+    public function use-pad(slot: int, shift: bool, remove: bool) {
+        if (!Deck.ready-for-cues || Deck.saving-cues) { return; }
+        if (!Deck.pads[slot].populated) { Deck.set-cue(slot, false); }
+        else if (remove) { Deck.remove-cue(slot); }
+        else if (shift) { Deck.set-cue(slot, false); }
+        else { Deck.activate-cue(slot); }
+    }
+
+}
+
+component TrackArt inherits Rectangle {
+    width: 32px;
+    height: 32px;
+    border-radius: 3px;
+    clip: true;
+    background: Theme.well;
+    border-width: Deck.playing ? 1px : 0px;
+    border-color: Theme.accent;
+    accessible-role: none;
+
+    if Deck.cover.width > 0 : Image {
+        width: 100%;
+        height: 100%;
+        source: Deck.cover;
+        image-fit: cover;
+    }
+
+    if Deck.cover.width == 0 : VinylSleeve {
+        width: 100%;
+        height: 100%;
+    }
+}
+
+component Waveform inherits Rectangle {
+    in property <bool> precise;
+    in property <bool> detail;
+    in property <bool> overview;
+    in property <bool> follow: true;
+    in property <bool> show-grid: true;
+    in property <float> span: 8;
+    in property <float> left;
+    in property <float> overview-start;
+    in property <float> overview-span;
+    callback panned(float);
+    callback zoomed(int, float);
+    callback seeked(float);
+    private property <bool> dragging;
+    private property <bool> moved-during-scrub;
+    private property <length> drag-origin;
+    private property <float> drag-start;
+    private property <float> initial-position;
+    private property <float> preview;
+    private property <float> window-start: !root.detail ? 0 :
+        !root.dragging ? root.left :
+        root.follow && root.moved-during-scrub && root.span < Deck.duration ? root.preview - root.span / 2 : root.drag-start;
+    private property <float> window-duration: root.detail ? root.span : max(Deck.duration, 0.001);
+    private property <float> progress: clamp(((root.dragging ? root.preview : Deck.position) - root.window-start) / root.window-duration, 0, 1);
+    private property <bool> playhead-visible: (root.dragging ? root.preview : Deck.position) >= root.window-start &&
+        (root.dragging ? root.preview : Deck.position) <= root.window-start + root.window-duration;
+    private property <float> wheel-distance;
+    private property <string> track: Deck.track-id;
+    changed track => { root.dragging = false; }
+    changed window-start => { if (root.detail) { Deck.request-detail(root.window-start, root.window-duration, root.show-grid); } }
+    changed window-duration => { if (root.detail) { Deck.request-detail(root.window-start, root.window-duration, root.show-grid); } }
+    changed show-grid => { if (root.detail) { Deck.request-detail(root.window-start, root.window-duration, root.show-grid); } }
+
+    public function focus-waveform() { keys.focus(); }
+
+    function track-time(x: length) -> float {
+        let fraction = clamp(x / root.width, 0, 1);
+        let relative = root.detail && root.follow && root.span < Deck.duration && root.moved-during-scrub;
+        return clamp(relative ? root.initial-position + (root.drag-origin - x) / root.width * root.span :
+            root.drag-start + fraction * root.window-duration, 0, Deck.duration);
+    }
+    height: 62px;
+    min-width: 82px;
+    clip: true;
+    border-radius: 3px;
+    background: Theme.base;
+    border-width: 1px;
+    border-color: keys.has-focus ? Theme.accent : Theme.line;
+    forward-focus: keys;
+    accessible-role: slider;
+    accessible-label: root.detail ? "Detailed waveform playback position" :
+        root.overview ? "Full track waveform playback position" : "Playback position";
+    accessible-value: root.precise ? Deck.precise-elapsed : Deck.elapsed;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: Deck.duration;
+    accessible-enabled: Deck.duration > 0;
+    accessible-action-increment => { Deck.nudge(1); }
+    accessible-action-decrement => { Deck.nudge(-1); }
+
+    // Center line
+    Rectangle {
+        y: parent.height / 2;
+        height: 1px;
+        background: Theme.line.transparentize(0.45);
+    }
+
+    // Cue/loop shaded regions
+    for cue in Deck.markers : Rectangle {
+        x: (cue.start * Deck.duration - root.window-start) * root.width / root.window-duration;
+        width: max(1px, (cue.end - cue.start) * Deck.duration * root.width / root.window-duration);
+        background: cue.color.transparentize(0.82);
+    }
+
+    // Compact & Overview rasterized HiDPI waveform (zero per-frame allocations!)
+    if !root.detail && Deck.overview-unplayed.width > 0 : Image {
+        width: parent.width;
+        height: parent.height;
+        source: Deck.overview-unplayed;
+        image-fit: fill;
+    }
+    if !root.detail && Deck.overview-played.width > 0 : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: clamp(root.progress * parent.width, 0px, parent.width);
+        height: parent.height;
+        clip: true;
+        Image {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            source: Deck.overview-played;
+            image-fit: fill;
+        }
+    }
+
+    // Detail rasterized HiDPI waveform with max-pooling, DJ 3-band layering & aligned beatgrid
+    if root.detail && Deck.detail-image.width > 0 : Image {
+        width: parent.width;
+        height: parent.height;
+        source: Deck.detail-image;
+        image-fit: fill;
+    }
+
+    // Overview outside-window dimming + live drag-tracked viewport box
+    if root.overview && root.overview-span < Deck.duration : Rectangle {
+        private property <float> box-start: root.dragging ? root.preview - root.overview-span / 2 : root.overview-start;
+        private property <length> bx: clamp(self.box-start * root.width / root.window-duration, 0px, root.width);
+        private property <length> bw: clamp((self.box-start + root.overview-span) * root.width / root.window-duration, 0px, root.width) - self.bx;
+        width: parent.width;
+        height: parent.height;
+        // Dim left outside window
+        Rectangle { x: 0px; width: parent.bx; height: parent.height; background: #10101288; }
+        // Dim right outside window
+        Rectangle { x: parent.bx + parent.bw; width: max(0px, parent.width - self.x); height: parent.height; background: #10101288; }
+        // Active viewport frame
+        Rectangle {
+            x: parent.bx;
+            width: max(2px, parent.bw);
+            height: parent.height;
+            border-width: 1px;
+            border-color: Theme.accent.transparentize(0.25);
+            background: Theme.accent.transparentize(0.92);
+        }
+    }
+
+    // Detail beatgrid bar/beat numbers & top bar header
+    if root.detail : Rectangle {
+        height: 18px;
+        y: 0px;
+        background: #00000078;
+        for tick in Deck.detail-grid-labels : Text {
+            x: clamp(tick.fraction * root.width + 3px, 2px, root.width - 28px);
+            y: 1px;
+            height: 16px;
+            text: tick.label;
+            color: tick.downbeat ? Theme.accent : Theme.muted;
+            font-size: tick.downbeat ? 10px : 9px;
+            font-weight: tick.downbeat ? 700 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    // Detail clean time ruler along bottom edge
+    if root.detail : Rectangle {
+        y: parent.height - 15px;
+        height: 15px;
+        background: #00000070;
+        for tick in Deck.detail-ruler-ticks : Text {
+            x: clamp(tick.fraction * root.width + 3px, 2px, root.width - 48px);
+            height: 15px;
+            text: tick.label;
+            color: Theme.muted;
+            font-size: 9px;
+            vertical-alignment: center;
+        }
+    }
+
+    // Cue markers with numbered 12x12 badges in compact mode and 16x14 badges in detail mode
+    for cue in Deck.markers : Rectangle {
+        x: (cue.start * Deck.duration - root.window-start) * root.width / root.window-duration;
+        y: 1px;
+        width: 1px;
+        height: root.height - 2px;
+        background: cue.color;
+        if !root.detail : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: 12px;
+            height: 12px;
+            border-radius: 2px;
+            background: cue.color;
+            Text {
+                width: parent.width;
+                height: parent.height;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+                text: cue.tag;
+                color: Theme.ink;
+                font-size: 8px;
+                font-weight: 800;
+            }
+        }
+        if root.detail : Rectangle {
+            x: 0px;
+            y: parent.height - self.height - 16px;
+            width: 16px;
+            height: 14px;
+            background: cue.color;
+            border-radius: 2px;
+            Text {
+                width: parent.width;
+                height: parent.height;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+                text: cue.tag;
+                color: Theme.ink;
+                font-size: 9px;
+                font-weight: 700;
+            }
+        }
+    }
+
+    // Dashed snap indicator
+    if root.detail && Deck.snap && !root.dragging && abs(Deck.snapped-position - Deck.position) > 0.001 : Rectangle {
+        x: (Deck.snapped-position - root.window-start) * root.width / root.window-duration;
+        visible: self.x >= 0px && self.x < root.width && abs(self.x - root.progress * root.width) >= 5px;
+        width: 1px;
+        height: root.height - 34px;
+        y: 18px;
+        for dash in 14 : Rectangle {
+            x: 0px;
+            y: dash * 7px;
+            width: 1px;
+            height: 4px;
+            background: #fbbf70;
+        }
+    }
+
+    // Playhead bar + top triangle pointer in Detail mode
+    if Deck.duration > 0 && root.playhead-visible : Rectangle {
+        x: clamp(root.progress * root.width - 1px, 1px, root.width - 2px);
+        width: 2px;
+        background: Theme.fg;
+    }
+    if root.detail && Deck.duration > 0 && root.playhead-visible : Path {
+        x: clamp(root.progress * root.width - 6px, 0px, root.width - 12px);
+        y: 0px;
+        width: 12px;
+        height: 8px;
+        fill: Theme.fg;
+        commands: "M 0 0 L 12 0 L 6 8 Z";
+    }
+
+    // Millisecond hover time preview
+    if pointer.has-hover && Deck.duration > 0 : Rectangle {
+        width: hover-time.preferred-width + 12px;
+        height: 17px;
+        x: clamp(pointer.mouse-x - self.width / 2, 1px, root.width - self.width - 1px);
+        y: root.detail ? 19px : 1px;
+        border-radius: 3px;
+        background: #181817ee;
+        border-width: 1px;
+        border-color: Theme.line;
+        hover-time := Subtle {
+            text: root.format-millis(clamp(root.window-start + clamp(pointer.mouse-x / max(root.width, 1px), 0, 1) * root.window-duration, 0, Deck.duration));
+            font-size: 10px;
+            horizontal-alignment: center;
+        }
+    }
+
+    pure function format-millis(seconds: float) -> string {
+        let ms = round(max(0, seconds) * 1000);
+        let mins = floor(ms / 60000);
+        let secs = floor(Math.mod(ms, 60000) / 1000);
+        let rem = Math.mod(ms, 1000);
+        return mins + ":" + (secs < 10 ? "0" : "") + secs + "." + (rem < 10 ? "00" : rem < 100 ? "0" : "") + rem;
+    }
+
+    keys := FocusScope {
+        enabled: Deck.duration > 0;
+        key-pressed(event) => {
+            if (event.modifiers.alt || event.modifiers.meta || event.modifiers.control) { return reject; }
+            if (event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                Deck.nudge((event.text == Key.LeftArrow || event.text == Key.DownArrow ? -1 : 1) *
+                    (root.precise ? (event.modifiers.shift ? 0.001 : 0.01) : 1));
+                return accept;
+            }
+            if (event.text == Key.Home || event.text == Key.End) {
+                Deck.seek-to(event.text == Key.Home ? 0 : 1);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    pointer := TouchArea {
+        enabled: Deck.duration > 0;
+        mouse-cursor: crosshair;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                keys.focus();
+                root.drag-origin = self.mouse-x;
+                root.drag-start = root.detail ? root.left : 0;
+                root.initial-position = Deck.position;
+                root.moved-during-scrub = false;
+                root.dragging = true;
+                root.preview = root.track-time(self.mouse-x);
+                Deck.begin-scrub(root.detail);
+                if (!root.overview && !root.detail) { Deck.preview-scrub(root.preview); }
+            } else if (root.dragging && event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                let target = root.track-time(self.mouse-x);
+                Deck.finish-scrub(target, false);
+                root.dragging = false;
+                root.seeked(target);
+            } else if (root.dragging && event.kind == PointerEventKind.cancel) {
+                Deck.finish-scrub(root.initial-position, true);
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if (root.dragging) {
+                if (abs(self.mouse-x - root.drag-origin) >= 3px) { root.moved-during-scrub = true; }
+                if (!root.detail || root.moved-during-scrub) {
+                    root.preview = root.track-time(self.mouse-x);
+                    if (!root.overview) { Deck.preview-scrub(root.preview); }
+                }
+            }
+        }
+        scroll-event(event) => {
+            if (!root.detail || root.dragging) { return reject; }
+            if (event.modifiers.alt && event.delta-y != 0px) {
+                if (root.wheel-distance * (event.delta-y / 1px) < 0) { root.wheel-distance = 0; }
+                root.wheel-distance += event.delta-y / 1px;
+                if (abs(root.wheel-distance) >= 36) {
+                    root.zoomed(root.wheel-distance > 0 ? 1 : -1, clamp(self.mouse-x / root.width, 0, 1));
+                    root.wheel-distance = 0;
+                }
+                return accept;
+            }
+            if (abs(event.delta-x) > abs(event.delta-y) && root.span < Deck.duration) {
+                root.panned(-event.delta-x / root.width * root.span);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if Deck.needs-analysis && Deck.track-id != "" && !Deck.auditioning : ActionButton {
+        label: Deck.analyzing ? "Analyzing waveform…" : "Analyze waveform";
+        enabled: !Deck.analyzing;
+        quiet: true;
+        clicked => { Deck.analyze-waveform(Deck.track-id); }
+    }
+
+}
+
+component CueButton inherits Rectangle {
+    in property <CuePad> pad;
+    private property <bool> enabled: Deck.ready-for-cues && !Deck.saving-cues;
+    private property <bool> near-cue: root.pad.populated && abs(Deck.position - root.pad.position) < 0.35;
+    forward-focus: focus;
+    accessible-role: button;
+    accessible-label: root.pad.description;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { Deck.use-pad(root.pad.slot, false, false); }
+    height: 40px;
+    min-width: 44px;
+    border-radius: 3px;
+    border-width: 1px;
+    border-color: focus.has-focus ? Theme.accent : root.near-cue ? root.pad.color : Theme.line;
+    background: root.pad.populated ?
+        root.pad.color.transparentize(hit.has-hover ? 0.84 : 0.91) : hit.has-hover ? Theme.hover : Theme.well;
+    clip: true;
+
+    // 2px top colored accent bar on populated pads (style.css:2155-2178)
+    if root.pad.populated : Rectangle {
+        x: 0px; y: 0px;
+        width: parent.width;
+        height: 2px;
+        background: root.pad.color;
+    }
+
+    ContextMenuArea {
+        enabled: root.enabled;
+        Menu {
+            MenuItem {
+                title: "Edit cue…";
+                enabled: root.pad.populated;
+                activated => { Deck.edit-cue(Deck.track-id, root.pad.index); }
+            }
+            MenuItem {
+                title: root.pad.populated ? "Move to playhead" : "Set cue at playhead";
+                activated => { Deck.set-cue(root.pad.slot, false); }
+            }
+            MenuItem {
+                title: "Set 4-beat loop at playhead";
+                activated => { Deck.set-cue(root.pad.slot, true); }
+            }
+            MenuItem {
+                title: "Clear slot";
+                enabled: root.pad.populated;
+                activated => { Deck.remove-cue(root.pad.slot); }
+            }
+        }
+        VerticalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+            padding-top: 5px;
+            padding-bottom: 4px;
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 4px;
+                Rectangle {
+                    width: 15px; height: 15px;
+                    border-radius: 2px;
+                    background: root.pad.populated ? transparent : Theme.surface;
+                    Text {
+                        text: "\{root.pad.slot + 1}";
+                        font-size: 10px; font-weight: 700;
+                        color: root.pad.populated ? root.pad.color : Theme.muted;
+                        width: 100%; height: 100%;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+                if root.pad.populated && root.pad.looping : VectorIcon {
+                    name: "loop"; size: 11px; tint: Theme.fg;
+                    y: (parent.height - 11px) / 2;
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            if root.pad.populated : HorizontalLayout {
+                spacing: 4px;
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 16px;
+                    color: Theme.fg;
+                    font-size: 11px;
+                    font-weight: 600;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    text: root.pad.label;
+                }
+                Text {
+                    text: root.pad.time-label;
+                    color: Theme.muted;
+                    font-size: 10px;
+                    vertical-alignment: center;
+                }
+            }
+            if !root.pad.populated : Text {
+                text: "+ Set cue";
+                color: hit.has-hover ? Theme.accent : Theme.faint;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        focus := FocusScope {
+            enabled: root.enabled;
+            key-pressed(event) => {
+                if (event.text == " " || event.text == Key.Return) {
+                    Deck.use-pad(root.pad.slot, event.modifiers.shift, event.modifiers.meta || event.modifiers.control);
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        hit := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            private property <bool> shift;
+            private property <bool> remove;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    self.shift = event.modifiers.shift;
+                    self.remove = event.modifiers.meta || event.modifiers.control;
+                    focus.focus();
+                }
+            }
+            clicked => { Deck.use-pad(root.pad.slot, self.shift, self.remove); }
+        }
+    }
+}
+
+component Preparation {
+    callback dismiss();
+    private property <[float]> spans: [0, 32, 16, 8, 4, 2, 1];
+    private property <int> zoom-index: 4;
+    private property <bool> follow: true;
+    private property <bool> show-grid: true;
+    private property <float> span: max(0.001, root.zoom-index == 0 ? Deck.duration : min(Deck.duration, root.spans[root.zoom-index]));
+    private property <float> pan-left;
+    private property <float> left: root.span >= Deck.duration ? 0 : root.follow ? Deck.position - root.span / 2 : root.pan-left;
+    private property <string> track: Deck.track-id;
+    changed track => { root.follow = true; entry.text = ""; Deck.request-detail(root.left, root.span, root.show-grid); }
+    init => {
+        plot.focus-waveform();
+        Deck.request-detail(root.left, root.span, root.show-grid);
+    }
+
+    function pan(distance: float) {
+        if (root.span >= Deck.duration) { return; }
+        let next = clamp(root.left + distance, -root.span / 2, Deck.duration - root.span / 2);
+        root.follow = false;
+        root.pan-left = next;
+    }
+
+    function zoom(index: int, anchor: float, detach: bool) {
+        if (root.zoom-index == index) { return; }
+        let time = root.left + anchor * root.span;
+        root.zoom-index = index;
+        if (detach) { root.follow = false; }
+        if (!root.follow) {
+            root.pan-left = clamp(time - anchor * root.span, -root.span / 2, Deck.duration - root.span / 2);
+        }
+    }
+
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.dismiss(); return accept; }
+            if (!entry.has-focus && Deck.duration > 0 && !event.modifiers.alt && !event.modifiers.meta && !event.modifiers.control) {
+                if (event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                    Deck.nudge((event.text == Key.LeftArrow || event.text == Key.DownArrow ? -1 : 1) * (event.modifiers.shift ? 0.001 : 0.01));
+                    return accept;
+                }
+                if (event.text == Key.Home || event.text == Key.End) {
+                    Deck.seek-to(event.text == Key.Home ? 0 : 1);
+                    return accept;
+                }
+            }
+            return reject;
+        }
+        VerticalLayout {
+            spacing: 7px;
+            Divider { }
+            HorizontalLayout {
+                spacing: 7px;
+                Text {
+                    text: "Cues & beatgrid";
+                    font-size: 13px; font-weight: 650; color: Theme.fg;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: Deck.precise-elapsed;
+                    font-size: 14px; font-weight: 500; color: Theme.fg;
+                    vertical-alignment: center;
+                    width: 66px;
+                }
+                Rectangle { horizontal-stretch: 1; min-width: 8px; }
+                ActionButton {
+                    label: "−10 ms";
+                    description: "Nudge back 10 milliseconds (Left arrow; Shift for 1 millisecond)";
+                    horizontal-padding: 8px;
+                    enabled: Deck.duration > 0;
+                    clicked => { Deck.nudge(-0.01); }
+                }
+                ActionButton {
+                    label: "+10 ms";
+                    description: "Nudge forward 10 milliseconds (Right arrow; Shift for 1 millisecond)";
+                    horizontal-padding: 8px;
+                    enabled: Deck.duration > 0;
+                    clicked => { Deck.nudge(0.01); }
+                }
+                entry := LineEdit {
+                    width: 82px;
+                    height: 28px;
+                    accessible-label: "Exact playback position in seconds or minutes and seconds";
+                    placeholder-text: "Seconds";
+                    accepted => { Deck.seek-exact(self.text); }
+                }
+                ActionButton {
+                    label: "Seek";
+                    horizontal-padding: 8px;
+                    enabled: Deck.duration > 0;
+                    clicked => { Deck.seek-exact(entry.text); }
+                }
+                Rectangle { horizontal-stretch: 1; min-width: 8px; }
+                Subtle { text: "Zoom"; font-size: 12px; }
+                ComboBox {
+                    accessible-label: "Detail waveform zoom";
+                    width: 84px;
+                    height: 28px;
+                    model: ["Full track", "32 s", "16 s", "8 s", "4 s", "2 s", "1 s"];
+                    current-index: root.zoom-index;
+                    selected => { root.zoom(self.current-index, 0.5, false); }
+                }
+                ComboBox {
+                    accessible-label: "Waveform colors";
+                    width: 148px;
+                    height: 28px;
+                    model: ["Red, amber, ice", "Red, green, blue", "Blue, orange, white", "Lilac, cyan, white", "Blue", "Monochrome"];
+                    current-index: Deck.waveform-mode;
+                    selected => { Deck.set-palette(self.current-index); }
+                }
+                IconButton {
+                    icon: root.follow ? "check" : "";
+                    icon-size: 12px;
+                    label: "Follow";
+                    description: "Follow playhead";
+                    selected: root.follow;
+                    horizontal-padding: 8px;
+                    clicked => {
+                        root.pan-left = root.left;
+                        root.follow = !root.follow;
+                    }
+                }
+                IconButton {
+                    icon: root.show-grid ? "check" : "";
+                    icon-size: 12px;
+                    label: "Grid";
+                    description: "Show beatgrid";
+                    selected: root.show-grid;
+                    horizontal-padding: 8px;
+                    clicked => { root.show-grid = !root.show-grid; }
+                }
+                IconButton {
+                    icon: "close";
+                    icon-size: 13px;
+                    description: "Close cues and grid";
+                    quiet: true;
+                    clicked => { root.dismiss(); }
+                }
+            }
+            // Unified Precision Lanes card (precision.css:141-190)
+            Rectangle {
+                border-radius: 3px;
+                border-width: 1px;
+                border-color: Theme.line;
+                background: Theme.base;
+                clip: true;
+                VerticalLayout {
+                    spacing: 0px;
+                    HorizontalLayout {
+                        padding-left: 8px; padding-right: 8px; padding-top: 4px; padding-bottom: 4px;
+                        spacing: 8px;
+                        Text { text: "Detail"; color: Theme.muted; font-size: 11px; font-weight: 650; vertical-alignment: center; }
+                        Text {
+                            horizontal-stretch: 1; min-width: 40px;
+                            text: Deck.artist == "" ? Deck.title : "\{Deck.title} · \{Deck.artist}";
+                            color: Theme.fg; font-size: 11px; font-weight: 600;
+                            overflow: elide; vertical-alignment: center;
+                        }
+                        if Deck.has-grid : HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "Bar"; color: Theme.accent; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                            Text { text: "Beat"; color: Theme.faint; font-size: 11px; vertical-alignment: center; }
+                        }
+                        ActionButton {
+                            label: "Set beat 1";
+                            min-height: 22px; preferred-height: 22px; max-height: 22px;
+                            horizontal-padding: 7px; text-size: 11px;
+                            enabled: Deck.ready-for-cues && !Deck.saving-cues && Deck.beat-period > 0;
+                            clicked => { Deck.set-beat-one(); }
+                        }
+                        ActionButton {
+                            label: "Edit grid";
+                            min-height: 22px; preferred-height: 22px; max-height: 22px;
+                            horizontal-padding: 7px; text-size: 11px;
+                            enabled: Deck.ready-for-cues;
+                            clicked => { Deck.edit-grid(Deck.track-id); }
+                        }
+                    }
+                    plot := Waveform {
+                        height: 140px;
+                        border-radius: 0px;
+                        border-width: 0px;
+                        precise: true;
+                        detail: true;
+                        follow: root.follow;
+                        show-grid: root.show-grid;
+                        span: root.span;
+                        left: root.left;
+                        panned(distance) => { root.pan(distance); }
+                        zoomed(direction, fraction) => { root.zoom(clamp(root.zoom-index + direction, 0, 6), fraction, true); }
+                    }
+                    Divider {}
+                    HorizontalLayout {
+                        padding-left: 8px; padding-right: 8px; padding-top: 3px; padding-bottom: 3px;
+                        Text { text: "Full track"; color: Theme.muted; font-size: 11px; font-weight: 650; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        if Deck.message != "" : Text {
+                            text: Deck.message;
+                            color: Deck.error ? Theme.danger : Theme.faint;
+                            font-size: 11px; vertical-alignment: center;
+                        }
+                        Rectangle { width: 8px; }
+                        Text { text: Deck.length; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                    }
+                    HorizontalLayout {
+                        spacing: 0px;
+                        IconButton {
+                            icon: "chevron-left";
+                            icon-size: 12px;
+                            width: 24px;
+                            min-height: 34px; preferred-height: 34px; max-height: 34px;
+                            border-radius: 0px;
+                            horizontal-padding: 0px;
+                            description: "Pan waveform backward";
+                            enabled: root.span < Deck.duration && root.left > -root.span / 2;
+                            clicked => { root.pan(-root.span * 0.75); }
+                        }
+                        Waveform {
+                            height: 34px;
+                            border-radius: 0px;
+                            border-width: 0px;
+                            horizontal-stretch: 1;
+                            precise: true;
+                            overview: true;
+                            overview-start: root.left;
+                            overview-span: root.span;
+                            seeked(time) => { root.pan-left = time - root.span / 2; }
+                        }
+                        IconButton {
+                            icon: "chevron-right";
+                            icon-size: 12px;
+                            width: 24px;
+                            min-height: 34px; preferred-height: 34px; max-height: 34px;
+                            border-radius: 0px;
+                            horizontal-padding: 0px;
+                            description: "Pan waveform forward";
+                            enabled: root.span < Deck.duration && root.left < Deck.duration - root.span / 2;
+                            clicked => { root.pan(root.span * 0.75); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component QueuePanel {
+    VerticalLayout {
+        spacing: 8px;
+        Divider { }
+        HorizontalLayout {
+            Text {
+                text: "Up next";
+                font-size: 15px;
+                font-weight: 700;
+                color: Theme.fg;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            ActionButton {
+                label: "Clear queue";
+                quiet: true;
+                enabled: Deck.queue.length > 0;
+                clicked => { Deck.clear-queue(); }
+            }
+        }
+        if Deck.queue-source != "" : Subtle {
+            text: "Continues from " + Deck.queue-source;
+            font-size: 12px;
+        }
+        if Deck.queue.length == 0 : Subtle {
+            min-height: 48px;
+            text: "Use a track’s menu to play it next or add it to the queue.";
+        }
+        if Deck.queue.length > 0 : ListView {
+            height: min(144px, Deck.queue.length * 38px);
+            for track[index] in Deck.queue : Rectangle {
+                    height: 36px;
+                    background: target.has-drag ? Theme.selection : Math.mod(index, 2) == 0 ? Theme.surface : Theme.panel;
+                    border-radius: 4px;
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 4px;
+                        spacing: 5px;
+                        DragArea {
+                            width: 26px;
+                            allow-move: true;
+                            data: Deck.queue-drag(track.id);
+                            TouchArea { mouse-cursor: grab; }
+                            VectorIcon {
+                                name: "grip"; size: 14px; tint: Theme.muted;
+                                x: (parent.width - 14px) / 2;
+                                y: (parent.height - 14px) / 2;
+                            }
+                        }
+                        Text {
+                            min-width: 80px;
+                            horizontal-stretch: 1;
+                            text: track.artist == "" ? track.title : "\{track.title}  ·  \{track.artist}";
+                            color: Theme.fg;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        ActionButton {
+                            label: "Play";
+                            description: "Play \{track.title}";
+                            quiet: true;
+                            clicked => { Deck.play-queued(index); }
+                        }
+                        IconButton {
+                            icon: "arrow-up"; icon-size: 13px;
+                            description: "Move \{track.title} up";
+                            quiet: true;
+                            enabled: index > 0;
+                            clicked => { Deck.move-queued(index, -1); }
+                        }
+                        IconButton {
+                            icon: "arrow-down"; icon-size: 13px;
+                            description: "Move \{track.title} down";
+                            quiet: true;
+                            enabled: index + 1 < Deck.queue.length;
+                            clicked => { Deck.move-queued(index, 1); }
+                        }
+                        ActionButton {
+                            label: "Remove";
+                            description: "Remove \{track.title} from queue";
+                            quiet: true;
+                            clicked => { Deck.remove-queued(index); }
+                        }
+                    }
+                    target := DropArea {
+                        can-drop(event) => { return Deck.can-drop-on-queue(track.id, event.data) ? DragAction.move : DragAction.none; }
+                        dropped(event) => {
+                            Deck.drop-on-queue(track.id, event.position.y > self.height / 2, event.data);
+                            return DragAction.move;
+                        }
+                    }
+            }
+        }
+    }
+}
+
+component TrackDropZone inherits DropArea {
+    in property <bool> queue;
+    can-drop(event) => { return Workspace.can-drop-on-deck(event.data, root.queue) ? DragAction.copy : DragAction.none; }
+    dropped(event) => {
+        Workspace.drop-on-deck(event.data, root.queue);
+        return DragAction.copy;
+    }
+}
+
+export component DeckBar inherits Rectangle {
+    background: track-target.has-drag ? Theme.selection : Theme.base;
+    preferred-height: content.preferred-height;
+    vertical-stretch: 0;
+
+    track-target := TrackDropZone { }
+    Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.line-hi; }
+    content := VerticalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 6px;
+        padding-bottom: 7px;
+        spacing: 5px;
+
+        // Row 1 (34px): Track info | Centered Transport (+ Prep beat-jump) | Volume + Queue + Prep
+        HorizontalLayout {
+            height: 34px;
+            spacing: 12px;
+
+            // Left: Now Playing (takes equal flexible half so Transport stays centered!)
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                min-width: 140px;
+                spacing: 9px;
+                if Deck.track-id != "" : Rectangle {
+                    width: 32px;
+                    height: 32px;
+                    y: (parent.height - 32px) / 2;
+                    accessible-role: button;
+                    accessible-label: "Inspect loaded track";
+                    accessible-enabled: !Deck.auditioning;
+                    accessible-action-default => { if (!Deck.auditioning) { Workspace.command("inspect-playing"); } }
+                    forward-focus: art-focus;
+                    TrackArt { }
+                    art-focus := FocusScope {
+                        enabled: !Deck.auditioning;
+                        key-pressed(event) => {
+                            if (event.text == " " || event.text == Key.Return) { Workspace.command("inspect-playing"); return accept; }
+                            return reject;
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        enabled: !Deck.auditioning;
+                        clicked => { Workspace.command("inspect-playing"); }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 60px;
+                    alignment: center;
+                    spacing: 1px;
+                    Text {
+                        text: Deck.track-id == "" ? "No track loaded" : Deck.title;
+                        font-size: 13px;
+                        font-weight: 650;
+                        color: Deck.track-id == "" ? Theme.muted : Theme.fg;
+                        overflow: elide;
+                    }
+                    if Deck.track-id != "" : HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        Text {
+                            min-width: 0px;
+                            max-width: 190px;
+                            font-size: 11.5px;
+                            color: Deck.error ? Theme.danger : Theme.muted;
+                            text: Deck.error ? Deck.message : Deck.auditioning ? "Audition · " + Deck.artist : Deck.artist;
+                            overflow: elide;
+                            vertical-alignment: center;
+                            accessible-live-region: Deck.error ? assertive : off;
+                        }
+                        if Deck.bpm-label != "" && !Deck.error : Text {
+                            text: Deck.bpm-label;
+                            color: Theme.muted;
+                            font-size: 10.5px;
+                            vertical-alignment: center;
+                        }
+                        if Deck.key-label != "" && !Deck.error : Text {
+                            text: Deck.key-label;
+                            color: Theme.muted;
+                            font-size: 10.5px;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+            }
+
+            // Center: Crisp vector Transport cluster (no emojis!)
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                horizontal-stretch: 0;
+                HorizontalLayout {
+                    spacing: 4px;
+                    IconButton {
+                        icon: "prev";
+                        icon-size: 14px;
+                        description: "Previous track";
+                        quiet: true;
+                        width: 30px;
+                        min-height: 30px; preferred-height: 30px; max-height: 30px;
+                        horizontal-padding: 0px;
+                        enabled: Deck.has-previous;
+                        clicked => { Deck.step(-1); }
+                    }
+                    IconButton {
+                        icon: Deck.playing ? "pause" : "play";
+                        icon-size: 14px;
+                        description: Deck.playing ? "Pause" : "Play";
+                        primary: true;
+                        width: 36px;
+                        min-height: 30px; preferred-height: 30px; max-height: 30px;
+                        horizontal-padding: 0px;
+                        enabled: Deck.track-id != "" || Deck.has-next;
+                        clicked => { Deck.toggle(); }
+                    }
+                    IconButton {
+                        icon: "next";
+                        icon-size: 14px;
+                        description: "Next track";
+                        quiet: true;
+                        width: 30px;
+                        min-height: 30px; preferred-height: 30px; max-height: 30px;
+                        horizontal-padding: 0px;
+                        enabled: Deck.has-next;
+                        clicked => { Deck.step(1); }
+                    }
+                }
+                if Deck.ready-for-cues && (Deck.prep-open || Deck.preparation-open) : HorizontalLayout {
+                    spacing: 4px;
+                    Rectangle { width: 1px; height: 18px; y: (parent.height - 18px) / 2; background: Theme.line; }
+                    ActionButton { label: "−16"; description: "Jump back 16 beats"; quiet: true; horizontal-padding: 6px; min-height: 24px; preferred-height: 24px; max-height: 24px; text-size: 11px; clicked => { Deck.jump-beat(-16); } }
+                    ActionButton { label: "−4"; description: "Jump back 4 beats"; quiet: true; horizontal-padding: 6px; min-height: 24px; preferred-height: 24px; max-height: 24px; text-size: 11px; clicked => { Deck.jump-beat(-4); } }
+                    ActionButton { label: "+4"; description: "Jump forward 4 beats"; quiet: true; horizontal-padding: 6px; min-height: 24px; preferred-height: 24px; max-height: 24px; text-size: 11px; clicked => { Deck.jump-beat(4); } }
+                    ActionButton { label: "+16"; description: "Jump forward 16 beats"; quiet: true; horizontal-padding: 6px; min-height: 24px; preferred-height: 24px; max-height: 24px; text-size: 11px; clicked => { Deck.jump-beat(16); } }
+                    ActionButton {
+                        label: "Snap";
+                        description: "Snap cues and loops to beatgrid (Q)";
+                        selected: Deck.snap;
+                        horizontal-padding: 8px;
+                        min-height: 24px; preferred-height: 24px; max-height: 24px;
+                        text-size: 11px;
+                        clicked => { Deck.set-snap(!Deck.snap); }
+                    }
+                }
+                if Deck.looping : IconButton {
+                    icon: "loop";
+                    icon-size: 12px;
+                    label: "LOOP";
+                    description: "Exit active loop";
+                    selected: true;
+                    min-height: 24px; preferred-height: 24px; max-height: 24px;
+                    horizontal-padding: 8px;
+                    text-size: 10.5px;
+                    clicked => { Deck.exit-loop(); }
+                }
+            }
+
+            // Right: Inline speaker icon + Volume slider + Queue + Prep
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                min-width: 170px;
+                alignment: end;
+                spacing: 7px;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: center;
+                    VectorIcon {
+                        name: "volume";
+                        size: 14px;
+                        tint: Theme.muted;
+                        y: (parent.height - 14px) / 2;
+                    }
+                    StyledSlider {
+                        width: 68px;
+                        y: (parent.height - 20px) / 2;
+                        label: "Volume";
+                        minimum: 0;
+                        maximum: 1;
+                        step: 0.01;
+                        value: Deck.volume;
+                        changed-value(value) => { Deck.adjust-volume(value); }
+                    }
+                }
+                Rectangle {
+                    width: Deck.queue.length > 0 ? 90px : 74px;
+                    height: 28px;
+                    y: (parent.height - 28px) / 2;
+                    queue-control := IconButton {
+                        width: parent.width;
+                        icon: "queue";
+                        icon-size: 13px;
+                        quiet: !Deck.queue-open && !queue-target.has-drag;
+                        selected: Deck.queue-open || queue-target.has-drag;
+                        horizontal-padding: 8px;
+                        label: Deck.queue.length > 0 ? "Queue \{Deck.queue.length}" : "Queue";
+                        description: Deck.queue-open ? "Hide playback queue" : "Show playback queue";
+                        clicked => {
+                            Deck.queue-open = !Deck.queue-open;
+                            Deck.preparation-open = false;
+                        }
+                    }
+                    queue-target := TrackDropZone { queue: true; }
+                }
+                ActionButton {
+                    y: (parent.height - 28px) / 2;
+                    label: "Prep";
+                    description: Deck.prep-open ? "Hide hot cue pads" : "Show hot cue pads and beat jump";
+                    selected: Deck.prep-open;
+                    enabled: Deck.track-id != "" && !Deck.auditioning;
+                    horizontal-padding: 11px;
+                    clicked => {
+                        Deck.prep-open = !Deck.prep-open;
+                        Deck.queue-open = false;
+                    }
+                }
+            }
+        }
+
+        // Row 2: Full-width compact waveform timeline + time/cue/Edit-cues-and-grid strip (legacy style.css:1940-2043)
+        if Deck.track-id != "" && !Deck.preparation-open : VerticalLayout {
+            spacing: 3px;
+            Waveform { precise: false; }
+            HorizontalLayout {
+                height: 20px;
+                spacing: 8px;
+                Text {
+                    text: Deck.precise-elapsed;
+                    color: Theme.fg; font-size: 11px; vertical-alignment: center;
+                }
+                if Deck.nearby-cue != "" : Text {
+                    text: Deck.nearby-cue;
+                    color: Theme.faint; font-size: 11px; vertical-alignment: center;
+                    overflow: elide;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                ActionButton {
+                    label: "Edit cues & grid";
+                    description: "Open detailed cues and beatgrid waveform editor";
+                    quiet: true;
+                    min-height: 20px; preferred-height: 20px; max-height: 20px;
+                    horizontal-padding: 7px;
+                    text-size: 11px;
+                    enabled: !Deck.auditioning;
+                    clicked => {
+                        Deck.preparation-open = true;
+                        Deck.queue-open = false;
+                    }
+                }
+                Text {
+                    text: Deck.length;
+                    color: Theme.muted; font-size: 11px; vertical-alignment: center;
+                }
+            }
+        }
+
+        // Row 3: Hot Cue Pad Bank when Prep is open (legacy style.css:2095-2139)
+        if Deck.track-id != "" && !Deck.auditioning && Deck.prep-open : HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                width: 68px;
+                alignment: center;
+                spacing: 1px;
+                Text { text: "Hot cues"; color: Theme.muted; font-size: 11px; font-weight: 600; }
+                ActionButton {
+                    label: "+ 4B Loop";
+                    description: "Add a 4-beat loop at the playhead";
+                    quiet: true;
+                    align-start: true;
+                    min-height: 20px; preferred-height: 20px; max-height: 20px;
+                    horizontal-padding: 2px;
+                    text-size: 11px;
+                    enabled: Deck.ready-for-cues && !Deck.saving-cues;
+                    clicked => { Deck.add-loop(); }
+                }
+            }
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                spacing: 6px;
+                for pad in Deck.pads : CueButton {
+                    horizontal-stretch: 1;
+                    pad: pad;
+                }
+            }
+        }
+
+        if Deck.preparation-open && Deck.track-id != "" && !Deck.auditioning : Preparation {
+            dismiss => { Deck.preparation-open = false; }
+        }
+        if Deck.queue-open : Rectangle {
+            height: queue-pane.preferred-height;
+            background: queue-pane-target.has-drag ? Theme.selection : transparent;
+            queue-pane-target := TrackDropZone { queue: true; }
+            queue-pane := QueuePanel { }
+        }
+    }
+}

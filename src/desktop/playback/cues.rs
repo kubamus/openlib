@@ -1,0 +1,431 @@
+use serde_json::{Value, json};
+use slint::{Color, ComponentHandle, ModelRc};
+
+use super::super::{BeatSegment, CueMark, CuePad};
+use super::{Deck, Playback, Work, clock};
+
+const HOT_CUE_COLORS: [&str; 8] = [
+    "#22d3ee", "#818cf8", "#f472b6", "#fb923c", "#facc15", "#34d399", "#f87171", "#a3e635",
+];
+
+impl Playback {
+    pub(super) fn jump_beat(&self, direction: i32) {
+        let position = self.position();
+        let tempo = active_tempo(&self.0.state.borrow().track, position);
+        let period = tempo.map_or(0.5, |tempo| 60.0 / tempo.bpm);
+        self.seek((position + f64::from(direction) * period) as f32);
+    }
+
+    pub(super) fn exit_loop(&self) {
+        if self.0.state.borrow_mut().active_loop.take().is_some()
+            && let Some(ui) = self.0.ui.upgrade()
+        {
+            ui.global::<Deck>().set_looping(false);
+        }
+    }
+
+    pub(super) fn activate_cue(&self, slot: usize) {
+        let cue = cue_at(&self.0.state.borrow().track, slot).cloned();
+        if let Some(cue) = cue {
+            let Some(start) = cue["time"].as_f64() else {
+                return;
+            };
+            self.seek(start as f32);
+            if cue["type"] == "loop"
+                && let Some(end) = cue["end"].as_f64().filter(|end| *end > start)
+                && let bounded_end = end.min(self.duration())
+                && start < bounded_end
+            {
+                self.0.state.borrow_mut().active_loop = Some((start, bounded_end));
+                self.publish_transport();
+            }
+            self.resume();
+        } else {
+            self.set_cue(slot, false);
+        }
+    }
+
+    pub(super) fn add_loop(&self) {
+        let slot = {
+            let state = self.0.state.borrow();
+            (0..HOT_CUE_COLORS.len()).find(|slot| cue_at(&state.track, *slot).is_none())
+        };
+        self.save_cue(slot, true);
+    }
+
+    pub(super) fn set_cue(&self, slot: usize, new_loop: bool) {
+        if slot < HOT_CUE_COLORS.len() {
+            self.save_cue(Some(slot), new_loop);
+        }
+    }
+
+    fn save_cue(&self, slot: Option<usize>, new_loop: bool) {
+        let position = self.position();
+        let duration = self.duration();
+        let state = self.0.state.borrow();
+        let time = if state.preferences.snap {
+            snap_time(&state.track, position, duration)
+        } else {
+            position
+        };
+        let time = millis_within(time, duration);
+        let mut cues = values(&state.track["cues"]);
+        let previous = slot.and_then(|slot| {
+            cues.iter()
+                .position(|cue| cue["slot"].as_u64() == Some(slot as u64))
+        });
+        let mut cue = previous.map(|index| cues[index].clone()).unwrap_or_else(|| {
+            if let Some(slot) = slot {
+                json!({"slot": slot, "type": "cue", "name": format!("Cue {}", slot+1), "color": HOT_CUE_COLORS[slot]})
+            } else {
+                json!({"type": "cue", "name": "Memory loop"})
+            }
+        });
+        let loop_length = if new_loop {
+            if previous.is_none()
+                && let Some(slot) = slot
+            {
+                cue["name"] = json!(format!("Loop {}", slot + 1));
+            }
+            Some(active_tempo(&state.track, time).map_or(2.0, |tempo| 240.0 / tempo.bpm))
+        } else if cue["type"] == "loop" {
+            cue["end"]
+                .as_f64()
+                .zip(cue["time"].as_f64())
+                .map(|(end, start)| end - start)
+                .filter(|length| *length > 0.0)
+        } else {
+            None
+        };
+        if let Some(length) = loop_length {
+            let end = millis_within(time + length, duration);
+            if end <= time {
+                self.feedback("Place the loop before the end of the track.", true);
+                return;
+            }
+            cue["type"] = json!("loop");
+            cue["end"] = json!(end);
+        }
+        cue["time"] = json!(time);
+        if let Some(index) = previous {
+            cues[index] = cue;
+        } else {
+            cues.push(cue);
+        }
+        sort_markers(&mut cues);
+        drop(state);
+        self.save_field(
+            "cues",
+            json!(cues),
+            if loop_length.is_some() {
+                "Loop saved"
+            } else {
+                "Cue saved"
+            },
+        );
+    }
+
+    pub(super) fn remove_cue(&self, slot: usize) {
+        let mut cues = values(&self.0.state.borrow().track["cues"]);
+        if let Some(index) = cues
+            .iter()
+            .position(|cue| cue["slot"].as_u64() == Some(slot as u64))
+        {
+            cues.remove(index);
+            self.exit_loop();
+            self.save_field("cues", json!(cues), "Cue cleared");
+        }
+    }
+
+    pub(super) fn set_beat_one(&self) {
+        let position = self.position();
+        let state = self.0.state.borrow();
+        let Some(tempo) = active_tempo(&state.track, position) else {
+            self.feedback("Set a BPM before placing beat 1.", true);
+            return;
+        };
+        let mut grid = values(&state.track["grid"]);
+        let mut marker = tempo
+            .index
+            .map_or_else(|| json!({}), |index| grid[index].clone());
+        let duration = state.player.as_ref().map_or(0.0, |player| player.duration);
+        marker["time"] = json!(millis_within(position, duration));
+        marker["bpm"] = json!(tempo.bpm);
+        marker["beat"] = json!(1);
+        if let Some(index) = tempo.index {
+            grid[index] = marker;
+        } else {
+            grid.push(marker);
+        }
+        sort_markers(&mut grid);
+        drop(state);
+        self.save_field("grid", json!(grid), "Beat 1 saved");
+    }
+
+    fn save_field(&self, field: &'static str, updated: Value, message: &'static str) {
+        let Some(ui) = self.0.ui.upgrade() else {
+            return;
+        };
+        let deck = ui.global::<Deck>();
+        let state = self.0.state.borrow();
+        if !deck.get_ready_for_cues() || deck.get_saving_cues() {
+            return;
+        }
+        if self.send(Work::Save {
+            id: state.track_id().to_owned(),
+            generation: state.generation,
+            field,
+            previous: state.track[field].clone(),
+            updated,
+            message,
+        }) {
+            deck.set_saving_cues(true);
+            self.feedback("Saving…", false);
+        } else {
+            self.feedback("Cue changes are unavailable.", true);
+        }
+    }
+}
+
+pub(super) fn publish(deck: &Deck<'_>, track: &Value, duration: f64) -> Vec<BeatSegment> {
+    let markers = track["cues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(index, cue)| {
+            let time = cue["time"].as_f64()?;
+            if duration <= 0.0 || !(0.0..duration).contains(&time) {
+                return None;
+            }
+            let end = cue["end"].as_f64().unwrap_or(time).clamp(time, duration);
+            Some(CueMark {
+                start: (time / duration) as f32,
+                end: (end / duration) as f32,
+                tag: cue["slot"]
+                    .as_u64()
+                    .filter(|slot| *slot < 8)
+                    .map_or_else(|| "M".to_owned(), |slot| (slot + 1).to_string())
+                    .into(),
+                color: marker_color(cue, index),
+            })
+        })
+        .collect::<Vec<_>>();
+    let pads = (0..HOT_CUE_COLORS.len())
+        .map(|slot| {
+            let found = track["cues"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .find(|(_, cue)| cue["slot"].as_u64() == Some(slot as u64));
+            let cue = found.map(|(_, cue)| cue);
+            let label = cue
+                .and_then(|cue| cue["name"].as_str())
+                .filter(|name| !name.is_empty());
+            let clock = cue.and_then(|cue| cue["time"].as_f64()).map(clock);
+            let description = match (label, clock) {
+                (Some(label), Some(clock)) => {
+                    format!("Hot cue {}: {label} at {clock}", slot + 1)
+                }
+                (None, Some(clock)) => format!("Hot cue {} at {clock}", slot + 1),
+                (_, None) => format!("Set hot cue {}", slot + 1),
+            };
+            CuePad {
+                slot: slot as i32,
+                index: found.map_or(-1, |(index, _)| index as i32),
+                position: cue.and_then(|cue| cue["time"].as_f64()).unwrap_or(-1.0) as f32,
+                time_label: cue
+                    .and_then(|cue| cue["time"].as_f64())
+                    .map(precise_time)
+                    .unwrap_or_default()
+                    .into(),
+                looping: cue.is_some_and(|cue| cue["type"] == "loop"),
+                label: label
+                    .map_or_else(|| format!("{}", slot + 1), str::to_owned)
+                    .into(),
+                description: description.into(),
+                populated: cue.is_some(),
+                color: marker_color(cue.unwrap_or(&Value::Null), slot),
+            }
+        })
+        .collect::<Vec<_>>();
+    let cue_count = track["cues"].as_array().map_or(0, Vec::len);
+    let slotted_count = pads.iter().filter(|pad| pad.populated).count();
+    deck.set_memory_count(cue_count.saturating_sub(slotted_count) as i32);
+    let segments = segments(track, duration);
+    deck.set_has_grid(!segments.is_empty());
+    deck.set_segments(ModelRc::from(segments.as_slice()));
+    deck.set_markers(ModelRc::from(markers.as_slice()));
+    deck.set_pads(ModelRc::from(pads.as_slice()));
+    segments
+}
+
+fn precise_time(seconds: f64) -> String {
+    let ms = (seconds.max(0.0) * 1000.0).round() as u64;
+    format!("{}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
+}
+
+fn segments(track: &Value, duration: f64) -> Vec<BeatSegment> {
+    let mut anchors = track["grid"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|marker| {
+            let anchor = marker["time"]
+                .as_f64()
+                .filter(|time| (0.0..duration).contains(time))?;
+            let bpm = marker["bpm"].as_f64().filter(|bpm| *bpm > 0.0)?;
+            let beat = marker["beat"].as_i64().unwrap_or(1).clamp(1, 4);
+            Some((anchor, bpm, beat))
+        })
+        .collect::<Vec<_>>();
+    anchors.sort_by(|a, b| a.0.total_cmp(&b.0));
+    anchors.dedup_by(|a, b| a.0 == b.0);
+    anchors
+        .iter()
+        .enumerate()
+        .map(|(index, &(anchor, bpm, beat))| BeatSegment {
+            anchor: anchor as f32,
+            start: if index == 0 { 0.0 } else { anchor as f32 },
+            end: anchors.get(index + 1).map_or(duration, |next| next.0) as f32,
+            period: (60.0 / bpm) as f32,
+            beat: beat as i32,
+        })
+        .collect()
+}
+
+fn cue_at(track: &Value, slot: usize) -> Option<&Value> {
+    track["cues"]
+        .as_array()?
+        .iter()
+        .find(|cue| cue["slot"].as_u64() == Some(slot as u64))
+}
+
+pub(super) struct Tempo {
+    pub(super) index: Option<usize>,
+    pub(super) bpm: f64,
+    pub(super) anchor: f64,
+    segment_start: f64,
+    next_anchor: f64,
+}
+
+pub(super) fn active_tempo(track: &Value, time: f64) -> Option<Tempo> {
+    let markers = track["grid"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(index, marker)| {
+            let time = marker["time"].as_f64().filter(|time| *time >= 0.0)?;
+            let bpm = marker["bpm"].as_f64().filter(|bpm| *bpm > 0.0)?;
+            Some((index, time, bpm))
+        });
+    let mut current = None::<(usize, f64, f64)>;
+    let mut first = None::<(usize, f64, f64)>;
+    let mut next = None::<(usize, f64, f64)>;
+    for marker in markers {
+        if first.is_none_or(|first| marker.1 < first.1) {
+            first = Some(marker);
+        }
+        if marker.1 <= time {
+            if current.is_none_or(|current| marker.1 >= current.1) {
+                current = Some(marker);
+            }
+        } else if next.is_none_or(|next| marker.1 < next.1) {
+            next = Some(marker);
+        }
+    }
+    if let Some((index, anchor, bpm)) = current.or(first) {
+        if next.is_some_and(|next| next.0 == index) {
+            next = track["grid"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter_map(|(index, marker)| {
+                    let time = marker["time"].as_f64().filter(|time| *time > anchor)?;
+                    let bpm = marker["bpm"].as_f64().filter(|bpm| *bpm > 0.0)?;
+                    Some((index, time, bpm))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+        }
+        Some(Tempo {
+            index: Some(index),
+            bpm,
+            anchor,
+            segment_start: if first.is_some_and(|first| first.0 == index) {
+                0.0
+            } else {
+                anchor
+            },
+            next_anchor: next.map_or(f64::INFINITY, |next| next.1),
+        })
+    } else {
+        track["bpm"]
+            .as_f64()
+            .filter(|bpm| *bpm > 0.0)
+            .map(|bpm| Tempo {
+                index: None,
+                bpm,
+                anchor: 0.0,
+                segment_start: 0.0,
+                next_anchor: f64::INFINITY,
+            })
+    }
+}
+
+pub(super) fn snap_time(track: &Value, time: f64, duration: f64) -> f64 {
+    let Some(tempo) = active_tempo(track, time) else {
+        return time;
+    };
+    let interval = 60.0 / tempo.bpm;
+    let first = ((tempo.segment_start - tempo.anchor) / interval - 1e-7).ceil();
+    let last = ((duration.min(tempo.next_anchor) - tempo.anchor) / interval + 1e-7).floor();
+    if first > last {
+        return time;
+    }
+    let snapped = tempo.anchor
+        + ((time - tempo.anchor) / interval)
+            .round()
+            .clamp(first, last)
+            * interval;
+    if tempo.next_anchor <= duration && (time - tempo.next_anchor).abs() < (time - snapped).abs() {
+        tempo.next_anchor
+    } else {
+        snapped
+    }
+}
+
+fn values(value: &Value) -> Vec<Value> {
+    value.as_array().cloned().unwrap_or_default()
+}
+
+fn sort_markers(markers: &mut [Value]) {
+    markers.sort_by(|a, b| {
+        a["time"]
+            .as_f64()
+            .unwrap_or_default()
+            .total_cmp(&b["time"].as_f64().unwrap_or_default())
+    });
+}
+
+fn millis_within(time: f64, duration: f64) -> f64 {
+    (time.max(0.0) * 1000.0)
+        .round()
+        .min((duration * 1000.0).floor())
+        / 1000.0
+}
+
+fn marker_color(cue: &Value, fallback: usize) -> Color {
+    let fallback = cue["slot"].as_u64().map_or(fallback, |slot| slot as usize);
+    let hex = cue["color"]
+        .as_str()
+        .filter(|value| value.len() == 7)
+        .and_then(|value| value.strip_prefix('#'))
+        .and_then(|value| u32::from_str_radix(value, 16).ok())
+        .unwrap_or_else(|| {
+            u32::from_str_radix(&HOT_CUE_COLORS[fallback % HOT_CUE_COLORS.len()][1..], 16).unwrap()
+        });
+    Color::from_argb_encoded(0xff00_0000 | hex)
+}

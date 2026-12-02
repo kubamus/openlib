@@ -1,0 +1,139 @@
+export component VectorIcon inherits Rectangle {
+    in property <string> name;
+    in property <brush> tint: #efeeeb;
+    in property <length> size: 14px;
+    width: root.size;
+    height: root.size;
+    background: transparent;
+
+    // Transport icons (solid crisp geometry, zero emoji!)
+    if root.name == "play" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        fill: root.tint;
+        commands: "M 4.6 3.1 L 13.0 8.0 L 4.6 12.9 Z";
+    }
+    if root.name == "pause" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        fill: root.tint;
+        commands: "M 3.8 3.2 L 6.6 3.2 L 6.6 12.8 L 3.8 12.8 Z M 9.4 3.2 L 12.2 3.2 L 12.2 12.8 L 9.4 12.8 Z";
+    }
+    if root.name == "prev" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        fill: root.tint;
+        commands: "M 2.8 3.4 L 4.6 3.4 L 4.6 12.6 L 2.8 12.6 Z M 13.0 3.5 L 5.4 8.0 L 13.0 12.5 Z";
+    }
+    if root.name == "next" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        fill: root.tint;
+        commands: "M 3.0 3.5 L 10.6 8.0 L 3.0 12.5 Z M 11.4 3.4 L 13.2 3.4 L 13.2 12.6 L 11.4 12.6 Z";
+    }
+
+    // Star ratings (solid & outline)
+    if root.name == "star-filled" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        fill: root.tint;
+        commands: "M 8 1.8 L 9.9 5.7 L 14.2 6.3 L 11.1 9.3 L 11.8 13.6 L 8 11.6 L 4.2 13.6 L 4.9 9.3 L 1.8 6.3 L 6.1 5.7 Z";
+    }
+    if root.name == "star-outline" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.3px; stroke-line-join: round; fill: transparent;
+        commands: "M 8 2.1 L 9.8 5.8 L 13.9 6.4 L 10.9 9.2 L 11.6 13.3 L 8 11.4 L 4.4 13.3 L 5.1 9.2 L 2.1 6.4 L 6.2 5.8 Z";
+    }
+
+    // Standard UI stroke icons
+    if root.name == "close" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; stroke-line-cap: round; fill: transparent;
+        commands: "M 4.2 4.2 L 11.8 11.8 M 11.8 4.2 L 4.2 11.8";
+    }
+    if root.name == "plus" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.55px; stroke-line-cap: round; fill: transparent;
+        commands: "M 8 3.4 L 8 12.6 M 3.4 8 L 12.6 8";
+    }
+    if root.name == "minus" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.8px; stroke-line-cap: round; fill: transparent;
+        commands: "M 3.8 8 L 12.2 8";
+    }
+    if root.name == "check" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.85px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+        commands: "M 3.2 8.2 L 6.5 11.5 L 12.8 4.5";
+    }
+    if root.name == "chevron-left" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.6px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+        commands: "M 9.8 3.6 L 5.4 8.0 L 9.8 12.4";
+    }
+    if root.name == "chevron-right" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.6px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+        commands: "M 6.2 3.6 L 10.6 8.0 L 6.2 12.4";
+    }
+    if root.name == "chevron-down" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.6px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+        commands: "M 3.6 6.0 L 8.0 10.4 L 12.4 6.0";
+    }
+    if root.name == "arrow-up" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.55px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+        commands: "M 8 12.4 L 8 3.6 M 4.4 7.0 L 8 3.6 L 11.6 7.0";
+    }
+    if root.name == "arrow-down" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.55px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+        commands: "M 8 3.6 L 8 12.4 M 4.4 9.0 L 8 12.4 L 11.6 9.0";
+    }
+    if root.name == "queue" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.45px; stroke-line-cap: round; fill: transparent;
+        commands: "M 2.5 4.2 L 13.5 4.2 M 2.5 8.0 L 13.5 8.0 M 2.5 11.8 L 9.0 11.8";
+    }
+    if root.name == "playlist" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.4px; stroke-line-cap: round; fill: transparent;
+        commands: "M 2.5 4.2 L 13.5 4.2 M 2.5 8.0 L 13.5 8.0 M 2.5 11.8 L 10.2 11.8";
+    }
+    if root.name == "smart" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.35px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+        commands: "M 8 2.2 L 9.4 6.6 L 13.8 8 L 9.4 9.4 L 8 13.8 L 6.6 9.4 L 2.2 8 L 6.6 6.6 Z";
+    }
+    if root.name == "folder" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.35px; stroke-line-join: round; fill: transparent;
+        commands: "M 2.2 4.2 L 6.2 4.2 L 7.6 5.8 L 13.8 5.8 L 13.8 12.6 L 2.2 12.6 Z";
+    }
+    if root.name == "edit" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.35px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+        commands: "M 10.8 2.8 L 13.2 5.2 L 5.8 12.6 L 2.8 13.2 L 3.4 10.2 Z";
+    }
+    if root.name == "loop" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.45px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+        commands: "M 3 7.5 L 3 5.5 Q 3 4 4.5 4 L 12.5 4 M 10.2 2 L 12.5 4 L 10.2 6 M 13 8.5 L 13 10.5 Q 13 12 11.5 12 L 3.5 12 M 5.8 10 L 3.5 12 L 5.8 14";
+    }
+    if root.name == "volume" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.4px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+        commands: "M 2.4 6.0 L 4.6 6.0 L 8.0 3.4 L 8.0 12.6 L 4.6 10.0 L 2.4 10.0 Z M 10.4 5.8 Q 11.8 8.0 10.4 10.2 M 12.4 4.0 Q 14.4 8.0 12.4 12.0";
+    }
+    if root.name == "alert" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.45px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+        commands: "M 8 2.4 L 14 13 L 2 13 Z M 8 6.2 L 8 9.4 M 8 11.2 L 8 11.6";
+    }
+    if root.name == "search" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; stroke-line-cap: round; fill: transparent;
+        commands: "M 7 2.6 A 4.4 4.4 0 1 0 7 11.4 A 4.4 4.4 0 1 0 7 2.6 Z M 10.4 10.4 L 13.6 13.6";
+    }
+    if root.name == "grip" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        fill: root.tint;
+        commands: "M 5 3.2 A 1.1 1.1 0 1 0 5 5.4 A 1.1 1.1 0 1 0 5 3.2 Z M 11 3.2 A 1.1 1.1 0 1 0 11 5.4 A 1.1 1.1 0 1 0 11 3.2 Z M 5 6.9 A 1.1 1.1 0 1 0 5 9.1 A 1.1 1.1 0 1 0 5 6.9 Z M 11 6.9 A 1.1 1.1 0 1 0 11 9.1 A 1.1 1.1 0 1 0 11 6.9 Z M 5 10.6 A 1.1 1.1 0 1 0 5 12.8 A 1.1 1.1 0 1 0 5 10.6 Z M 11 10.6 A 1.1 1.1 0 1 0 11 12.8 A 1.1 1.1 0 1 0 11 10.6 Z";
+    }
+}

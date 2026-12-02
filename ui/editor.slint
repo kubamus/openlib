@@ -1,0 +1,585 @@
+import { LineEdit, ScrollView, ListView, ComboBox, CheckBox, TextEdit } from "std-widgets.slint";
+import { Theme, ActionButton, IconButton, Divider, Subtle, VectorIcon, VinylSleeve } from "theme.slint";
+import { Workspace, EditorField, CommandItem } from "workspace-data.slint";
+
+component Field inherits VerticalLayout {
+    in property <EditorField> field;
+    callback edited(string);
+    callback submitted();
+    min-width: 0px;
+    spacing: 4px;
+    height: root.field.toggle ? 28px : root.field.label == "Comment" ? 88px : 52px;
+
+    if !root.field.toggle : Text { text: root.field.label; color: Theme.muted; font-size: 11.5px; font-weight: 500; overflow: elide; }
+    if root.field.toggle : CheckBox {
+        text: root.field.label;
+        checked: root.field.value == "true";
+        toggled => { root.edited(self.checked ? "true" : "false"); }
+    }
+    if !root.field.toggle && root.field.label == "Comment" : TextEdit {
+        accessible-label: root.field.label;
+        text: root.field.value;
+        min-width: 0px;
+        height: 66px;
+        edited(value) => { root.edited(value); }
+    }
+    if !root.field.toggle && root.field.options.length == 0 && root.field.label != "Comment" : LineEdit {
+        accessible-label: root.field.label;
+        text: root.field.value;
+        placeholder-text: root.field.placeholder;
+        min-width: 0px;
+        height: 29px;
+        edited(value) => { root.edited(value); }
+        accepted => { root.submitted(); }
+    }
+    if root.field.options.length > 0 : ComboBox {
+        accessible-label: root.field.label;
+        model: root.field.options;
+        current-index: root.field.option-index;
+        min-width: 0px;
+        height: 29px;
+        selected(value) => { root.edited(value); }
+    }
+}
+
+export component Inspector inherits Rectangle {
+    background: Theme.smoke;
+    property <bool> preparation <=> Workspace.inspector-preparation;
+    property <bool> changed-track: Workspace.inspector-id != "";
+    private property <string> rating-meaning:
+        Workspace.inspector-rating == 1 ? "1 / 5 · Chill" :
+        Workspace.inspector-rating == 2 ? "2 / 5 · Warmup" :
+        Workspace.inspector-rating == 3 ? "3 / 5 · Groove" :
+        Workspace.inspector-rating == 4 ? "4 / 5 · High Energy" :
+        Workspace.inspector-rating == 5 ? "5 / 5 · Peak" : "Unrated";
+    width: 280px;
+
+    Rectangle { width: 1px; x: 0px; background: Theme.line; }
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { Workspace.command("close-inspector"); return accept; }
+            if (event.modifiers.control && (event.text == "z" || event.text == "Z")) { return accept; }
+            if (!event.modifiers.control && !event.modifiers.meta && !event.modifiers.alt && event.text != "") { return accept; }
+            return reject;
+        }
+        VerticalLayout {
+            padding-left: 1px;
+            spacing: 0px;
+            HorizontalLayout {
+                height: 36px;
+                padding-left: 13px; padding-right: 8px;
+                Text { text: "Track details"; color: Theme.faint; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                IconButton {
+                    icon: "close"; icon-size: 12px;
+                    description: "Close track details";
+                    quiet: true;
+                    width: 24px;
+                    min-height: 24px; preferred-height: 24px; max-height: 24px;
+                    horizontal-padding: 0px;
+                    y: (parent.height - 24px) / 2;
+                    clicked => { Workspace.command("close-inspector"); }
+                }
+            }
+            if !root.changed-track : VerticalLayout {
+                padding: 16px;
+                alignment: start;
+                Text { text: "Select a track to see its details."; color: Theme.muted; wrap: word-wrap; font-size: 12.5px; }
+            }
+            if root.changed-track : VerticalLayout {
+                spacing: 0px;
+                ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.width - 10px;
+                    VerticalLayout {
+                        width: parent.width;
+                        padding-left: 13px; padding-right: 13px; padding-top: 2px; padding-bottom: 16px;
+                        spacing: 9px;
+                        // Hero row (36x36 art + 15px bold title + 12px artist — style.css:1252-1287)
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Rectangle {
+                                width: 36px; height: 36px;
+                                border-radius: 3px;
+                                background: Theme.well;
+                                clip: true;
+                                if Workspace.inspector-has-cover : Image {
+                                    width: parent.width; height: parent.height;
+                                    source: Workspace.inspector-cover; image-fit: cover;
+                                }
+                                if !Workspace.inspector-has-cover : VinylSleeve {
+                                    width: parent.width; height: parent.height;
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: Workspace.inspector-title; color: Theme.fg; font-weight: 650; font-size: 15px; overflow: elide; }
+                                Text { text: Workspace.inspector-subtitle; color: Theme.muted; font-size: 12px; overflow: elide; }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 5px;
+                            ActionButton {
+                                label: "Load"; description: "Load in deck";
+                                min-height: 26px; preferred-height: 26px; max-height: 26px;
+                                horizontal-padding: 8px; text-size: 11.5px;
+                                enabled: !Workspace.inspector-missing;
+                                clicked => { Workspace.command("load-deck"); }
+                            }
+                            ActionButton {
+                                label: "Analyze";
+                                min-height: 26px; preferred-height: 26px; max-height: 26px;
+                                horizontal-padding: 8px; text-size: 11.5px;
+                                enabled: !Workspace.inspector-missing;
+                                clicked => { Workspace.command("analyze-inspected"); }
+                            }
+                            ActionButton {
+                                label: "Spectrogram";
+                                min-height: 26px; preferred-height: 26px; max-height: 26px;
+                                horizontal-padding: 8px; text-size: 11.5px;
+                                horizontal-stretch: 1;
+                                enabled: !Workspace.inspector-missing;
+                                clicked => { Workspace.command("spectrogram"); }
+                            }
+                        }
+
+                        // Section divider + Metadata / Cues & grid switch with Saved/Unsaved pill
+                        Rectangle { height: 1px; background: #ffffff12; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ActionButton {
+                                label: "Metadata";
+                                min-height: 25px; preferred-height: 25px; max-height: 25px;
+                                horizontal-padding: 8px; text-size: 11.5px;
+                                quiet: root.preparation;
+                                selected: !root.preparation;
+                                clicked => { root.preparation = false; }
+                            }
+                            ActionButton {
+                                label: "Cues & grid";
+                                min-height: 25px; preferred-height: 25px; max-height: 25px;
+                                horizontal-padding: 8px; text-size: 11.5px;
+                                quiet: !root.preparation;
+                                selected: root.preparation;
+                                clicked => { root.preparation = true; }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            Rectangle {
+                                width: save-badge.preferred-width + 14px;
+                                height: 19px;
+                                y: (parent.height - 19px) / 2;
+                                border-radius: 9.5px;
+                                background: Workspace.inspector-error != "" ? Theme.danger-surface : Theme.accent-dim;
+                                border-width: 1px;
+                                border-color: Workspace.inspector-error != "" ? Theme.danger : Theme.accent-border;
+                                save-badge := Text {
+                                    text: Workspace.inspector-error != "" ? "Error" : Workspace.inspector-dirty ? "Unsaved" : "Saved";
+                                    color: Workspace.inspector-error != "" ? Theme.danger : Theme.accent;
+                                    font-size: 10.5px; font-weight: 600;
+                                    width: 100%; height: 100%;
+                                    horizontal-alignment: center; vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        if !root.preparation : VerticalLayout {
+                            spacing: 8px;
+                            // Legacy field order: Title -> Artist+Genre -> BPM+Key -> Rating -> Tags -> Album -> Comment
+                            if Workspace.metadata.length >= 9 : VerticalLayout {
+                                spacing: 8px;
+                                Field { field: Workspace.metadata[0]; edited(v) => { Workspace.edit-field(0, v); } }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Field { horizontal-stretch: 1; field: Workspace.metadata[1]; edited(v) => { Workspace.edit-field(1, v); } }
+                                    Field { horizontal-stretch: 1; field: Workspace.metadata[3]; edited(v) => { Workspace.edit-field(3, v); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Field { horizontal-stretch: 1; field: Workspace.metadata[4]; edited(v) => { Workspace.edit-field(4, v); } }
+                                    Field { horizontal-stretch: 1; field: Workspace.metadata[5]; edited(v) => { Workspace.edit-field(5, v); } }
+                                }
+                            }
+
+                            // 5-column Rating star picker with readout (style.css:1464-1494)
+                            VerticalLayout {
+                                spacing: 5px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Text { text: "Rating"; color: Theme.muted; font-size: 11.5px; font-weight: 500; vertical-alignment: center; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Text {
+                                        text: root.rating-meaning;
+                                        color: Workspace.inspector-rating > 0 ? Theme.fg : Theme.faint;
+                                        font-size: 11px; font-weight: Workspace.inspector-rating > 0 ? 600 : 480;
+                                        vertical-alignment: center;
+                                    }
+                                    if Workspace.inspector-rating > 0 : ActionButton {
+                                        label: "Clear"; quiet: true;
+                                        min-height: 18px; preferred-height: 18px; max-height: 18px;
+                                        horizontal-padding: 6px; text-size: 10px;
+                                        clicked => { Workspace.rate-track(0); }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    for star in 5 : IconButton {
+                                        horizontal-stretch: 1;
+                                        min-height: 26px; preferred-height: 26px; max-height: 26px;
+                                        horizontal-padding: 0px;
+                                        icon: star < Workspace.inspector-rating ? "star-filled" : "star-outline";
+                                        icon-size: 13px;
+                                        description: "Rate " + (star + 1) + " out of 5";
+                                        selected: star < Workspace.inspector-rating;
+                                        clicked => { Workspace.rate-track(star + 1); }
+                                    }
+                                }
+                            }
+
+                            // Searchable Tag Picker + "+ Add tag" amber button (legacy screenshot!)
+                            VerticalLayout {
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    Text { text: "Tags"; color: Theme.muted; font-size: 11.5px; font-weight: 500; vertical-alignment: center; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Text {
+                                        text: Workspace.inspector-tags.length == 0 ? "None assigned" : "\{Workspace.inspector-tags.length} assigned";
+                                        color: Theme.faint; font-size: 11px; vertical-alignment: center;
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 5px;
+                                    LineEdit {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        accessible-label: "Search or add a tag";
+                                        height: 28px;
+                                        placeholder-text: "Search or add a tag…";
+                                        text <=> Workspace.inspector-tag-query;
+                                        edited(value) => { Workspace.filter-inspector-tags(value); }
+                                        accepted => {
+                                            if (Workspace.inspector-tag-query != "") {
+                                                Workspace.change-track-tag(Workspace.inspector-tag-query, true);
+                                                Workspace.inspector-tag-query = "";
+                                                Workspace.filter-inspector-tags("");
+                                            }
+                                        }
+                                    }
+                                    ActionButton {
+                                        label: "+ Add tag";
+                                        primary: true;
+                                        min-height: 28px; preferred-height: 28px; max-height: 28px;
+                                        horizontal-padding: 9px; text-size: 11.5px;
+                                        enabled: Workspace.inspector-tag-query != "";
+                                        clicked => {
+                                            Workspace.change-track-tag(Workspace.inspector-tag-query, true);
+                                            Workspace.inspector-tag-query = "";
+                                            Workspace.filter-inspector-tags("");
+                                        }
+                                    }
+                                }
+                                if Workspace.inspector-tags.length > 0 : FlexboxLayout {
+                                    spacing: 4px;
+                                    for tag in Workspace.inspector-tags : IconButton {
+                                        icon: "close"; icon-size: 10px;
+                                        label: tag; description: "Remove tag " + tag;
+                                        selected: true;
+                                        min-height: 24px; preferred-height: 24px; max-height: 24px;
+                                        horizontal-padding: 7px; text-size: 11.5px;
+                                        max-width: 240px; min-width: 0px;
+                                        clicked => { Workspace.change-track-tag(tag, false); }
+                                    }
+                                }
+                                if Workspace.inspector-known-tags.length > 0 : FlexboxLayout {
+                                    spacing: 4px;
+                                    for tag in Workspace.inspector-known-tags : IconButton {
+                                        icon: "plus"; icon-size: 10px;
+                                        label: tag; description: "Add tag " + tag;
+                                        quiet: true;
+                                        min-height: 23px; preferred-height: 23px; max-height: 23px;
+                                        horizontal-padding: 7px; text-size: 11.5px;
+                                        max-width: 240px; min-width: 0px;
+                                        clicked => { Workspace.change-track-tag(tag, true); }
+                                    }
+                                }
+                            }
+
+                            if Workspace.metadata.length >= 9 : VerticalLayout {
+                                spacing: 8px;
+                                Field { field: Workspace.metadata[2]; edited(v) => { Workspace.edit-field(2, v); } }
+                                Field { field: Workspace.metadata[8]; edited(v) => { Workspace.edit-field(8, v); } }
+                            }
+                            for field[index] in Workspace.metadata : Rectangle {
+                                height: index >= 9 ? 52px : 0px;
+                                if index >= 9 : Field {
+                                    field: field;
+                                    edited(value) => { Workspace.edit-field(index, value); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ActionButton {
+                                    label: "Save now";
+                                    primary: Workspace.inspector-dirty;
+                                    enabled: Workspace.inspector-dirty && !Workspace.busy;
+                                    clicked => { Workspace.command("save-metadata"); }
+                                }
+                                if Workspace.inspector-dirty || Workspace.inspector-error != "" : ActionButton {
+                                    label: "Revert"; quiet: true;
+                                    clicked => { Workspace.command("revert-metadata"); }
+                                }
+                            }
+
+                            Rectangle { height: 1px; background: #ffffff12; }
+                            if Workspace.inspector-specs != "" : Text {
+                                text: Workspace.inspector-missing ? "Missing audio file" : Workspace.inspector-specs;
+                                color: Workspace.inspector-missing ? Theme.danger : Theme.muted;
+                                font-size: 11.5px;
+                            }
+                            if Workspace.inspector-path != "" : Text {
+                                text: Workspace.inspector-path;
+                                color: Theme.faint; font-size: 11px; wrap: char-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ActionButton { label: Workspace.inspector-missing ? "Relink file…" : "Reveal file"; clicked => { Workspace.command(Workspace.inspector-missing ? "relink" : "reveal"); } }
+                                ActionButton { label: "Copy path"; quiet: true; clicked => { Workspace.command("copy-track-path"); } }
+                            }
+                        }
+
+                        if root.preparation : VerticalLayout {
+                            spacing: 8px;
+                            HorizontalLayout {
+                                spacing: 5px;
+                                ActionButton { label: "+ Cue"; horizontal-padding: 8px; min-height: 26px; preferred-height: 26px; max-height: 26px; clicked => { Workspace.marker-action(false, -1, "edit"); } }
+                                ActionButton { label: "+ Grid"; horizontal-padding: 8px; min-height: 26px; preferred-height: 26px; max-height: 26px; clicked => { Workspace.marker-action(true, -1, "edit"); } }
+                                ActionButton { label: "Set beat 1"; horizontal-padding: 8px; min-height: 26px; preferred-height: 26px; max-height: 26px; enabled: !Workspace.inspector-missing; clicked => { Workspace.command("set-downbeat"); } }
+                            }
+                            if Workspace.markers.length == 0 : Subtle { text: "No cues or grid markers"; font-size: 12px; }
+                            for marker in Workspace.markers : Rectangle {
+                                height: 32px;
+                                border-radius: 4px;
+                                background: Theme.well;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                HorizontalLayout {
+                                    padding-left: 6px; padding-right: 4px; spacing: 6px;
+                                    Rectangle {
+                                        width: 18px; height: 18px;
+                                        y: (parent.height - 18px) / 2;
+                                        border-radius: marker.looping ? 9px : 4px;
+                                        background: marker.grid ? Theme.surface : marker.color;
+                                        Text {
+                                            text: marker.grid ? "G" : marker.slot >= 0 ? "\{marker.slot + 1}" : "M";
+                                            color: marker.grid ? Theme.accent : Theme.ink;
+                                            font-size: 10px; font-weight: 750;
+                                            width: parent.width; height: parent.height;
+                                            horizontal-alignment: center; vertical-alignment: center;
+                                        }
+                                    }
+                                    if marker.looping : VectorIcon {
+                                        name: "loop"; size: 12px; tint: Theme.accent;
+                                        y: (parent.height - 12px) / 2;
+                                    }
+                                    ActionButton {
+                                        label: marker.position + "  " + marker.title;
+                                        min-width: 0px;
+                                        min-height: 26px; preferred-height: 26px; max-height: 26px;
+                                        horizontal-padding: 5px; text-size: 11.5px;
+                                        horizontal-stretch: 1; align-start: true; quiet: true;
+                                        clicked => { Workspace.marker-action(marker.grid, marker.index, "seek"); }
+                                    }
+                                    IconButton {
+                                        icon: "edit"; icon-size: 12px;
+                                        description: "Edit " + marker.title; quiet: true;
+                                        width: 24px;
+                                        min-height: 24px; preferred-height: 24px; max-height: 24px;
+                                        horizontal-padding: 0px;
+                                        y: (parent.height - 24px) / 2;
+                                        clicked => { Workspace.marker-action(marker.grid, marker.index, "edit"); }
+                                    }
+                                }
+                            }
+                        }
+                        if Workspace.inspector-error != "" : Text {
+                            text: Workspace.inspector-error; color: Theme.danger; font-size: 11.5px;
+                            wrap: word-wrap;
+                            accessible-live-region: assertive;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component EditOverlay inherits Rectangle {
+    background: #000a;
+    accessible-role: groupbox;
+    accessible-label: Workspace.form-title;
+    private property <int> command-index;
+    public function activate() {
+        root.command-index = 0;
+        if (Workspace.command-mode) { command-search.focus(); }
+        else { modal-focus.focus(); }
+    }
+    TouchArea {
+        clicked => { if (!Workspace.busy) { Workspace.cancel-form(); } }
+    }
+    modal-focus := FocusScope {
+        Rectangle {
+            width: min(parent.width - 48px, Workspace.command-mode ? 620px : 520px);
+            height: min(panel.preferred-height, parent.height - 60px);
+            border-width: 1px; border-color: Theme.line; border-radius: 12px;
+            background: Theme.panel;
+            TouchArea {}
+            panel := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text { text: Workspace.form-title; color: Theme.fg; font-size: 16px; font-weight: 650; }
+                if Workspace.form-description != "" : Text {
+                    text: Workspace.form-description;
+                    color: Theme.muted; font-size: 13px; wrap: word-wrap;
+                }
+
+                // Rich Command Palette header: full-width search + category filter
+                FocusScope {
+                    min-height: Workspace.command-mode ? 36px : 0px;
+                    max-height: Workspace.command-mode ? 36px : 0px;
+                    capture-key-pressed(event) => {
+                        if (Workspace.command-mode && Workspace.command-items.length > 0) {
+                            if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                                let count = Workspace.command-items.length;
+                                root.command-index = Math.mod(root.command-index + (event.text == Key.UpArrow ? count - 1 : 1), count);
+                                return accept;
+                            }
+                        }
+                        return reject;
+                    }
+                    HorizontalLayout {
+                        visible: Workspace.command-mode;
+                        spacing: 8px;
+                        command-search := LineEdit {
+                            accessible-label: "Search commands and playlists";
+                            horizontal-stretch: 2;
+                            height: 34px;
+                            placeholder-text: "Search commands, playlists, or keywords (e.g. id3, harmonic, rename)…";
+                            text <=> Workspace.command-query;
+                            edited(value) => { root.command-index = 0; Workspace.filter-commands(value); }
+                            accepted => { if (Workspace.command-items.length > 0) { Workspace.choose-command(root.command-index); } }
+                        }
+                        if Workspace.command-categories.length > 1 : ComboBox {
+                            accessible-label: "Filter command category";
+                            width: 152px;
+                            height: 34px;
+                            model: Workspace.command-categories;
+                            current-index: Workspace.command-category-index;
+                            selected => { root.command-index = 0; Workspace.filter-commands-category(self.current-index); }
+                        }
+                    }
+                }
+
+                // Rich 2-line Command Palette rows with hint & category pill
+                if Workspace.command-mode && Workspace.command-items.length > 0 : ListView {
+                    content-y: -max(0, root.command-index - 5) * 46px;
+                    preferred-height: min(Workspace.command-items.length * 46px, 322px);
+                    for item[index] in Workspace.command-items : Rectangle {
+                        width: parent.width;
+                        height: 44px;
+                        border-radius: 6px;
+                        background: index == root.command-index ? Theme.selection : cmd-row.has-hover ? Theme.hover : transparent;
+                        border-width: index == root.command-index ? 1px : 0px;
+                        border-color: Theme.accent.transparentize(0.45);
+                        accessible-role: list-item;
+                        accessible-label: item.label + (item.hint == "" ? "" : ", " + item.hint);
+                        accessible-item-index: index;
+                        accessible-item-selected: index == root.command-index;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px; spacing: 8px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 1px;
+                                Text {
+                                    text: item.label;
+                                    color: index == root.command-index ? Theme.accent : Theme.fg;
+                                    font-size: 13px; font-weight: 650;
+                                    overflow: elide;
+                                }
+                                if item.hint != "" : Text {
+                                    text: item.hint;
+                                    color: Theme.muted;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                            }
+                            if item.category != "" : Rectangle {
+                                width: cat-lbl.preferred-width + 12px;
+                                height: 20px;
+                                y: (parent.height - 20px) / 2;
+                                border-radius: 4px;
+                                background: Theme.surface;
+                                cat-lbl := Text {
+                                    text: item.category;
+                                    color: Theme.muted;
+                                    font-size: 10px; font-weight: 600;
+                                    width: parent.width; height: parent.height;
+                                    horizontal-alignment: center; vertical-alignment: center;
+                                }
+                            }
+                        }
+                        cmd-row := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Workspace.choose-command(index); }
+                        }
+                    }
+                }
+                if Workspace.command-mode && Workspace.command-items.length == 0 : Subtle { text: "No matching commands"; }
+
+                if Workspace.form-has-image : Image {
+                    source: Workspace.form-image;
+                    height: 190px;
+                    image-fit: fill;
+                }
+                if Workspace.form-fields.length > 0 : ScrollView {
+                    content-width: self.width - 12px;
+                    preferred-height: min(fields.preferred-height, 360px);
+                    fields := VerticalLayout {
+                        width: parent.width; spacing: 8px;
+                        for field[index] in Workspace.form-fields : Field {
+                            field: field;
+                            edited(value) => { Workspace.change-form(index, value); }
+                            submitted => { if (Workspace.form-submit-label != "" && !Workspace.busy) { Workspace.submit-form(); } }
+                        }
+                    }
+                }
+                if Workspace.form-actions.length > 0 : FlexboxLayout {
+                    spacing: 8px;
+                    for action[index] in Workspace.form-actions : ActionButton {
+                        label: action;
+                        enabled: !Workspace.busy;
+                        clicked => { Workspace.form-action(index); }
+                    }
+                }
+                if Workspace.form-error != "" : Text {
+                    text: Workspace.form-error; color: Theme.danger; wrap: word-wrap;
+                    accessible-live-region: assertive;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    ActionButton { label: Workspace.form-submit-label == "" ? "Done" : "Cancel"; enabled: !Workspace.busy; clicked => { Workspace.cancel-form(); } }
+                    if Workspace.form-submit-label != "" : ActionButton {
+                        label: Workspace.form-submit-label;
+                        primary: !Workspace.form-danger;
+                        danger: Workspace.form-danger;
+                        enabled: !Workspace.busy;
+                        clicked => { Workspace.submit-form(); }
+                    }
+                }
+            }
+        }
+    }
+}

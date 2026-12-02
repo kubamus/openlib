@@ -1,0 +1,197 @@
+export struct TrackRow {
+    id: string,
+    title: string,
+    artist: string,
+    bpm: string,
+    key: string,
+    duration: string,
+    genre: string,
+    rating: string,
+    rating-value: int,
+    selected: bool,
+    missing: bool,
+    incoming: bool,
+    analyzed: bool,
+    cue-count: int,
+    cue-colors: string,
+    cue-loops: string,
+    tags: string,
+    album: string,
+    album-artist: string,
+    year: string,
+    comment: string,
+    label: string,
+    remixer: string,
+    composer: string,
+    grouping: string,
+    mix: string,
+    track-number: string,
+    added-at: string,
+    audio-specs: string,
+    cover: image,
+    has-cover: bool,
+}
+
+export struct NavigationRow {
+    id: string,
+    name: string,
+    count: string,
+    depth: int,
+    kind: string,
+    selected: bool,
+    expanded: bool,
+    alert: bool,
+}
+
+export struct EditorField {
+    label: string,
+    value: string,
+    placeholder: string,
+    options: [string],
+    option-index: int,
+    toggle: bool,
+}
+
+export struct MarkerRow {
+    index: int,
+    title: string,
+    position: string,
+    grid: bool,
+    slot: int,
+    looping: bool,
+    color: color,
+}
+
+export struct CommandItem {
+    label: string,
+    hint: string,
+    category: string,
+}
+
+export global Workspace {
+    in property <[TrackRow]> tracks;
+    in property <[NavigationRow]> navigation;
+    in property <[NavigationRow]> favorites;
+    in property <[NavigationRow]> playlists;
+    in property <[NavigationRow]> maintenance;
+    in property <[EditorField]> metadata;
+    in property <[MarkerRow]> markers;
+    in property <[EditorField]> form-fields;
+    in property <string> heading: "All tracks";
+    in property <string> summary: "Opening your library…";
+    in property <string> footer-count;
+    in property <string> view: "library";
+    in property <string> sort-field;
+    in property <bool> sort-descending;
+    in property <bool> can-undo;
+    in property <bool> is-playlist;
+    in property <bool> is-smart-playlist;
+    in property <bool> is-folder-view;
+    in property <bool> manual-playlist;
+    in property <bool> filters-active;
+    in property <int> active-filter-count;
+    in property <[string]> genre-options: ["All genres"];
+    in property <int> genre-index;
+    in property <[string]> tag-options: ["All tags"];
+    in property <int> tag-index;
+    in property <int> prep-index;
+    in property <bool> library-empty;
+    in property <int> selection-count;
+    in property <int> hidden-selection-count;
+    in property <int> session-count: -1;
+    in-out property <float> sidebar-size;
+    in-out property <float> inspector-size;
+    callback save-pane-sizes();
+    in property <int> selection-revision;
+    in property <int> cursor-index: -1;
+    in property <bool> ready;
+    in property <bool> busy;
+    in property <bool> dragging;
+    in property <string> file-drop-target;
+    in property <string> drop-target-label: "Drop to import music";
+    in property <string> notice;
+    in property <bool> notice-error;
+    in property <string> watch-label: "Watch folder";
+    in property <bool> watch-active;
+    in property <bool> watch-error;
+    in property <int> activity-errors;
+    in property <bool> activity-running;
+    in property <int> activity-pending;
+    in property <float> activity-progress;
+    in property <[string]> activity-failures;
+    in-out property <bool> activity-open;
+    in-out property <bool> inspector-open;
+    in property <string> inspector-id;
+    in property <string> inspector-title;
+    in property <string> inspector-subtitle;
+    in property <string> inspector-path;
+    in property <string> inspector-specs;
+    in property <int> inspector-rating;
+    in property <[string]> inspector-tags;
+    in property <[string]> inspector-tag-choices;
+    in property <[string]> inspector-known-tags;
+    in-out property <string> inspector-tag-query;
+    in-out property <bool> inspector-preparation;
+    in property <image> inspector-cover;
+    in property <bool> inspector-has-cover;
+    in property <bool> inspector-dirty;
+    in property <string> inspector-error;
+    in property <bool> inspector-missing;
+    in-out property <string> query;
+    in property <string> form-title;
+    in property <string> form-description;
+    in property <string> form-submit-label;
+    in property <bool> form-danger;
+    in property <string> form-error;
+    in property <image> form-image;
+    in property <bool> form-has-image;
+    in property <[string]> form-actions;
+    in property <[string]> commands;
+    in property <[CommandItem]> command-items;
+    in property <[string]> command-categories: ["All commands"];
+    in property <int> command-category-index;
+    in property <bool> command-mode;
+    in-out property <string> command-query;
+    in property <string> analysis-status;
+    in property <bool> manual-analysis;
+    in property <bool> audio-specs-loading;
+    in property <int> quick-rate-index: -1;
+    in property <int> quick-rate-current;
+    in property <string> quick-rate-title;
+
+    callback navigate(string);
+    callback expand(string);
+    callback search(string);
+    callback set-quick-filter(string, string);
+    callback sort(string);
+    callback select(int, bool, bool);
+    callback move-cursor(int, bool);
+    callback play(int);
+    callback command(string);
+    callback context-command(int, string);
+    callback edit-field(int, string);
+    callback rate-track(int);
+    callback quick-rate(int, int);
+    callback close-quick-rate();
+    callback change-track-tag(string, bool);
+    callback filter-inspector-tags(string);
+    callback change-form(int, string);
+    callback form-action(int);
+    callback filter-commands(string);
+    callback filter-commands-category(int);
+    callback choose-command(int);
+    callback submit-form();
+    callback cancel-form();
+    callback marker-action(bool, int, string);
+    callback dismiss-notice();
+    callback pause-notice(bool);
+    callback retry-failure(int);
+    pure callback transfer-for-track(string, int) -> data-transfer;
+    callback can-drop-on-playlist(data-transfer) -> bool;
+    callback can-reorder-track(string, data-transfer) -> bool;
+    callback drop-on-playlist(string, data-transfer);
+    callback drop-on-track(string, bool, data-transfer);
+    callback can-drop-on-deck(data-transfer, bool) -> bool;
+    callback drop-on-deck(data-transfer, bool);
+    callback playlist-command(string, string);
+}
