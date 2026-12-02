@@ -68,6 +68,16 @@ export struct CommandItem {
     category: string,
 }
 
+export struct MenuOption {
+    label: string,
+    action: string,
+    danger: bool,
+}
+
+export struct TagChipRow {
+    tags: [string],
+}
+
 export global Workspace {
     in property <[TrackRow]> tracks;
     in property <[NavigationRow]> navigation;
@@ -121,6 +131,7 @@ export global Workspace {
     in property <[string]> activity-failures;
     in-out property <bool> activity-open;
     in-out property <bool> inspector-open;
+    in-out property <bool> inspector-text-focused;
     in property <string> inspector-id;
     in property <string> inspector-title;
     in property <string> inspector-subtitle;
@@ -128,8 +139,10 @@ export global Workspace {
     in property <string> inspector-specs;
     in property <int> inspector-rating;
     in property <[string]> inspector-tags;
+    in property <[TagChipRow]> inspector-tag-rows;
     in property <[string]> inspector-tag-choices;
     in property <[string]> inspector-known-tags;
+    in property <[TagChipRow]> inspector-known-tag-rows;
     in-out property <string> inspector-tag-query;
     in-out property <bool> inspector-preparation;
     in property <image> inspector-cover;
@@ -158,8 +171,23 @@ export global Workspace {
     in property <int> quick-rate-index: -1;
     in property <int> quick-rate-current;
     in property <string> quick-rate-title;
+    in-out property <bool> menu-open;
+    in property <string> menu-title;
+    in property <[MenuOption]> menu-items;
+    in-out property <length> menu-anchor-x;
+    in-out property <length> menu-anchor-y;
+    in-out property <bool> menu-align-end;
+    in property <bool> can-go-back;
+    in property <bool> can-go-forward;
+    in property <bool> unified-titlebar;
 
     callback navigate(string);
+    callback go-back();
+    callback go-forward();
+    callback drag-window();
+    callback toggle-maximize();
+    callback choose-menu-option(int);
+    callback close-menu();
     callback expand(string);
     callback search(string);
     callback set-quick-filter(string, string);

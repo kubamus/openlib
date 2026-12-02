@@ -121,6 +121,11 @@ export component VectorIcon inherits Rectangle {
         stroke: root.tint; stroke-width: 1.4px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
         commands: "M 2.4 6.0 L 4.6 6.0 L 8.0 3.4 L 8.0 12.6 L 4.6 10.0 L 2.4 10.0 Z M 10.4 5.8 Q 11.8 8.0 10.4 10.2 M 12.4 4.0 Q 14.4 8.0 12.4 12.0";
     }
+    if root.name == "volume-muted" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.4px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+        commands: "M 2.4 6.0 L 4.6 6.0 L 8.0 3.4 L 8.0 12.6 L 4.6 10.0 L 2.4 10.0 Z M 10.6 6.0 L 14.2 9.6 M 14.2 6.0 L 10.6 9.6";
+    }
     if root.name == "alert" : Path {
         width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
         stroke: root.tint; stroke-width: 1.45px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;

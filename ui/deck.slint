@@ -76,6 +76,11 @@ export global Deck {
     in property <float> position;
     in property <float> duration;
     in property <float> volume: 0.8;
+    in-out property <float> last-volume: 0.8;
+    in-out property <bool> entry-focused;
+    in property <int> pinch-nonce;
+    in property <int> pinch-direction;
+    in property <float> pinch-anchor: 0.5;
     in property <string> elapsed: "0:00";
     in property <string> precise-elapsed: "0:00.000";
     in property <string> length: "0:00";
@@ -157,6 +162,15 @@ export global Deck {
         if (slot < 0) { return false; }
         Deck.use-pad(slot, shift, control || meta);
         return true;
+    }
+
+    public function toggle-mute() {
+        if (Deck.volume > 0.001) {
+            Deck.last-volume = Deck.volume;
+            Deck.adjust-volume(0);
+        } else {
+            Deck.adjust-volume(Deck.last-volume > 0.05 ? Deck.last-volume : 0.8);
+        }
     }
 
     public function use-pad(slot: int, shift: bool, remove: bool) {
@@ -329,7 +343,8 @@ component Waveform inherits Rectangle {
             height: 16px;
             text: tick.label;
             color: tick.downbeat ? Theme.accent : Theme.muted;
-            font-size: tick.downbeat ? 10px : 9px;
+            font-family: Theme.font-mono;
+            font-size: tick.downbeat ? 9.5px : 8.5px;
             font-weight: tick.downbeat ? 700 : 500;
             vertical-alignment: center;
         }
@@ -345,6 +360,7 @@ component Waveform inherits Rectangle {
             height: 15px;
             text: tick.label;
             color: Theme.muted;
+            font-family: Theme.font-mono;
             font-size: 9px;
             vertical-alignment: center;
         }
@@ -411,19 +427,21 @@ component Waveform inherits Rectangle {
         }
     }
 
-    // Playhead bar + top triangle pointer in Detail mode
+    // Playhead bar + top triangle pointer cleanly below bar ruler in Detail mode
     if Deck.duration > 0 && root.playhead-visible : Rectangle {
         x: clamp(root.progress * root.width - 1px, 1px, root.width - 2px);
+        y: root.detail ? 18px : 0px;
+        height: root.detail ? max(0px, root.height - 33px) : root.height;
         width: 2px;
         background: Theme.fg;
     }
     if root.detail && Deck.duration > 0 && root.playhead-visible : Path {
-        x: clamp(root.progress * root.width - 6px, 0px, root.width - 12px);
-        y: 0px;
-        width: 12px;
-        height: 8px;
+        x: clamp(root.progress * root.width - 5px, 0px, root.width - 10px);
+        y: 18px;
+        width: 10px;
+        height: 6px;
         fill: Theme.fg;
-        commands: "M 0 0 L 12 0 L 6 8 Z";
+        commands: "M 0 0 L 10 0 L 5 6 Z";
     }
 
     // Millisecond hover time preview
@@ -431,13 +449,14 @@ component Waveform inherits Rectangle {
         width: hover-time.preferred-width + 12px;
         height: 17px;
         x: clamp(pointer.mouse-x - self.width / 2, 1px, root.width - self.width - 1px);
-        y: root.detail ? 19px : 1px;
+        y: root.detail ? 22px : 1px;
         border-radius: 3px;
         background: #181817ee;
         border-width: 1px;
         border-color: Theme.line;
         hover-time := Subtle {
             text: root.format-millis(clamp(root.window-start + clamp(pointer.mouse-x / max(root.width, 1px), 0, 1) * root.window-duration, 0, Deck.duration));
+            font-family: Theme.font-mono;
             font-size: 10px;
             horizontal-alignment: center;
         }
@@ -503,10 +522,10 @@ component Waveform inherits Rectangle {
         }
         scroll-event(event) => {
             if (!root.detail || root.dragging) { return reject; }
-            if (event.modifiers.alt && event.delta-y != 0px) {
+            if ((event.modifiers.meta || event.modifiers.alt || event.modifiers.control) && event.delta-y != 0px) {
                 if (root.wheel-distance * (event.delta-y / 1px) < 0) { root.wheel-distance = 0; }
                 root.wheel-distance += event.delta-y / 1px;
-                if (abs(root.wheel-distance) >= 36) {
+                if (abs(root.wheel-distance) >= 32) {
                     root.zoomed(root.wheel-distance > 0 ? 1 : -1, clamp(self.mouse-x / root.width, 0, 1));
                     root.wheel-distance = 0;
                 }
@@ -545,6 +564,24 @@ component CueButton inherits Rectangle {
     background: root.pad.populated ?
         root.pad.color.transparentize(hit.has-hover ? 0.84 : 0.91) : hit.has-hover ? Theme.hover : Theme.well;
     clip: true;
+
+    Tooltip {
+        Rectangle {
+            background: Theme.over;
+            border-color: Theme.line-hi;
+            border-width: 1px;
+            border-radius: 5px;
+            HorizontalLayout {
+                padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
+                Text {
+                    text: root.pad.populated ?
+                        "\{root.pad.label} · \{root.pad.time-label}  (Key \{root.pad.slot + 1} · Shift: move · ⌘: clear)" :
+                        "Set hot cue \{root.pad.slot + 1} at playhead  (Key \{root.pad.slot + 1})";
+                    color: Theme.fg; font-size: 11.5px; vertical-alignment: center;
+                }
+            }
+        }
+    }
 
     // 2px top colored accent bar on populated pads (style.css:2155-2178)
     if root.pad.populated : Rectangle {
@@ -665,7 +702,13 @@ component Preparation {
     private property <float> pan-left;
     private property <float> left: root.span >= Deck.duration ? 0 : root.follow ? Deck.position - root.span / 2 : root.pan-left;
     private property <string> track: Deck.track-id;
+    private property <int> pinch-seq: Deck.pinch-nonce;
     changed track => { root.follow = true; entry.text = ""; Deck.request-detail(root.left, root.span, root.show-grid); }
+    changed pinch-seq => {
+        if (Deck.pinch-direction != 0) {
+            root.zoom(clamp(root.zoom-index + Deck.pinch-direction, 0, 6), Deck.pinch-anchor, true);
+        }
+    }
     init => {
         plot.focus-waveform();
         Deck.request-detail(root.left, root.span, root.show-grid);
@@ -707,38 +750,63 @@ component Preparation {
             spacing: 7px;
             Divider { }
             HorizontalLayout {
-                spacing: 7px;
+                spacing: 6px;
                 Text {
                     text: "Cues & beatgrid";
-                    font-size: 13px; font-weight: 650; color: Theme.fg;
+                    font-size: 12.5px; font-weight: 650; color: Theme.fg;
                     vertical-alignment: center;
                 }
+                Rectangle { width: 1px; height: 14px; y: (parent.height - 14px) / 2; background: Theme.line; }
                 Text {
                     text: Deck.precise-elapsed;
-                    font-size: 14px; font-weight: 500; color: Theme.fg;
+                    font-family: Theme.font-mono;
+                    font-size: 12.5px; font-weight: 600; color: Theme.accent;
                     vertical-alignment: center;
-                    width: 66px;
+                    width: 68px;
                 }
-                Rectangle { horizontal-stretch: 1; min-width: 8px; }
+                if Deck.ready-for-cues : HorizontalLayout {
+                    spacing: 3px;
+                    Rectangle { width: 1px; height: 14px; y: (parent.height - 14px) / 2; background: Theme.line; }
+                    ActionButton { label: "−16"; description: "Jump back 16 beats"; tooltip: "Jump back 16 beats  ⌘←"; quiet: true; horizontal-padding: 5px; min-height: 24px; preferred-height: 24px; max-height: 24px; text-size: 11px; y: (parent.height - 24px) / 2; clicked => { Deck.jump-beat(-16); } }
+                    ActionButton { label: "−4"; description: "Jump back 4 beats"; tooltip: "Jump back 4 beats  ⌥←"; quiet: true; horizontal-padding: 5px; min-height: 24px; preferred-height: 24px; max-height: 24px; text-size: 11px; y: (parent.height - 24px) / 2; clicked => { Deck.jump-beat(-4); } }
+                    ActionButton { label: "+4"; description: "Jump forward 4 beats"; tooltip: "Jump forward 4 beats  ⌥→"; quiet: true; horizontal-padding: 5px; min-height: 24px; preferred-height: 24px; max-height: 24px; text-size: 11px; y: (parent.height - 24px) / 2; clicked => { Deck.jump-beat(4); } }
+                    ActionButton { label: "+16"; description: "Jump forward 16 beats"; tooltip: "Jump forward 16 beats  ⌘→"; quiet: true; horizontal-padding: 5px; min-height: 24px; preferred-height: 24px; max-height: 24px; text-size: 11px; y: (parent.height - 24px) / 2; clicked => { Deck.jump-beat(16); } }
+                    ActionButton {
+                        label: "Snap";
+                        description: "Snap cues and loops to beatgrid (Q)";
+                        tooltip: "Snap cues & loops to beatgrid  Q";
+                        selected: Deck.snap;
+                        horizontal-padding: 7px;
+                        min-height: 24px; preferred-height: 24px; max-height: 24px;
+                        text-size: 11px;
+                        y: (parent.height - 24px) / 2;
+                        clicked => { Deck.set-snap(!Deck.snap); }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; min-width: 6px; }
                 ActionButton {
                     label: "−10 ms";
                     description: "Nudge back 10 milliseconds (Left arrow; Shift for 1 millisecond)";
-                    horizontal-padding: 8px;
+                    tooltip: "Nudge −10 ms  ←  (Shift: −1 ms)";
+                    horizontal-padding: 7px;
                     enabled: Deck.duration > 0;
                     clicked => { Deck.nudge(-0.01); }
                 }
                 ActionButton {
                     label: "+10 ms";
                     description: "Nudge forward 10 milliseconds (Right arrow; Shift for 1 millisecond)";
-                    horizontal-padding: 8px;
+                    tooltip: "Nudge +10 ms  →  (Shift: +1 ms)";
+                    horizontal-padding: 7px;
                     enabled: Deck.duration > 0;
                     clicked => { Deck.nudge(0.01); }
                 }
+                Rectangle { width: 1px; height: 14px; y: (parent.height - 14px) / 2; background: Theme.line; }
                 entry := LineEdit {
-                    width: 82px;
+                    width: 76px;
                     height: 28px;
                     accessible-label: "Exact playback position in seconds or minutes and seconds";
                     placeholder-text: "Seconds";
+                    changed has-focus => { Deck.entry-focused = self.has-focus; }
                     accepted => { Deck.seek-exact(self.text); }
                 }
                 ActionButton {
@@ -747,11 +815,11 @@ component Preparation {
                     enabled: Deck.duration > 0;
                     clicked => { Deck.seek-exact(entry.text); }
                 }
-                Rectangle { horizontal-stretch: 1; min-width: 8px; }
-                Subtle { text: "Zoom"; font-size: 12px; }
+                Rectangle { horizontal-stretch: 1; min-width: 6px; }
+                Subtle { text: "Zoom"; font-size: 11.5px; }
                 ComboBox {
                     accessible-label: "Detail waveform zoom";
-                    width: 84px;
+                    width: 82px;
                     height: 28px;
                     model: ["Full track", "32 s", "16 s", "8 s", "4 s", "2 s", "1 s"];
                     current-index: root.zoom-index;
@@ -759,7 +827,7 @@ component Preparation {
                 }
                 ComboBox {
                     accessible-label: "Waveform colors";
-                    width: 148px;
+                    width: 140px;
                     height: 28px;
                     model: ["Red, amber, ice", "Red, green, blue", "Blue, orange, white", "Lilac, cyan, white", "Blue", "Monochrome"];
                     current-index: Deck.waveform-mode;
@@ -770,8 +838,9 @@ component Preparation {
                     icon-size: 12px;
                     label: "Follow";
                     description: "Follow playhead";
+                    tooltip: "Keep playhead centered in detail waveform";
                     selected: root.follow;
-                    horizontal-padding: 8px;
+                    horizontal-padding: 7px;
                     clicked => {
                         root.pan-left = root.left;
                         root.follow = !root.follow;
@@ -782,16 +851,19 @@ component Preparation {
                     icon-size: 12px;
                     label: "Grid";
                     description: "Show beatgrid";
+                    tooltip: "Show or hide beatgrid lines";
                     selected: root.show-grid;
-                    horizontal-padding: 8px;
+                    horizontal-padding: 7px;
                     clicked => { root.show-grid = !root.show-grid; }
                 }
+                Rectangle { width: 1px; height: 14px; y: (parent.height - 14px) / 2; background: Theme.line; }
                 IconButton {
                     icon: "close";
                     icon-size: 13px;
                     description: "Close cues and grid";
+                    tooltip: "Close precision editor  Esc";
                     quiet: true;
-                    clicked => { root.dismiss(); }
+                    clicked => { Deck.entry-focused = false; root.dismiss(); }
                 }
             }
             // Unified Precision Lanes card (precision.css:141-190)
@@ -813,10 +885,26 @@ component Preparation {
                             color: Theme.fg; font-size: 11px; font-weight: 600;
                             overflow: elide; vertical-alignment: center;
                         }
+                        Text {
+                            text: "Pinch or ⌘+scroll to zoom";
+                            color: Theme.dim; font-size: 10.5px; vertical-alignment: center;
+                            horizontal-stretch: 0;
+                        }
                         if Deck.has-grid : HorizontalLayout {
-                            spacing: 6px;
-                            Text { text: "Bar"; color: Theme.accent; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                            Text { text: "Beat"; color: Theme.faint; font-size: 11px; vertical-alignment: center; }
+                            horizontal-stretch: 0;
+                            spacing: 8px;
+                            HorizontalLayout {
+                                horizontal-stretch: 0;
+                                spacing: 4px;
+                                Rectangle { width: 2px; height: 10px; y: (parent.height - 10px) / 2; background: Theme.accent; border-radius: 1px; }
+                                Text { text: "Bar"; color: Theme.muted; font-size: 10.5px; vertical-alignment: center; }
+                            }
+                            HorizontalLayout {
+                                horizontal-stretch: 0;
+                                spacing: 4px;
+                                Rectangle { width: 1px; height: 10px; y: (parent.height - 10px) / 2; background: Theme.faint; }
+                                Text { text: "Beat"; color: Theme.faint; font-size: 10.5px; vertical-alignment: center; }
+                            }
                         }
                         ActionButton {
                             label: "Set beat 1";
@@ -857,7 +945,7 @@ component Preparation {
                             font-size: 11px; vertical-alignment: center;
                         }
                         Rectangle { width: 8px; }
-                        Text { text: Deck.length; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                        Text { text: Deck.length; color: Theme.muted; font-family: Theme.font-mono; font-size: 10.5px; vertical-alignment: center; }
                     }
                     HorizontalLayout {
                         spacing: 0px;
@@ -1022,172 +1110,189 @@ export component DeckBar inherits Rectangle {
         padding-bottom: 7px;
         spacing: 5px;
 
-        // Row 1 (34px): Track info | Centered Transport (+ Prep beat-jump) | Volume + Queue + Prep
-        HorizontalLayout {
+        // Row 1 (34px): Track info (entire block clickable) | Dead-center Transport | Mute+Volume + Queue + Prep
+        Rectangle {
             height: 34px;
-            spacing: 12px;
 
-            // Left: Now Playing (takes equal flexible half so Transport stays centered!)
-            HorizontalLayout {
-                horizontal-stretch: 1;
-                min-width: 140px;
-                spacing: 9px;
-                if Deck.track-id != "" : Rectangle {
-                    width: 32px;
-                    height: 32px;
-                    y: (parent.height - 32px) / 2;
-                    accessible-role: button;
-                    accessible-label: "Inspect loaded track";
-                    accessible-enabled: !Deck.auditioning;
-                    accessible-action-default => { if (!Deck.auditioning) { Workspace.command("inspect-playing"); } }
-                    forward-focus: art-focus;
-                    TrackArt { }
-                    art-focus := FocusScope {
-                        enabled: !Deck.auditioning;
-                        key-pressed(event) => {
-                            if (event.text == " " || event.text == Key.Return) { Workspace.command("inspect-playing"); return accept; }
-                            return reject;
-                        }
-                    }
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        enabled: !Deck.auditioning;
-                        clicked => { Workspace.command("inspect-playing"); }
-                    }
-                }
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    min-width: 60px;
-                    alignment: center;
-                    spacing: 1px;
-                    Text {
-                        text: Deck.track-id == "" ? "No track loaded" : Deck.title;
-                        font-size: 13px;
-                        font-weight: 650;
-                        color: Deck.track-id == "" ? Theme.muted : Theme.fg;
-                        overflow: elide;
-                    }
-                    if Deck.track-id != "" : HorizontalLayout {
-                        spacing: 10px;
-                        alignment: start;
-                        Text {
-                            min-width: 0px;
-                            max-width: 190px;
-                            font-size: 11.5px;
-                            color: Deck.error ? Theme.danger : Theme.muted;
-                            text: Deck.error ? Deck.message : Deck.auditioning ? "Audition · " + Deck.artist : Deck.artist;
-                            overflow: elide;
-                            vertical-alignment: center;
-                            accessible-live-region: Deck.error ? assertive : off;
-                        }
-                        if Deck.bpm-label != "" && !Deck.error : Text {
-                            text: Deck.bpm-label;
-                            color: Theme.muted;
-                            font-size: 10.5px;
-                            vertical-alignment: center;
-                        }
-                        if Deck.key-label != "" && !Deck.error : Text {
-                            text: Deck.key-label;
-                            color: Theme.muted;
-                            font-size: 10.5px;
-                            vertical-alignment: center;
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                    }
-                }
-            }
-
-            // Center: Crisp vector Transport cluster (no emojis!)
-            HorizontalLayout {
-                alignment: center;
-                spacing: 8px;
-                horizontal-stretch: 0;
+            // Left: Entire Now Playing block is clickable to inspect & jump to playing track
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                height: parent.height;
+                width: max(120px, transport-cluster.x - 12px);
+                border-radius: 4px;
+                background: now-hit.has-hover && Deck.track-id != "" && !Deck.auditioning ? Theme.hover : transparent;
+                accessible-role: button;
+                accessible-label: "Inspect and reveal loaded track";
+                accessible-enabled: Deck.track-id != "" && !Deck.auditioning;
+                accessible-action-default => { if (Deck.track-id != "" && !Deck.auditioning) { Workspace.command("inspect-playing"); } }
+                forward-focus: art-focus;
                 HorizontalLayout {
-                    spacing: 4px;
-                    IconButton {
-                        icon: "prev";
-                        icon-size: 14px;
-                        description: "Previous track";
-                        quiet: true;
-                        width: 30px;
-                        min-height: 30px; preferred-height: 30px; max-height: 30px;
-                        horizontal-padding: 0px;
-                        enabled: Deck.has-previous;
-                        clicked => { Deck.step(-1); }
+                    padding-left: 2px;
+                    padding-right: 6px;
+                    spacing: 9px;
+                    if Deck.track-id != "" : TrackArt {
+                        y: (parent.height - 32px) / 2;
                     }
-                    IconButton {
-                        icon: Deck.playing ? "pause" : "play";
-                        icon-size: 14px;
-                        description: Deck.playing ? "Pause" : "Play";
-                        primary: true;
-                        width: 36px;
-                        min-height: 30px; preferred-height: 30px; max-height: 30px;
-                        horizontal-padding: 0px;
-                        enabled: Deck.track-id != "" || Deck.has-next;
-                        clicked => { Deck.toggle(); }
-                    }
-                    IconButton {
-                        icon: "next";
-                        icon-size: 14px;
-                        description: "Next track";
-                        quiet: true;
-                        width: 30px;
-                        min-height: 30px; preferred-height: 30px; max-height: 30px;
-                        horizontal-padding: 0px;
-                        enabled: Deck.has-next;
-                        clicked => { Deck.step(1); }
-                    }
-                }
-                if Deck.ready-for-cues && (Deck.prep-open || Deck.preparation-open) : HorizontalLayout {
-                    spacing: 4px;
-                    Rectangle { width: 1px; height: 18px; y: (parent.height - 18px) / 2; background: Theme.line; }
-                    ActionButton { label: "−16"; description: "Jump back 16 beats"; quiet: true; horizontal-padding: 6px; min-height: 24px; preferred-height: 24px; max-height: 24px; text-size: 11px; clicked => { Deck.jump-beat(-16); } }
-                    ActionButton { label: "−4"; description: "Jump back 4 beats"; quiet: true; horizontal-padding: 6px; min-height: 24px; preferred-height: 24px; max-height: 24px; text-size: 11px; clicked => { Deck.jump-beat(-4); } }
-                    ActionButton { label: "+4"; description: "Jump forward 4 beats"; quiet: true; horizontal-padding: 6px; min-height: 24px; preferred-height: 24px; max-height: 24px; text-size: 11px; clicked => { Deck.jump-beat(4); } }
-                    ActionButton { label: "+16"; description: "Jump forward 16 beats"; quiet: true; horizontal-padding: 6px; min-height: 24px; preferred-height: 24px; max-height: 24px; text-size: 11px; clicked => { Deck.jump-beat(16); } }
-                    ActionButton {
-                        label: "Snap";
-                        description: "Snap cues and loops to beatgrid (Q)";
-                        selected: Deck.snap;
-                        horizontal-padding: 8px;
-                        min-height: 24px; preferred-height: 24px; max-height: 24px;
-                        text-size: 11px;
-                        clicked => { Deck.set-snap(!Deck.snap); }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 60px;
+                        alignment: center;
+                        spacing: 1px;
+                        Text {
+                            text: Deck.track-id == "" ? "No track loaded" : Deck.title;
+                            font-size: 13px;
+                            font-weight: 650;
+                            color: Deck.track-id == "" ? Theme.muted : Theme.fg;
+                            overflow: elide;
+                        }
+                        if Deck.track-id != "" : HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            Text {
+                                min-width: 0px;
+                                max-width: 190px;
+                                font-size: 11.5px;
+                                color: Deck.error ? Theme.danger : Theme.muted;
+                                text: Deck.error ? Deck.message : Deck.auditioning ? "Audition · " + Deck.artist : Deck.artist;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                accessible-live-region: Deck.error ? assertive : off;
+                            }
+                            if Deck.bpm-label != "" && !Deck.error : Text {
+                                text: Deck.bpm-label;
+                                color: Theme.muted;
+                                font-family: Theme.font-mono;
+                                font-size: 10.5px;
+                                vertical-alignment: center;
+                            }
+                            if Deck.key-label != "" && !Deck.error : Text {
+                                text: Deck.key-label;
+                                color: Theme.muted;
+                                font-family: Theme.font-mono;
+                                font-size: 10.5px;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
                     }
                 }
-                if Deck.looping : IconButton {
-                    icon: "loop";
-                    icon-size: 12px;
-                    label: "LOOP";
-                    description: "Exit active loop";
-                    selected: true;
-                    min-height: 24px; preferred-height: 24px; max-height: 24px;
-                    horizontal-padding: 8px;
-                    text-size: 10.5px;
-                    clicked => { Deck.exit-loop(); }
+                art-focus := FocusScope {
+                    enabled: Deck.track-id != "" && !Deck.auditioning;
+                    key-pressed(event) => {
+                        if (event.text == " " || event.text == Key.Return) { Workspace.command("inspect-playing"); return accept; }
+                        return reject;
+                    }
+                }
+                now-hit := TouchArea {
+                    mouse-cursor: Deck.track-id != "" && !Deck.auditioning ? pointer : default;
+                    enabled: Deck.track-id != "" && !Deck.auditioning;
+                    clicked => { Workspace.command("inspect-playing"); }
+                }
+                if Deck.track-id != "" && !Deck.auditioning : Tooltip {
+                    Rectangle {
+                        background: Theme.over; border-color: Theme.line-hi; border-width: 1px; border-radius: 5px;
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
+                            Text { text: "Jump to & inspect playing track  ⌘J"; color: Theme.fg; font-size: 11.5px; }
+                        }
+                    }
                 }
             }
 
-            // Right: Inline speaker icon + Volume slider + Queue + Prep
+            // Center: Dead-center Transport cluster (never shifts when Prep/Precision toggles!)
+            transport-cluster := HorizontalLayout {
+                x: (parent.width - self.preferred-width) / 2;
+                y: 0px;
+                height: parent.height;
+                width: self.preferred-width;
+                alignment: center;
+                spacing: 4px;
+                IconButton {
+                    icon: "prev";
+                    icon-size: 14px;
+                    description: "Previous track";
+                    tooltip: "Previous track  ⌘⌥↑";
+                    quiet: true;
+                    width: 30px;
+                    min-height: 30px; preferred-height: 30px; max-height: 30px;
+                    horizontal-padding: 0px;
+                    y: (parent.height - 30px) / 2;
+                    enabled: Deck.has-previous;
+                    clicked => { Deck.step(-1); }
+                }
+                IconButton {
+                    icon: Deck.playing ? "pause" : "play";
+                    icon-size: 14px;
+                    description: Deck.playing ? "Pause" : "Play";
+                    tooltip: Deck.playing ? "Pause  Space" : "Play  Space";
+                    primary: true;
+                    width: 36px;
+                    min-height: 30px; preferred-height: 30px; max-height: 30px;
+                    horizontal-padding: 0px;
+                    y: (parent.height - 30px) / 2;
+                    enabled: Deck.track-id != "" || Deck.has-next;
+                    clicked => { Deck.toggle(); }
+                }
+                IconButton {
+                    icon: "next";
+                    icon-size: 14px;
+                    description: "Next track";
+                    tooltip: "Next track  ⌘⌥↓";
+                    quiet: true;
+                    width: 30px;
+                    min-height: 30px; preferred-height: 30px; max-height: 30px;
+                    horizontal-padding: 0px;
+                    y: (parent.height - 30px) / 2;
+                    enabled: Deck.has-next;
+                    clicked => { Deck.step(1); }
+                }
+            }
+
+            if Deck.looping : IconButton {
+                x: transport-cluster.x + transport-cluster.width + 8px;
+                y: (parent.height - 24px) / 2;
+                icon: "loop";
+                icon-size: 12px;
+                label: "LOOP";
+                description: "Exit active loop";
+                tooltip: "Exit active loop";
+                selected: true;
+                min-height: 24px; preferred-height: 24px; max-height: 24px;
+                horizontal-padding: 8px;
+                text-size: 10.5px;
+                clicked => { Deck.exit-loop(); }
+            }
+
+            // Right: Interactive Mute button + Volume slider + Queue + Prep
             HorizontalLayout {
-                horizontal-stretch: 1;
-                min-width: 170px;
+                x: parent.width - self.preferred-width;
+                y: 0px;
+                height: parent.height;
+                width: self.preferred-width;
                 alignment: end;
                 spacing: 7px;
 
                 HorizontalLayout {
-                    spacing: 6px;
+                    spacing: 4px;
                     alignment: center;
-                    VectorIcon {
-                        name: "volume";
-                        size: 14px;
-                        tint: Theme.muted;
-                        y: (parent.height - 14px) / 2;
+                    IconButton {
+                        icon: Deck.volume <= 0.001 ? "volume-muted" : "volume";
+                        icon-size: 14px;
+                        description: Deck.volume <= 0.001 ? "Unmute deck" : "Mute deck";
+                        tooltip: Deck.volume <= 0.001 ? "Unmute deck" : "Mute deck";
+                        quiet: true;
+                        width: 26px;
+                        min-height: 26px; preferred-height: 26px; max-height: 26px;
+                        horizontal-padding: 0px;
+                        y: (parent.height - 26px) / 2;
+                        clicked => { Deck.toggle-mute(); }
                     }
                     StyledSlider {
                         width: 68px;
                         y: (parent.height - 20px) / 2;
                         label: "Volume";
+                        tooltip: "Deck volume (drag or scroll)";
                         minimum: 0;
                         maximum: 1;
                         step: 0.01;
@@ -1208,6 +1313,7 @@ export component DeckBar inherits Rectangle {
                         horizontal-padding: 8px;
                         label: Deck.queue.length > 0 ? "Queue \{Deck.queue.length}" : "Queue";
                         description: Deck.queue-open ? "Hide playback queue" : "Show playback queue";
+                        tooltip: Deck.queue-open ? "Hide playback queue" : "Show playback queue";
                         clicked => {
                             Deck.queue-open = !Deck.queue-open;
                             Deck.preparation-open = false;
@@ -1219,6 +1325,7 @@ export component DeckBar inherits Rectangle {
                     y: (parent.height - 28px) / 2;
                     label: "Prep";
                     description: Deck.prep-open ? "Hide hot cue pads" : "Show hot cue pads and beat jump";
+                    tooltip: Deck.prep-open ? "Hide hot cue pads" : "Show hot cue pads (Keys 1–8) & beat jump";
                     selected: Deck.prep-open;
                     enabled: Deck.track-id != "" && !Deck.auditioning;
                     horizontal-padding: 11px;
@@ -1239,7 +1346,7 @@ export component DeckBar inherits Rectangle {
                 spacing: 8px;
                 Text {
                     text: Deck.precise-elapsed;
-                    color: Theme.fg; font-size: 11px; vertical-alignment: center;
+                    color: Theme.fg; font-family: Theme.font-mono; font-size: 10.5px; vertical-alignment: center;
                 }
                 if Deck.nearby-cue != "" : Text {
                     text: Deck.nearby-cue;
@@ -1247,9 +1354,28 @@ export component DeckBar inherits Rectangle {
                     overflow: elide;
                 }
                 Rectangle { horizontal-stretch: 1; }
+                if Deck.ready-for-cues && Deck.prep-open : HorizontalLayout {
+                    spacing: 3px;
+                    ActionButton { label: "−16"; description: "Jump back 16 beats"; tooltip: "Jump back 16 beats  ⌘←"; quiet: true; horizontal-padding: 5px; min-height: 20px; preferred-height: 20px; max-height: 20px; text-size: 10.5px; clicked => { Deck.jump-beat(-16); } }
+                    ActionButton { label: "−4"; description: "Jump back 4 beats"; tooltip: "Jump back 4 beats  ⌥←"; quiet: true; horizontal-padding: 5px; min-height: 20px; preferred-height: 20px; max-height: 20px; text-size: 10.5px; clicked => { Deck.jump-beat(-4); } }
+                    ActionButton { label: "+4"; description: "Jump forward 4 beats"; tooltip: "Jump forward 4 beats  ⌥→"; quiet: true; horizontal-padding: 5px; min-height: 20px; preferred-height: 20px; max-height: 20px; text-size: 10.5px; clicked => { Deck.jump-beat(4); } }
+                    ActionButton { label: "+16"; description: "Jump forward 16 beats"; tooltip: "Jump forward 16 beats  ⌘→"; quiet: true; horizontal-padding: 5px; min-height: 20px; preferred-height: 20px; max-height: 20px; text-size: 10.5px; clicked => { Deck.jump-beat(16); } }
+                    ActionButton {
+                        label: "Snap";
+                        description: "Snap cues and loops to beatgrid (Q)";
+                        tooltip: "Snap cues & loops to beatgrid  Q";
+                        selected: Deck.snap;
+                        horizontal-padding: 7px;
+                        min-height: 20px; preferred-height: 20px; max-height: 20px;
+                        text-size: 10.5px;
+                        clicked => { Deck.set-snap(!Deck.snap); }
+                    }
+                    Rectangle { width: 1px; height: 12px; y: (parent.height - 12px) / 2; background: Theme.line; }
+                }
                 ActionButton {
                     label: "Edit cues & grid";
                     description: "Open detailed cues and beatgrid waveform editor";
+                    tooltip: "Open precision cues & beatgrid editor";
                     quiet: true;
                     min-height: 20px; preferred-height: 20px; max-height: 20px;
                     horizontal-padding: 7px;
@@ -1262,7 +1388,7 @@ export component DeckBar inherits Rectangle {
                 }
                 Text {
                     text: Deck.length;
-                    color: Theme.muted; font-size: 11px; vertical-alignment: center;
+                    color: Theme.muted; font-family: Theme.font-mono; font-size: 10.5px; vertical-alignment: center;
                 }
             }
         }

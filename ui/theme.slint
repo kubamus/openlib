@@ -1,7 +1,10 @@
+import "fonts/DMSans.ttf";
 import { VectorIcon } from "icons.slint";
 export { VectorIcon } from "icons.slint";
 
 export global Theme {
+    out property <string> font-sans: "DM Sans";
+    out property <string> font-mono: "Menlo";
     out property <brush> base: #1b1c1e;
     out property <brush> smoke: #212224;
     out property <brush> panel: #212224;
@@ -75,6 +78,7 @@ export component VinylSleeve inherits Rectangle {
 export component ActionButton inherits Rectangle {
     in property <string> label;
     in property <string> description: root.label;
+    in property <string> tooltip;
     in property <bool> primary;
     in property <bool> danger;
     in property <bool> selected;
@@ -141,12 +145,26 @@ export component ActionButton inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked-by-mouse = true; root.clicked(); }
     }
+
+    if root.tooltip != "" : Tooltip {
+        Rectangle {
+            background: Theme.over;
+            border-color: Theme.line-hi;
+            border-width: 1px;
+            border-radius: 5px;
+            HorizontalLayout {
+                padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
+                Text { text: root.tooltip; color: Theme.fg; font-size: 11.5px; vertical-alignment: center; }
+            }
+        }
+    }
 }
 
 export component IconButton inherits Rectangle {
     in property <string> icon;
     in property <string> label;
     in property <string> description: root.label;
+    in property <string> tooltip;
     in property <bool> primary;
     in property <bool> danger;
     in property <bool> selected;
@@ -223,6 +241,19 @@ export component IconButton inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked-by-mouse = true; root.clicked(); }
     }
+
+    if root.tooltip != "" : Tooltip {
+        Rectangle {
+            background: Theme.over;
+            border-color: Theme.line-hi;
+            border-width: 1px;
+            border-radius: 5px;
+            HorizontalLayout {
+                padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
+                Text { text: root.tooltip; color: Theme.fg; font-size: 11.5px; vertical-alignment: center; }
+            }
+        }
+    }
 }
 
 export component StyledSlider inherits Rectangle {
@@ -231,6 +262,7 @@ export component StyledSlider inherits Rectangle {
     in property <float> maximum: 1.0;
     in property <float> step: 0.01;
     in property <string> label: "Slider";
+    in property <string> tooltip;
     callback changed-value(float);
     private property <float> fraction: clamp((root.value - root.minimum) / max(root.maximum - root.minimum, 0.0001), 0, 1);
 
@@ -319,6 +351,110 @@ export component StyledSlider inherits Rectangle {
                 root.update-from(self.mouse-x);
             }
         }
+        scroll-event(event) => {
+            let delta = abs(event.delta-y) >= abs(event.delta-x) ? (event.delta-y / 1px) : (event.delta-x / 1px);
+            if (delta != 0) {
+                let change = clamp(delta * 0.0025, -0.08, 0.08);
+                let next = clamp(root.value + change * (root.maximum - root.minimum), root.minimum, root.maximum);
+                let snapped = round(next / root.step) * root.step;
+                root.value = clamp(snapped, root.minimum, root.maximum);
+                root.changed-value(root.value);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if root.tooltip != "" : Tooltip {
+        Rectangle {
+            background: Theme.over;
+            border-color: Theme.line-hi;
+            border-width: 1px;
+            border-radius: 5px;
+            HorizontalLayout {
+                padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
+                Text { text: root.tooltip; color: Theme.fg; font-size: 11.5px; vertical-alignment: center; }
+            }
+        }
+    }
+}
+
+export component StyledCheckBox inherits Rectangle {
+    in-out property <bool> checked;
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback toggled();
+    private property <bool> keyboard-focus: focus.has-focus && !root.clicked-by-mouse;
+    private property <bool> clicked-by-mouse;
+
+    function flip() {
+        if (!root.enabled) { return; }
+        root.checked = !root.checked;
+        root.toggled();
+    }
+
+    min-height: 24px;
+    border-radius: 4px;
+    opacity: root.enabled ? 1.0 : 0.45;
+    background: root.keyboard-focus ? #e2b77e14 : transparent;
+    border-width: root.keyboard-focus ? 1px : 0px;
+    border-color: Theme.accent-border;
+    forward-focus: focus;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.flip(); }
+
+    HorizontalLayout {
+        padding-left: 2px;
+        padding-right: 4px;
+        spacing: 8px;
+        alignment: start;
+
+        Rectangle {
+            width: 15px;
+            height: 15px;
+            y: (parent.height - 15px) / 2;
+            border-radius: 3px;
+            border-width: 1px;
+            border-color: root.checked || hit.has-hover || root.keyboard-focus ? Theme.accent : #6b6b68;
+            background: root.checked ? Theme.accent : hit.has-hover ? Theme.surface : transparent;
+            animate background { duration: 110ms; }
+            if root.checked : VectorIcon {
+                x: 1.5px;
+                y: 1.5px;
+                size: 12px;
+                name: "check";
+                tint: Theme.ink;
+            }
+        }
+        if root.text != "" : Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.text;
+            color: hit.has-hover ? Theme.fg : Theme.fg.transparentize(0.08);
+            font-size: 13px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        changed has-focus => { if (!self.has-focus) { root.clicked-by-mouse = false; } }
+        key-pressed(event) => {
+            root.clicked-by-mouse = false;
+            if (event.text == " " || event.text == Key.Return) { root.flip(); return accept; }
+            return reject;
+        }
+    }
+
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked-by-mouse = true; root.flip(); }
     }
 }
 

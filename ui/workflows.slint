@@ -1,5 +1,5 @@
-import { CheckBox, ComboBox, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
-import { ActionButton, IconButton, Theme } from "theme.slint";
+import { ComboBox, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+import { ActionButton, IconButton, StyledCheckBox, Theme } from "theme.slint";
 import { Deck } from "deck.slint";
 
 export struct WorkflowField {
@@ -96,7 +96,7 @@ component WorkflowInput inherits VerticalLayout {
         font-size: 13px;
         font-weight: 600;
     }
-    if root.field.toggle: CheckBox {
+    if root.field.toggle: StyledCheckBox {
         text: root.field.label;
         checked: root.field.checked;
         enabled: !Workflows.busy;
@@ -206,7 +206,7 @@ component WorkflowResult inherits Rectangle {
             spacing: 8px;
             VerticalLayout {
                 spacing: 4px;
-                if root.item.selectable: CheckBox {
+                if root.item.selectable: StyledCheckBox {
                     text: root.item.title;
                     checked: root.item.selected;
                     enabled: !Workflows.busy;

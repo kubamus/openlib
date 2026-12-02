@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, DataTransfer};
 
 use super::{
-    MainWindow, Workspace,
+    Deck, MainWindow, Workspace,
     workspace::{Controller, array, manual, string},
 };
 
@@ -60,14 +60,11 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
         }
     });
     let this = controller.clone();
-    workspace.on_can_drop_on_deck(move |data, queue| {
+    workspace.on_can_drop_on_deck(move |data, _queue| {
         let Some(drag) = track_drag(&data) else {
             return false;
         };
         let ids = resolved_ids(&this, &drag);
-        if !queue && ids.len() != 1 {
-            return false;
-        }
         let state = this.state().borrow();
         ids.iter().any(|id| {
             state
@@ -86,7 +83,7 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
         };
         let ids = resolved_ids(&this, &drag);
         let state = this.state().borrow();
-        if queue {
+        if queue || ids.len() > 1 {
             playback.enqueue(
                 ids.iter().filter_map(|id| state.catalog.track(id)),
                 false,
@@ -150,14 +147,70 @@ fn update_drop_destination(ui: &MainWindow, controller: &Controller) {
 }
 
 pub(super) fn install_file_drop(ui: &MainWindow, controller: &Controller) -> Rc<slint::Timer> {
-    use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+    use std::cell::Cell;
+
+    use slint::winit_030::{
+        EventResult, WinitWindowAccessor,
+        winit::event::{TouchPhase, WindowEvent},
+    };
+
+    let chrome_installed = Rc::new(Cell::new(install_macos_chrome(ui)));
+    let chrome_ref = Rc::clone(&chrome_installed);
+
+    let weak_drag = ui.as_weak();
+    ui.global::<Workspace>().on_drag_window(move || {
+        if let Some(ui) = weak_drag.upgrade() {
+            let _ = ui.window().with_winit_window(|native| {
+                let _ = native.drag_window();
+            });
+        }
+    });
+    let weak_max = ui.as_weak();
+    ui.global::<Workspace>().on_toggle_maximize(move || {
+        if let Some(ui) = weak_max.upgrade() {
+            let _ = ui.window().with_winit_window(|native| {
+                native.set_maximized(!native.is_maximized());
+            });
+        }
+    });
 
     let timer = Rc::new(slint::Timer::default());
     let timer_ref = Rc::clone(&timer);
     let weak = ui.as_weak();
     let controller = controller.clone();
+    let pinch_accum = Rc::new(Cell::new(0.0_f64));
+    let pinch_accum_ref = Rc::clone(&pinch_accum);
     ui.window().on_winit_window_event(move |_, event| {
+        if !chrome_ref.get()
+            && let Some(ui) = weak.upgrade()
+            && install_macos_chrome(&ui)
+        {
+            chrome_ref.set(true);
+        }
         match event {
+            WindowEvent::PinchGesture { delta, phase, .. } => {
+                if matches!(phase, TouchPhase::Started | TouchPhase::Ended | TouchPhase::Cancelled) {
+                    pinch_accum_ref.set(0.0);
+                }
+                if let Some(ui) = weak.upgrade() {
+                    let deck = ui.global::<Deck>();
+                    if deck.get_preparation_open() && !deck.get_track_id().is_empty() {
+                        let next = pinch_accum_ref.get() + *delta;
+                        if next.abs() >= 0.08 {
+                            let direction = if next > 0.0 { 1 } else { -1 };
+                            pinch_accum_ref.set(0.0);
+                            let anchor = pointer_fraction(&ui).unwrap_or(0.5);
+                            deck.set_pinch_anchor(anchor);
+                            deck.set_pinch_direction(direction);
+                            deck.set_pinch_nonce(deck.get_pinch_nonce().wrapping_add(1));
+                        } else {
+                            pinch_accum_ref.set(next);
+                        }
+                        return EventResult::PreventDefault;
+                    }
+                }
+                return EventResult::Propagate;
+            }
             WindowEvent::HoveredFile(_) => {
                 controller.drag_state(true);
                 if let Some(ui) = weak.upgrade() {
@@ -201,6 +254,60 @@ pub(super) fn install_file_drop(ui: &MainWindow, controller: &Controller) -> Rc<
         EventResult::PreventDefault
     });
     timer
+}
+
+fn install_macos_chrome(ui: &MainWindow) -> bool {
+    use objc2_app_kit::{NSView, NSWindowStyleMask, NSWindowTitleVisibility};
+    use slint::winit_030::{
+        WinitWindowAccessor,
+        winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
+    };
+
+    let applied = ui
+        .window()
+        .with_winit_window(|native| {
+            let handle = native.window_handle().ok()?;
+            let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
+                return None;
+            };
+            let view = unsafe { &*raw.ns_view.as_ptr().cast::<NSView>() };
+            let window = view.window()?;
+            let mask = window.styleMask();
+            window.setStyleMask(mask | NSWindowStyleMask::FullSizeContentView);
+            window.setTitlebarAppearsTransparent(true);
+            window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+            Some(true)
+        })
+        .flatten()
+        .unwrap_or(false);
+    if applied {
+        ui.global::<Workspace>().set_unified_titlebar(true);
+    }
+    applied
+}
+
+fn pointer_fraction(ui: &MainWindow) -> Option<f32> {
+    use objc2_app_kit::NSView;
+    use slint::winit_030::{
+        WinitWindowAccessor,
+        winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
+    };
+
+    ui.window()
+        .with_winit_window(|native| {
+            let handle = native.window_handle().ok()?;
+            let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
+                return None;
+            };
+            let view = unsafe { &*raw.ns_view.as_ptr().cast::<NSView>() };
+            let window = view.window()?;
+            let position =
+                view.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
+            let bounds = view.bounds();
+            let width = bounds.size.width.max(1.0);
+            Some(((position.x - bounds.origin.x) / width).clamp(0.0, 1.0) as f32)
+        })
+        .flatten()
 }
 
 fn file_destination(ui: &MainWindow) -> String {

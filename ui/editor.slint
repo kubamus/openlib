@@ -1,17 +1,19 @@
-import { LineEdit, ScrollView, ListView, ComboBox, CheckBox, TextEdit } from "std-widgets.slint";
-import { Theme, ActionButton, IconButton, Divider, Subtle, VectorIcon, VinylSleeve } from "theme.slint";
+import { LineEdit, ScrollView, ListView, ComboBox, TextEdit } from "std-widgets.slint";
+import { Theme, ActionButton, IconButton, StyledCheckBox, Divider, Subtle, VectorIcon, VinylSleeve } from "theme.slint";
 import { Workspace, EditorField, CommandItem } from "workspace-data.slint";
 
 component Field inherits VerticalLayout {
     in property <EditorField> field;
     callback edited(string);
     callback submitted();
+    callback focus-changed(bool);
     min-width: 0px;
+    preferred-width: 0px;
     spacing: 4px;
     height: root.field.toggle ? 28px : root.field.label == "Comment" ? 88px : 52px;
 
     if !root.field.toggle : Text { text: root.field.label; color: Theme.muted; font-size: 11.5px; font-weight: 500; overflow: elide; }
-    if root.field.toggle : CheckBox {
+    if root.field.toggle : StyledCheckBox {
         text: root.field.label;
         checked: root.field.value == "true";
         toggled => { root.edited(self.checked ? "true" : "false"); }
@@ -21,6 +23,7 @@ component Field inherits VerticalLayout {
         text: root.field.value;
         min-width: 0px;
         height: 66px;
+        changed has-focus => { root.focus-changed(self.has-focus); }
         edited(value) => { root.edited(value); }
     }
     if !root.field.toggle && root.field.options.length == 0 && root.field.label != "Comment" : LineEdit {
@@ -29,6 +32,7 @@ component Field inherits VerticalLayout {
         placeholder-text: root.field.placeholder;
         min-width: 0px;
         height: 29px;
+        changed has-focus => { root.focus-changed(self.has-focus); }
         edited(value) => { root.edited(value); }
         accepted => { root.submitted(); }
     }
@@ -46,6 +50,13 @@ export component Inspector inherits Rectangle {
     background: Theme.smoke;
     property <bool> preparation <=> Workspace.inspector-preparation;
     property <bool> changed-track: Workspace.inspector-id != "";
+    private property <int> focused-inputs;
+    changed preparation => { root.focused-inputs = 0; Workspace.inspector-text-focused = false; }
+    changed changed-track => { if (!root.changed-track) { root.focused-inputs = 0; Workspace.inspector-text-focused = false; } }
+    function note-focus(focused: bool) {
+        root.focused-inputs = max(0, root.focused-inputs + (focused ? 1 : -1));
+        Workspace.inspector-text-focused = root.focused-inputs > 0;
+    }
     private property <string> rating-meaning:
         Workspace.inspector-rating == 1 ? "1 / 5 · Chill" :
         Workspace.inspector-rating == 2 ? "2 / 5 · Warmup" :
@@ -58,8 +69,6 @@ export component Inspector inherits Rectangle {
     FocusScope {
         key-pressed(event) => {
             if (event.text == Key.Escape) { Workspace.command("close-inspector"); return accept; }
-            if (event.modifiers.control && (event.text == "z" || event.text == "Z")) { return accept; }
-            if (!event.modifiers.control && !event.modifiers.meta && !event.modifiers.alt && event.text != "") { return accept; }
             return reject;
         }
         VerticalLayout {
@@ -73,6 +82,7 @@ export component Inspector inherits Rectangle {
                 IconButton {
                     icon: "close"; icon-size: 12px;
                     description: "Close track details";
+                    tooltip: "Close Track details  Esc";
                     quiet: true;
                     width: 24px;
                     min-height: 24px; preferred-height: 24px; max-height: 24px;
@@ -123,29 +133,34 @@ export component Inspector inherits Rectangle {
                             spacing: 5px;
                             ActionButton {
                                 label: "Load"; description: "Load in deck";
+                                tooltip: "Load track onto deck paused";
+                                horizontal-stretch: 1;
                                 min-height: 26px; preferred-height: 26px; max-height: 26px;
-                                horizontal-padding: 8px; text-size: 11.5px;
+                                horizontal-padding: 6px; text-size: 11.5px;
                                 enabled: !Workspace.inspector-missing;
                                 clicked => { Workspace.command("load-deck"); }
                             }
                             ActionButton {
                                 label: "Analyze";
+                                tooltip: "Analyze BPM, key, beatgrid & waveform";
+                                horizontal-stretch: 1;
                                 min-height: 26px; preferred-height: 26px; max-height: 26px;
-                                horizontal-padding: 8px; text-size: 11.5px;
+                                horizontal-padding: 6px; text-size: 11.5px;
                                 enabled: !Workspace.inspector-missing;
                                 clicked => { Workspace.command("analyze-inspected"); }
                             }
                             ActionButton {
                                 label: "Spectrogram";
-                                min-height: 26px; preferred-height: 26px; max-height: 26px;
-                                horizontal-padding: 8px; text-size: 11.5px;
+                                tooltip: "Inspect frequency spectrum & audio quality";
                                 horizontal-stretch: 1;
+                                min-height: 26px; preferred-height: 26px; max-height: 26px;
+                                horizontal-padding: 6px; text-size: 11.5px;
                                 enabled: !Workspace.inspector-missing;
                                 clicked => { Workspace.command("spectrogram"); }
                             }
                         }
 
-                        // Section divider + Metadata / Cues & grid switch with Saved/Unsaved pill
+                        // Section divider + Metadata / Cues & grid switch with quiet Saved / amber Unsaved / red Error pill
                         Rectangle { height: 1px; background: #ffffff12; }
                         HorizontalLayout {
                             spacing: 6px;
@@ -167,17 +182,21 @@ export component Inspector inherits Rectangle {
                             }
                             Rectangle { horizontal-stretch: 1; }
                             Rectangle {
-                                width: save-badge.preferred-width + 14px;
+                                width: save-badge.preferred-width + 12px;
                                 height: 19px;
                                 y: (parent.height - 19px) / 2;
                                 border-radius: 9.5px;
-                                background: Workspace.inspector-error != "" ? Theme.danger-surface : Theme.accent-dim;
+                                background: Workspace.inspector-error != "" ? Theme.danger-surface :
+                                    Workspace.inspector-dirty ? Theme.accent-dim : transparent;
                                 border-width: 1px;
-                                border-color: Workspace.inspector-error != "" ? Theme.danger : Theme.accent-border;
+                                border-color: Workspace.inspector-error != "" ? Theme.danger :
+                                    Workspace.inspector-dirty ? Theme.accent-border : Theme.line;
                                 save-badge := Text {
                                     text: Workspace.inspector-error != "" ? "Error" : Workspace.inspector-dirty ? "Unsaved" : "Saved";
-                                    color: Workspace.inspector-error != "" ? Theme.danger : Theme.accent;
-                                    font-size: 10.5px; font-weight: 600;
+                                    color: Workspace.inspector-error != "" ? Theme.danger :
+                                        Workspace.inspector-dirty ? Theme.accent : Theme.faint;
+                                    font-size: 10.5px;
+                                    font-weight: Workspace.inspector-dirty || Workspace.inspector-error != "" ? 600 : 500;
                                     width: 100%; height: 100%;
                                     horizontal-alignment: center; vertical-alignment: center;
                                 }
@@ -189,16 +208,16 @@ export component Inspector inherits Rectangle {
                             // Legacy field order: Title -> Artist+Genre -> BPM+Key -> Rating -> Tags -> Album -> Comment
                             if Workspace.metadata.length >= 9 : VerticalLayout {
                                 spacing: 8px;
-                                Field { field: Workspace.metadata[0]; edited(v) => { Workspace.edit-field(0, v); } }
+                                Field { field: Workspace.metadata[0]; edited(v) => { Workspace.edit-field(0, v); } focus-changed(f) => { root.note-focus(f); } }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Field { horizontal-stretch: 1; field: Workspace.metadata[1]; edited(v) => { Workspace.edit-field(1, v); } }
-                                    Field { horizontal-stretch: 1; field: Workspace.metadata[3]; edited(v) => { Workspace.edit-field(3, v); } }
+                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[1]; edited(v) => { Workspace.edit-field(1, v); } focus-changed(f) => { root.note-focus(f); } }
+                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[3]; edited(v) => { Workspace.edit-field(3, v); } focus-changed(f) => { root.note-focus(f); } }
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Field { horizontal-stretch: 1; field: Workspace.metadata[4]; edited(v) => { Workspace.edit-field(4, v); } }
-                                    Field { horizontal-stretch: 1; field: Workspace.metadata[5]; edited(v) => { Workspace.edit-field(5, v); } }
+                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[4]; edited(v) => { Workspace.edit-field(4, v); } focus-changed(f) => { root.note-focus(f); } }
+                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[5]; edited(v) => { Workspace.edit-field(5, v); } focus-changed(f) => { root.note-focus(f); } }
                                 }
                             }
 
@@ -257,6 +276,7 @@ export component Inspector inherits Rectangle {
                                         height: 28px;
                                         placeholder-text: "Search or add a tag…";
                                         text <=> Workspace.inspector-tag-query;
+                                        changed has-focus => { root.note-focus(self.has-focus); }
                                         edited(value) => { Workspace.filter-inspector-tags(value); }
                                         accepted => {
                                             if (Workspace.inspector-tag-query != "") {
@@ -279,46 +299,64 @@ export component Inspector inherits Rectangle {
                                         }
                                     }
                                 }
-                                if Workspace.inspector-tags.length > 0 : FlexboxLayout {
+                                if Workspace.inspector-tag-rows.length > 0 : VerticalLayout {
                                     spacing: 4px;
-                                    for tag in Workspace.inspector-tags : IconButton {
-                                        icon: "close"; icon-size: 10px;
-                                        label: tag; description: "Remove tag " + tag;
-                                        selected: true;
-                                        min-height: 24px; preferred-height: 24px; max-height: 24px;
-                                        horizontal-padding: 7px; text-size: 11.5px;
-                                        max-width: 240px; min-width: 0px;
-                                        clicked => { Workspace.change-track-tag(tag, false); }
+                                    for row in Workspace.inspector-tag-rows : HorizontalLayout {
+                                        height: 24px;
+                                        spacing: 4px;
+                                        alignment: start;
+                                        for tag in row.tags : IconButton {
+                                            icon: "close"; icon-size: 10px;
+                                            label: tag; description: "Remove tag " + tag;
+                                            selected: true;
+                                            min-height: 24px; preferred-height: 24px; max-height: 24px;
+                                            horizontal-padding: 7px; text-size: 11.5px;
+                                            max-width: 240px; min-width: 0px;
+                                            clicked => { Workspace.change-track-tag(tag, false); }
+                                        }
                                     }
                                 }
-                                if Workspace.inspector-known-tags.length > 0 : FlexboxLayout {
-                                    spacing: 4px;
-                                    for tag in Workspace.inspector-known-tags : IconButton {
-                                        icon: "plus"; icon-size: 10px;
-                                        label: tag; description: "Add tag " + tag;
-                                        quiet: true;
-                                        min-height: 23px; preferred-height: 23px; max-height: 23px;
-                                        horizontal-padding: 7px; text-size: 11.5px;
-                                        max-width: 240px; min-width: 0px;
-                                        clicked => { Workspace.change-track-tag(tag, true); }
+                                if Workspace.inspector-known-tag-rows.length > 0 : Rectangle {
+                                    height: min(Workspace.inspector-known-tag-rows.length * 28px + 10px, 122px);
+                                    border-radius: 5px;
+                                    border-width: 1px;
+                                    border-color: Theme.line;
+                                    background: Theme.well;
+                                    clip: true;
+                                    ScrollView {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        content-width: self.width - 8px;
+                                        horizontal-scrollbar-policy: always-off;
+                                        VerticalLayout {
+                                            width: parent.width;
+                                            padding: 6px;
+                                            spacing: 4px;
+                                            for row in Workspace.inspector-known-tag-rows : HorizontalLayout {
+                                                height: 24px;
+                                                spacing: 4px;
+                                                alignment: start;
+                                                for tag in row.tags : IconButton {
+                                                    icon: "plus"; icon-size: 10px;
+                                                    label: tag; description: "Add tag " + tag;
+                                                    min-height: 24px; preferred-height: 24px; max-height: 24px;
+                                                    horizontal-padding: 7px; text-size: 11px;
+                                                    max-width: 224px; min-width: 0px;
+                                                    clicked => { Workspace.change-track-tag(tag, true); }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
 
                             if Workspace.metadata.length >= 9 : VerticalLayout {
                                 spacing: 8px;
-                                Field { field: Workspace.metadata[2]; edited(v) => { Workspace.edit-field(2, v); } }
-                                Field { field: Workspace.metadata[8]; edited(v) => { Workspace.edit-field(8, v); } }
-                            }
-                            for field[index] in Workspace.metadata : Rectangle {
-                                height: index >= 9 ? 52px : 0px;
-                                if index >= 9 : Field {
-                                    field: field;
-                                    edited(value) => { Workspace.edit-field(index, value); }
-                                }
+                                Field { field: Workspace.metadata[2]; edited(v) => { Workspace.edit-field(2, v); } focus-changed(f) => { root.note-focus(f); } }
+                                Field { field: Workspace.metadata[8]; edited(v) => { Workspace.edit-field(8, v); } focus-changed(f) => { root.note-focus(f); } }
                             }
 
-                            HorizontalLayout {
+                            if Workspace.inspector-dirty || Workspace.inspector-error != "" : HorizontalLayout {
                                 spacing: 6px;
                                 ActionButton {
                                     label: "Save now";
@@ -326,7 +364,7 @@ export component Inspector inherits Rectangle {
                                     enabled: Workspace.inspector-dirty && !Workspace.busy;
                                     clicked => { Workspace.command("save-metadata"); }
                                 }
-                                if Workspace.inspector-dirty || Workspace.inspector-error != "" : ActionButton {
+                                ActionButton {
                                     label: "Revert"; quiet: true;
                                     clicked => { Workspace.command("revert-metadata"); }
                                 }
@@ -336,7 +374,8 @@ export component Inspector inherits Rectangle {
                             if Workspace.inspector-specs != "" : Text {
                                 text: Workspace.inspector-missing ? "Missing audio file" : Workspace.inspector-specs;
                                 color: Workspace.inspector-missing ? Theme.danger : Theme.muted;
-                                font-size: 11.5px;
+                                font-family: Theme.font-mono;
+                                font-size: 11px;
                             }
                             if Workspace.inspector-path != "" : Text {
                                 text: Workspace.inspector-path;

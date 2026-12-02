@@ -1,5 +1,5 @@
-import { CheckBox, ListView } from "std-widgets.slint";
-import { Theme, ActionButton, IconButton, Divider, Subtle, VectorIcon } from "theme.slint";
+import { ListView } from "std-widgets.slint";
+import { Theme, ActionButton, IconButton, StyledCheckBox, Divider, Subtle, VectorIcon } from "theme.slint";
 
 export struct TrackColumn {
     id: string,
@@ -36,6 +36,7 @@ export global TableLayout {
     pure callback drag-column(string) -> data-transfer;
     callback can-drop-column(string, data-transfer) -> bool;
     callback drop-column(string, bool, data-transfer);
+    callback reorder-header-column(string, bool, data-transfer);
     callback resize-column(string, length);
     callback viewport-changed(int, int);
     callback deselect-visible();
@@ -73,7 +74,7 @@ export component TrackColumnEditor inherits Rectangle {
                     color: Theme.muted;
                     font-size: 13px;
                 }
-                density := CheckBox {
+                density := StyledCheckBox {
                     text: "Compact rows";
                     checked: TableLayout.compact;
                     toggled => { TableLayout.set-compact(self.checked); }
@@ -88,10 +89,12 @@ export component TrackColumnEditor inherits Rectangle {
                         HorizontalLayout {
                             padding-left: 8px; padding-right: 8px;
                             spacing: 6px;
-                            CheckBox {
+                            StyledCheckBox {
                                 text: option.label;
                                 checked: option.shown;
                                 horizontal-stretch: 1;
+                                y: (parent.height - 24px) / 2;
+                                height: 24px;
                                 toggled => { TableLayout.set-visible(option.id, self.checked); }
                             }
                             IconButton {
@@ -99,6 +102,7 @@ export component TrackColumnEditor inherits Rectangle {
                                 description: "Move " + option.label + " up";
                                 enabled: index > 0;
                                 quiet: true;
+                                y: (parent.height - 28px) / 2;
                                 clicked => { TableLayout.move-column(index, -1); }
                             }
                             IconButton {
@@ -106,6 +110,7 @@ export component TrackColumnEditor inherits Rectangle {
                                 description: "Move " + option.label + " down";
                                 enabled: index + 1 < TableLayout.options.length;
                                 quiet: true;
+                                y: (parent.height - 28px) / 2;
                                 clicked => { TableLayout.move-column(index, 1); }
                             }
                             Rectangle {

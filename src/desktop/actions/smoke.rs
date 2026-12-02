@@ -277,10 +277,123 @@ pub(in crate::desktop) fn run_smoke(
                         )?;
                     }
                     deck.set_preparation_open(false);
-                    view.invoke_command("spectrogram".into());
+                    // Verify quick-filter prep reset ("Any prep status") clears active filters
+                    view.invoke_set_quick_filter("prep".into(), "Has cues".into());
+                    ensure!(view.get_filters_active(), "Prep filter did not activate.");
+                    view.invoke_set_quick_filter("prep".into(), "Any prep status".into());
+                    ensure!(
+                        !view.get_filters_active(),
+                        "Resetting prep filter to 'Any prep status' left filters active."
+                    );
+                    // Verify anchored menu opens and closes cleanly (not command palette modal)
+                    view.invoke_command("import-options".into());
+                    ensure!(
+                        view.get_menu_open() && view.get_menu_items().row_count() >= 4,
+                        "Import options anchored menu did not open."
+                    );
+                    view.invoke_close_menu();
+                    ensure!(!view.get_menu_open(), "Anchored menu did not close.");
+                    // Verify deck mute/unmute round-trip
+                    let prev_vol = deck.get_volume();
+                    deck.invoke_toggle_mute();
+                    ensure!(deck.get_volume() <= 0.001, "Deck did not mute.");
+                    deck.invoke_toggle_mute();
+                    ensure!(
+                        (deck.get_volume() - prev_vol).abs() < 0.05,
+                        "Deck did not restore previous volume after unmute."
+                    );
+                    // Verify workflow aliases open the actual target screens (not Library tools fallback)
+                    view.invoke_command("workflow:mixable".into());
                     phase.set(14);
                 }
-                14 => {
+                14 if workflows.get_open() && !workflows.get_busy() => {
+                    ensure!(
+                        workflows.get_title() == "Find mixable tracks",
+                        "workflow:mixable opened '{}' instead of Find mixable tracks.",
+                        workflows.get_title()
+                    );
+                    workflows.invoke_close();
+                    view.invoke_command("workflow:file-tags".into());
+                    phase.set(15);
+                }
+                15 if workflows.get_open() && !workflows.get_busy() => {
+                    ensure!(
+                        workflows.get_title() == "Write audio tags",
+                        "workflow:file-tags opened '{}' instead of Write audio tags.",
+                        workflows.get_title()
+                    );
+                    workflows.invoke_close();
+                    // Verify inline rating + Inspector setTrackTag assignment with many library tags
+                    for tag in [
+                        "Booty Shake",
+                        "Club Classics",
+                        "Disco Polo",
+                        "EDM",
+                        "Emotional",
+                        "Funny",
+                        "Group Dance",
+                        "Hands Up",
+                        "Oldschool Hip-Hop",
+                        "Party Rap",
+                        "Pogo",
+                        "Sexy",
+                        "Singalong",
+                        "Street Rap",
+                        "Summer",
+                        "Vixa",
+                    ] {
+                        let _ = backend.run("createTag", json!({"name": tag}));
+                    }
+                    view.invoke_select(0, false, false);
+                    view.invoke_command("inspect".into());
+                    view.invoke_quick_rate(0, 4);
+                    view.invoke_change_track_tag("Party Rap".into(), true);
+                    phase.set(16);
+                }
+                16 if !view.get_busy() => {
+                    let track = backend.run("getTrack", json!({"id": target.borrow().as_str()}))?;
+                    let has_tag = track["tags"]
+                        .as_array()
+                        .is_some_and(|tags| tags.iter().any(|tag| tag == "Party Rap"));
+                    let rated = track["rating"].as_f64() == Some(4.0);
+                    if !has_tag
+                        || !rated
+                        || view.get_inspector_known_tag_rows().row_count() < 3
+                        || view.get_inspector_tag_rows().row_count() < 1
+                    {
+                        return Ok(false);
+                    }
+                    ensure!(
+                        !view.get_notice_error(),
+                        "Tagging or rating raised an error toast: {}",
+                        view.get_notice()
+                    );
+                    if let Some(path) = std::env::var_os("OPENLIB_SMOKE_TAGS_SCREENSHOT") {
+                        let pixels = ui.window().take_snapshot()?;
+                        image::save_buffer(
+                            path,
+                            pixels.as_bytes(),
+                            pixels.width(),
+                            pixels.height(),
+                            image::ColorType::Rgba8,
+                        )?;
+                    }
+                    // Verify navigation Back / Forward history
+                    ensure!(view.get_can_go_back(), "Expected back navigation history.");
+                    view.invoke_go_back();
+                    ensure!(view.get_can_go_forward(), "Expected forward navigation history.");
+                    view.invoke_go_forward();
+                    // Verify inspect-playing (⌘J) jumps back to the playing track
+                    view.invoke_command("inspect-playing".into());
+                    ensure!(
+                        view.get_inspector_id() == target.borrow().as_str(),
+                        "inspect-playing did not focus playing track."
+                    );
+                    // Now test Spectrogram modal
+                    view.invoke_command("spectrogram".into());
+                    phase.set(17);
+                }
+                17 => {
                     let spec = ui.global::<SpectrogramState>();
                     ensure!(spec.get_open(), "Spectrogram modal did not open.");
                     if !spec.get_loading() {

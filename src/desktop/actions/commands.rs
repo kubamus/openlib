@@ -10,16 +10,6 @@ pub(super) struct CommandEntry {
 }
 
 impl CommandEntry {
-    pub(super) fn simple(label: &str, action: &str) -> Self {
-        Self {
-            label: label.into(),
-            hint: String::new(),
-            category: String::new(),
-            keywords: String::new(),
-            action: action.into(),
-        }
-    }
-
     fn full(label: &str, hint: &str, category: &str, keywords: &str, action: &str) -> Self {
         Self {
             label: label.into(),
@@ -198,26 +188,30 @@ impl Controller {
             concat!(
                 "WORKSPACE & COMMANDS\n",
                 "⌘K   Open or close Commands & playlists\n",
-                "⌘F   Search the current collection\n",
+                "⌘F   Search the current collection (Esc to clear)\n",
                 "⌘I   Toggle Track details inspector\n",
+                "⌘J   Jump to and inspect playing track\n",
+                "⌘[ / ⌘]   Navigate back / forward\n",
                 "⌘O   Import audio files\n",
                 "⌘E   Export DJ library\n",
                 "⌘N   New playlist\n",
                 "⌘,   Settings\n",
                 "⌘Z   Undo last library edit\n",
                 "⌘A   Select all visible tracks\n",
-                "Esc  Close modal, workflow, or Track details\n\n",
+                "Esc  Clear search, close menu, modal, workflow, or Track details\n\n",
                 "TRACK TABLE\n",
                 "↑ / ↓   Move selection (hold Shift for range)\n",
                 "Home / End / PgUp / PgDn   Jump through table\n",
-                "Space   Play / pause focused track\n",
+                "Space   Play / pause deck\n",
                 "Enter   Play focused track\n",
                 "F2   Open Track details for focused track\n",
+                "⌫   Remove from manual playlist (or library)\n",
                 "⌥↑ / ⌥↓   Move selected tracks up/down in manual playlist\n\n",
                 "DECK, CUES & PRECISION\n",
                 "⌘⌥↑ / ⌘⌥↓   Previous / next track\n",
                 "⌥← / ⌥→   Beat jump ±4 beats\n",
                 "⌘← / ⌘→   Beat jump ±16 beats\n",
+                "Pinch / ⌘+Scroll   Zoom detail waveform\n",
                 "← / → / ↑ / ↓   Nudge ±10 ms in Precision (Shift: ±1 ms)\n",
                 "1–8   Set or jump to hot cue\n",
                 "Shift + 1–8   Move hot cue to playhead\n",

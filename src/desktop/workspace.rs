@@ -17,8 +17,8 @@ use serde_json::{Map, Value, json};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use super::{
-    Deck, EditorField, MainWindow, MarkerRow, NavigationRow, TrackRow, Workflows, Workspace,
-    actions::Form, jobs::Jobs, playback::Playback, workflows,
+    Deck, EditorField, MainWindow, MarkerRow, NavigationRow, TagChipRow, TrackRow, Workflows,
+    Workspace, actions::Form, jobs::Jobs, playback::Playback, workflows,
 };
 
 const METADATA: &[(&str, &str, &str)] = &[
@@ -170,6 +170,9 @@ pub(super) struct AnalysisFailure {
 pub(super) struct State {
     pub catalog: Catalog,
     pub view: String,
+    nav_back: Vec<String>,
+    nav_forward: Vec<String>,
+    pub menu_actions: Vec<String>,
     collection_views: HashMap<String, ViewState>,
     pub visible: Vec<String>,
     pub selected: HashSet<String>,
@@ -209,6 +212,9 @@ impl State {
         Self {
             catalog: Catalog::default(),
             view: "library".into(),
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
+            menu_actions: Vec::new(),
             collection_views: HashMap::new(),
             visible: Vec::new(),
             selected: HashSet::new(),
@@ -410,6 +416,10 @@ impl Controller {
         view.set_metadata(controller.0.metadata.clone().into());
         let this = controller.clone();
         view.on_navigate(move |id| this.navigate(id.as_str()));
+        let this = controller.clone();
+        view.on_go_back(move || this.go_back());
+        let this = controller.clone();
+        view.on_go_forward(move || this.go_forward());
         let this = controller.clone();
         view.on_expand(move |id| {
             let mut state = this.state().borrow_mut();
@@ -958,6 +968,45 @@ impl Controller {
     }
 
     pub fn navigate(&self, id: &str) {
+        self.navigate_with_history(id, true);
+    }
+
+    pub fn go_back(&self) {
+        let target = {
+            let mut state = self.state().borrow_mut();
+            let Some(prev) = state.nav_back.pop() else {
+                return;
+            };
+            let current = state.view.clone();
+            state.nav_forward.push(current);
+            prev
+        };
+        self.navigate_with_history(&target, false);
+    }
+
+    pub fn go_forward(&self) {
+        let target = {
+            let mut state = self.state().borrow_mut();
+            let Some(next) = state.nav_forward.pop() else {
+                return;
+            };
+            let current = state.view.clone();
+            state.nav_back.push(current);
+            next
+        };
+        self.navigate_with_history(&target, false);
+    }
+
+    fn sync_nav_history(&self) {
+        if let Some(ui) = self.ui() {
+            let state = self.state().borrow();
+            let view = ui.global::<Workspace>();
+            view.set_can_go_back(!state.nav_back.is_empty());
+            view.set_can_go_forward(!state.nav_forward.is_empty());
+        }
+    }
+
+    fn navigate_with_history(&self, id: &str, record_history: bool) {
         if self.state().borrow().form.is_some() {
             return;
         }
@@ -966,6 +1015,7 @@ impl Controller {
                 return;
             }
             ui.global::<Workflows>().set_open(false);
+            ui.global::<Workspace>().set_menu_open(false);
             ui.invoke_reset_table();
         }
         self.save_metadata();
@@ -973,6 +1023,13 @@ impl Controller {
             let mut state = self.state().borrow_mut();
             // Persist current collection view state before leaving (legacy parity: app.js:2381-2399).
             let current_view = state.view.clone();
+            if record_history && current_view != id {
+                state.nav_back.push(current_view.clone());
+                if state.nav_back.len() > 40 {
+                    state.nav_back.remove(0);
+                }
+                state.nav_forward.clear();
+            }
             let snapshot = ViewState {
                 query: state.query.clone(),
                 sort: state.sort.clone(),
@@ -1010,6 +1067,7 @@ impl Controller {
         if let Some(ui) = self.ui() {
             ui.global::<Workspace>().set_query(restored_query.into());
         }
+        self.sync_nav_history();
         self.render_navigation();
         self.render_tracks();
         self.render_inspector(false);
@@ -1187,7 +1245,7 @@ impl Controller {
                 };
             }
             "prep" => {
-                state.filters.prep = if value == "Any prep" {
+                state.filters.prep = if matches!(value, "Any prep status" | "Any prep" | "") {
                     String::new()
                 } else {
                     value.to_owned()
@@ -1509,13 +1567,11 @@ impl Controller {
             .take(24)
             .cloned()
             .collect();
-        view.set_inspector_tags(model(
-            applied
-                .iter()
-                .map(|tag| tag.as_str().into())
-                .collect::<Vec<SharedString>>(),
-        ));
-        view.set_inspector_known_tags(model(known_filtered));
+        let applied_shared: Vec<SharedString> = applied.iter().map(|tag| tag.as_str().into()).collect();
+        view.set_inspector_tags(model(applied_shared.clone()));
+        view.set_inspector_tag_rows(model(pack_tag_rows(&applied_shared, 236)));
+        view.set_inspector_known_tags(model(known_filtered.clone()));
+        view.set_inspector_known_tag_rows(model(pack_tag_rows(&known_filtered, 218)));
         view.set_inspector_tag_choices(model(
             std::iter::once("Add existing tag…".into())
                 .chain(available)
@@ -1647,15 +1703,7 @@ impl Controller {
         } else {
             json!(rating.clamp(1, 5))
         };
-        let this = self.clone();
-        self.run_action(
-            "updateTrack",
-            json!({"id": id, "changes": {"rating": value}}),
-            move |result| match result {
-                Ok(_) => this.refresh(),
-                Err(error) => this.notice(&format!("{error:#}"), true),
-            },
-        );
+        self.queue_quick_edit("updateTrack", json!({"id": id, "changes": {"rating": value}}));
     }
 
     pub fn apply_quick_rate(&self, index: i32, stars: i32) {
@@ -1676,15 +1724,7 @@ impl Controller {
         } else {
             json!(stars.clamp(1, 5))
         };
-        let this = self.clone();
-        self.run_action(
-            "updateTrack",
-            json!({"id": id, "changes": {"rating": value}}),
-            move |result| match result {
-                Ok(_) => this.refresh(),
-                Err(error) => this.notice(&format!("{error:#}"), true),
-            },
-        );
+        self.queue_quick_edit("updateTrack", json!({"id": id, "changes": {"rating": value}}));
     }
 
     pub fn filter_inspector_tags(&self, query: &str) {
@@ -1701,16 +1741,27 @@ impl Controller {
             return;
         };
         let tag_owned = tag.to_owned();
-        let this = self.clone();
-        // Atomic immediate tag update via setTrackTag (legacy parity: app.js:1881).
-        self.run_action(
+        // Atomic immediate tag update via setTrackTag (queued so rapid clicks never drop).
+        self.queue_quick_edit(
             "setTrackTag",
-            json!({"id": id, "tag": tag_owned, "enabled": add}),
+            json!({"id": id, "tag": tag_owned, "assigned": add}),
+        );
+    }
+
+    fn queue_quick_edit(&self, action: &'static str, payload: Value) {
+        if self.0.closing.get() {
+            return;
+        }
+        let this = self.clone();
+        if let Err(error) = self.0.jobs.submit(
+            move |backend| backend.run(action, payload),
             move |result| match result {
                 Ok(_) => this.refresh(),
                 Err(error) => this.notice(&format!("{error:#}"), true),
             },
-        );
+        ) {
+            self.notice(&format!("{error:#}"), true);
+        }
     }
 
     fn edit_metadata(&self, index: usize, value: &str) {
@@ -2578,6 +2629,33 @@ pub(super) fn metadata_change(key: &str, value: &str) -> Result<Value> {
 
 pub(super) fn manual(playlist: &Value) -> bool {
     playlist["isFolder"] != true && playlist["smartRules"].is_null()
+}
+
+fn pack_tag_rows(tags: &[SharedString], max_width: usize) -> Vec<TagChipRow> {
+    let mut rows = Vec::new();
+    let mut current: Vec<SharedString> = Vec::new();
+    let mut used = 0usize;
+    for tag in tags {
+        let chip_w = 34 + tag.chars().count() * 7;
+        let gap = if current.is_empty() { 0 } else { 4 };
+        if !current.is_empty() && used + gap + chip_w > max_width {
+            rows.push(TagChipRow {
+                tags: model(std::mem::take(&mut current)),
+            });
+            used = 0;
+        }
+        if !current.is_empty() {
+            used += 4;
+        }
+        used += chip_w;
+        current.push(tag.clone());
+    }
+    if !current.is_empty() {
+        rows.push(TagChipRow {
+            tags: model(current),
+        });
+    }
+    rows
 }
 
 fn clock(seconds: Option<f64>, detailed: bool) -> String {

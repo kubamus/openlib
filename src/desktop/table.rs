@@ -40,16 +40,16 @@ const fn numeric(id: &'static str, label: &'static str, width: u16) -> Column {
     }
 }
 
-const TITLE: Column = column("title", "Title", 224);
+const TITLE: Column = column("title", "Title", 176);
 const COLUMNS: &[Column] = &[
-    column("artist", "Artist", 142),
-    numeric("bpm", "BPM", 62),
-    column("key", "Key", 76),
-    numeric("rating", "Rating", 91),
-    column("tags", "Tags", 144),
-    column("cueCount", "Hot Cues", 88),
-    column("genre", "Genre", 112),
-    numeric("duration", "Time", 64),
+    column("artist", "Artist", 116),
+    numeric("bpm", "BPM", 58),
+    column("key", "Key", 60),
+    numeric("rating", "Rating", 88),
+    column("tags", "Tags", 90),
+    column("cueCount", "Hot Cues", 70),
+    column("genre", "Genre", 84),
+    numeric("duration", "Time", 54),
     column("album", "Album", 145),
     column("albumArtist", "Album artist", 130),
     numeric("year", "Year", 66),
@@ -604,6 +604,23 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
         }
         if let Some(ui) = this.ui() {
             table.publish_editor(&ui);
+        }
+    });
+    let this = controller.clone();
+    global.on_reorder_header_column(move |target, after, data| {
+        let Some(source) = column_drag(&data) else {
+            return;
+        };
+        let mut prefs = this.table().preferences.borrow().clone();
+        if let Some(from) = prefs.order.iter().position(|id| id == &source.0)
+            && prefs.order.iter().any(|id| id == target.as_str())
+            && prefs.order[from] != target.as_str()
+        {
+            let id = prefs.order.remove(from);
+            if let Some(to) = prefs.order.iter().position(|id| id == target.as_str()) {
+                prefs.order.insert(to + usize::from(after), id);
+                save_preferences(&this, prefs);
+            }
         }
     });
     let this = controller.clone();

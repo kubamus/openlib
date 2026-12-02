@@ -21,8 +21,8 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, Model};
 
 use super::{
-    CommandItem, Deck, EditorField, MainWindow, SpectrogramState, SpectrogramTick, Workflows,
-    Workspace,
+    CommandItem, Deck, EditorField, MainWindow, MenuOption, SpectrogramState, SpectrogramTick,
+    Workflows, Workspace,
     table::format_specs,
     workspace::{
         Controller, Filters, array, choice_field, fold, manual, metadata_change, model, shown,
@@ -308,6 +308,29 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
     let this = controller.clone();
     workspace.on_quick_rate(move |index, stars| this.apply_quick_rate(index, stars));
     let this = controller.clone();
+    workspace.on_choose_menu_option(move |index| {
+        let action = {
+            let state = this.state().borrow();
+            state.menu_actions.get(index.max(0) as usize).cloned()
+        };
+        if let Some(ui) = this.ui() {
+            ui.global::<Workspace>().set_menu_open(false);
+        }
+        if let Some(action) = action
+            && let Err(error) = this.command(&action)
+        {
+            this.notice(&format!("{error:#}"), true);
+        }
+    });
+    let this = controller.clone();
+    workspace.on_close_menu(move || {
+        this.state().borrow_mut().menu_actions.clear();
+        if let Some(ui) = this.ui() {
+            ui.global::<Workspace>().set_menu_open(false);
+            ui.invoke_focus_table();
+        }
+    });
+    let this = controller.clone();
     workspace.on_close_quick_rate(move || {
         if let Some(ui) = this.ui() {
             ui.global::<Workspace>().set_quick_rate_index(-1);
@@ -396,13 +419,22 @@ impl Controller {
     }
 
     fn choice_actions(&self, title: &str, actions: &[(&str, &'static str)]) {
-        let kind = FormKind::Commands(
-            actions
+        if let Some(ui) = self.ui() {
+            let view = ui.global::<Workspace>();
+            let items: Vec<MenuOption> = actions
                 .iter()
-                .map(|(name, command)| CommandEntry::simple(name, command))
-                .collect(),
-        );
-        self.show_form(Form::new(kind, title, "", ""));
+                .map(|(name, command)| MenuOption {
+                    label: (*name).into(),
+                    action: (*command).into(),
+                    danger: matches!(*command, "delete-playlist" | "delete-tracks"),
+                })
+                .collect();
+            self.state().borrow_mut().menu_actions =
+                actions.iter().map(|(_, cmd)| (*cmd).to_owned()).collect();
+            view.set_menu_title(title.into());
+            view.set_menu_items(model(items));
+            view.set_menu_open(true);
+        }
     }
 
     fn filter_commands(&self, query: &str) {
@@ -513,10 +545,40 @@ impl Controller {
                 if let Some(ui) = self.ui() {
                     let id = ui.global::<Deck>().get_track_id();
                     ensure!(!id.is_empty(), "Load a track first.");
+                    let visible = self
+                        .state()
+                        .borrow()
+                        .visible
+                        .iter()
+                        .any(|row| row == id.as_str());
+                    if !visible {
+                        if ui.global::<Workflows>().get_open() && !ui.global::<Workflows>().get_busy()
+                        {
+                            ui.global::<Workflows>().set_open(false);
+                        }
+                        if self.state().borrow().view != "library" {
+                            self.navigate("library");
+                        }
+                        let still_hidden = !self
+                            .state()
+                            .borrow()
+                            .visible
+                            .iter()
+                            .any(|row| row == id.as_str());
+                        if still_hidden {
+                            let mut state = self.state().borrow_mut();
+                            state.filters = Filters::default();
+                            state.query.clear();
+                            drop(state);
+                            ui.global::<Workspace>().set_query("".into());
+                            self.render_tracks();
+                        }
+                    }
                     self.select_id(id.as_str());
                     ui.global::<Workspace>().set_inspector_open(true);
                     ui.global::<Workspace>().set_inspector_preparation(false);
                     self.render_inspector(true);
+                    ui.invoke_reveal_cursor();
                 }
             }
             "rate-track" => {
@@ -550,7 +612,9 @@ impl Controller {
             "close-inspector" => {
                 self.save_metadata();
                 if let Some(ui) = self.ui() {
-                    ui.global::<Workspace>().set_inspector_open(false);
+                    let view = ui.global::<Workspace>();
+                    view.set_inspector_open(false);
+                    view.set_inspector_text_focused(false);
                     ui.invoke_focus_table();
                 }
             }

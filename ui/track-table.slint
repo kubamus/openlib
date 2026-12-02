@@ -42,14 +42,25 @@ component ColumnHeader inherits Rectangle {
     in property <TrackColumn> column;
     private property <bool> active: Workspace.sort-field == root.column.id;
     private property <length> minimum: root.column.id == "title" ? 140px : 48px;
+    private property <length> art-size: TableLayout.row-height <= 30px ? 22px : 28px;
+    private property <bool> drop-after;
     accessible-role: button;
     accessible-label: "Sort by " + root.column.label + (root.active ? (Workspace.sort-descending ? ", sorted descending" : ", sorted ascending") : "");
     accessible-action-default => { Workspace.sort(root.column.id); }
-    background: touch.has-hover || sort-focus.has-focus ? Theme.hover : transparent;
+    background: col-drop.has-drag ? Theme.selection : touch.has-hover || sort-focus.has-focus ? Theme.hover : transparent;
     forward-focus: sort-focus;
 
+    if col-drop.has-drag && !root.drop-after : Rectangle {
+        x: 0px; y: 3px; width: 2px; height: parent.height - 6px; background: Theme.accent;
+    }
+    if col-drop.has-drag && root.drop-after : Rectangle {
+        x: parent.width - 2px; y: 3px; width: 2px; height: parent.height - 6px; background: Theme.accent;
+    }
+
     Text {
-        x: 6px; width: max(0px, root.width - 14px); height: parent.height;
+        x: root.column.id == "title" ? (root.art-size + 12px) : 10px;
+        width: max(0px, root.width - self.x - 10px);
+        height: parent.height;
         text: root.column.label + (root.active ? (Workspace.sort-descending ? " ↓" : " ↑") : "");
         color: root.active ? Theme.accent : Theme.faint;
         font-size: 11.5px; font-weight: 500;
@@ -57,10 +68,26 @@ component ColumnHeader inherits Rectangle {
         horizontal-alignment: root.column.numeric ? right : left;
         overflow: elide;
     }
-    touch := TouchArea {
+    DragArea {
+        enabled: root.column.id != "title";
         width: parent.width - 8px; x: 0px;
-        mouse-cursor: pointer;
-        clicked => { Workspace.sort(root.column.id); }
+        allow-move: true;
+        data: TableLayout.drag-column(root.column.id);
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { Workspace.sort(root.column.id); }
+        }
+    }
+    col-drop := DropArea {
+        enabled: root.column.id != "title";
+        can-drop(event) => {
+            root.drop-after = event.position.x > root.width / 2;
+            return TableLayout.can-drop-column(root.column.id, event.data) ? DragAction.move : DragAction.none;
+        }
+        dropped(event) => {
+            TableLayout.reorder-header-column(root.column.id, event.position.x > root.width / 2, event.data);
+            return DragAction.move;
+        }
     }
     sort-focus := FocusScope {
         key-pressed(event) => {
@@ -75,9 +102,9 @@ component ColumnHeader inherits Rectangle {
         accessible-action-default => { resize-focus.focus(); }
         forward-focus: resize-focus;
         Rectangle {
-            x: 3px; y: 6px; width: 1px;
-            height: parent.height - 12px;
-            background: handle.has-hover || handle.pressed || resize-focus.has-focus ? Theme.accent : #94a3b847;
+            x: 3px; y: 7px; width: 1px;
+            height: parent.height - 14px;
+            background: handle.has-hover || handle.pressed || resize-focus.has-focus ? Theme.accent : Theme.line;
         }
         resize-focus := FocusScope {
             key-pressed(event) => {
@@ -122,7 +149,7 @@ component ColumnHeader inherits Rectangle {
             double-clicked => { TableLayout.resize-column(root.column.id, 0px); }
         }
     }
-    Tooltip { text: @markdown("Click to sort by \{root.column.label}. Drag the right edge to resize."); }
+    Tooltip { text: root.column.id == "title" ? @markdown("Click to sort by Title. Drag the right edge to resize.") : @markdown("Click to sort by \{root.column.label}. Drag header to reorder or right edge to resize."); }
     ContextMenuArea {
         Menu {
             MenuItem { title: "Track columns…"; activated => { TableLayout.open-editor(); } }
@@ -158,12 +185,15 @@ component RowCell inherits Rectangle {
         root.column.id == "trackNumber" ? root.track.track-number :
         root.column.id == "addedAt" ? root.track.added-at :
         root.column.id == "audioSpecs" ? root.track.audio-specs : "";
-    private property <bool> quick-edit: root.column.id == "rating" || root.column.id == "tags";
+    private property <bool> quick-edit: root.column.id == "tags";
+    private property <int> hover-star: 0;
     private property <string> tip: root.column.id == "cueCount" ?
         (root.track.cue-count > 0 ? "\{root.track.cue-count} cues/loops" : "") :
+        root.column.id == "rating" ?
+            (root.track.rating-value > 0 ? "Rated \{root.track.rating-value} / 5 (click a star to change or clear)" : "Click a star to rate") :
         (root.value == "—" ? "" : root.value);
     function edit() {
-        Workspace.context-command(root.index, root.column.id == "rating" ? "rate-track" : "tags-track");
+        Workspace.context-command(root.index, "tags-track");
     }
     clip: true;
 
@@ -180,9 +210,9 @@ component RowCell inherits Rectangle {
         }
     }
 
-    // Title cell with 28x28 (or 22x22) cover art thumbnail, subtle 5px analyzed dot, title, and Missing/New pills
+    // Title cell with 28x28 (or 22x22) cover art thumbnail + corner analyzed dot (zero title indentation!), title, and Missing/New pills
     if root.column.id == "title" : HorizontalLayout {
-        padding-left: 4px; padding-right: 8px;
+        padding-left: 4px; padding-right: 10px;
         spacing: 8px;
         // Cover art thumbnail or concentric vinyl sleeve fallback
         Rectangle {
@@ -202,12 +232,16 @@ component RowCell inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
             }
-        }
-        if root.track.analyzed && !root.track.missing : Rectangle {
-            width: 5px; height: 5px;
-            y: (parent.height - 5px) / 2;
-            border-radius: 2.5px;
-            background: Theme.accent.transparentize(0.22);
+            if root.track.analyzed && !root.track.missing : Rectangle {
+                x: parent.width - 7px;
+                y: parent.height - 7px;
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.accent;
+                border-width: 1px;
+                border-color: Theme.base;
+            }
         }
         Text {
             horizontal-stretch: 1; min-width: 24px;
@@ -246,13 +280,13 @@ component RowCell inherits Rectangle {
 
     // Key cell rendered as an auto-clamped pill badge (style.css:1118-1132)
     if root.column.id == "key" : HorizontalLayout {
-        padding-left: 6px; padding-right: 6px;
+        padding-left: 10px; padding-right: 10px;
         alignment: start;
         if root.value == "" || root.value == "—" : Text {
             text: "—"; color: Theme.dim; font-size: 12px; vertical-alignment: center;
         }
         if root.value != "" && root.value != "—" : Rectangle {
-            width: min(key-text.preferred-width + 14px, max(24px, root.width - 12px));
+            width: min(key-text.preferred-width + 14px, max(24px, root.width - 20px));
             height: 20px;
             y: (parent.height - 20px) / 2;
             border-radius: 10px;
@@ -266,7 +300,8 @@ component RowCell inherits Rectangle {
                 height: parent.height;
                 text: root.value;
                 color: Theme.fg;
-                font-size: 11.5px;
+                font-family: Theme.font-mono;
+                font-size: 11px;
                 font-weight: 600;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -275,31 +310,49 @@ component RowCell inherits Rectangle {
         }
     }
 
-    // Rating column: crisp vector stars (never emoji or mismatched glyphs!)
+    // Rating column: direct inline 1-click 5-star picker with live hover preview (no modal!)
     if root.column.id == "rating" : HorizontalLayout {
-        padding-left: 6px; padding-right: 8px;
+        padding-left: 8px; padding-right: 10px;
         alignment: end;
-        spacing: 2px;
-        if root.track.rating-value == 0 : Text {
-            text: "—"; color: Theme.dim; font-size: 12px; vertical-alignment: center;
-        }
-        if root.track.rating-value > 0 : HorizontalLayout {
-            spacing: 2px;
-            for s in 5 : VectorIcon {
+        spacing: 1px;
+        for s in 5 : Rectangle {
+            width: 14px;
+            height: parent.height;
+            private property <int> preview: root.hover-star > 0 ? root.hover-star : root.track.rating-value;
+            private property <bool> lit: s < self.preview;
+            VectorIcon {
+                x: (parent.width - 11px) / 2;
                 y: (parent.height - 11px) / 2;
                 size: 11px;
-                name: s < root.track.rating-value ? "star-filled" : "star-outline";
-                tint: s < root.track.rating-value ? Theme.warm : Theme.dim;
+                name: parent.lit ? "star-filled" : "star-outline";
+                tint: parent.lit ? Theme.warm : (root.track.rating-value == 0 && root.hover-star == 0 ? Theme.dim.transparentize(0.45) : Theme.dim);
+            }
+            star-hit := TouchArea {
+                mouse-cursor: pointer;
+                accessible-role: button;
+                accessible-label: "Rate " + root.track.title + " " + (s + 1) + " out of 5";
+                accessible-action-default => {
+                    Workspace.quick-rate(root.index, root.track.rating-value == s + 1 ? 0 : s + 1);
+                }
+                changed has-hover => {
+                    if (self.has-hover) { root.hover-star = s + 1; }
+                    else if (root.hover-star == s + 1) { root.hover-star = 0; }
+                }
+                clicked => {
+                    let next = root.track.rating-value == s + 1 ? 0 : s + 1;
+                    Workspace.quick-rate(root.index, next);
+                }
             }
         }
     }
 
     // Standard text cells (Artist, BPM, Tags, Genre, Duration, etc.)
     if root.column.id != "cueCount" && root.column.id != "title" && root.column.id != "key" && root.column.id != "rating" : Text {
-        x: 6px; width: max(0px, root.width - 14px); height: parent.height;
+        x: 10px; width: max(0px, root.width - 20px); height: parent.height;
         text: root.value == "" ? "—" : root.value;
         color: root.value == "" || root.value == "—" ? Theme.dim : Theme.muted;
-        font-size: 12.5px;
+        font-family: (root.column.numeric || root.column.id == "audioSpecs") ? Theme.font-mono : Theme.font-sans;
+        font-size: (root.column.numeric || root.column.id == "audioSpecs") ? 11.5px : 12.5px;
         font-weight: 400;
         overflow: elide;
         vertical-alignment: center;
@@ -308,7 +361,7 @@ component RowCell inherits Rectangle {
 
     // Hot Cues column: 8x8 colored pips (rounded squares for cues, circles for loops — style.css:1094-1104)
     if root.column.id == "cueCount" : HorizontalLayout {
-        padding-left: 6px;
+        padding-left: 10px;
         spacing: 3.5px;
         alignment: start;
         if root.track.cue-count == 0 : Text {
@@ -470,11 +523,20 @@ export component TrackTable inherits Rectangle {
                 return accept;
             }
             if (event.text == " " && !event.repeat) {
-                if (Workspace.cursor-index >= 0) {
-                    if (Deck.track-id == Workspace.tracks[Workspace.cursor-index].id) { Deck.toggle(); }
-                    else { Workspace.play(Workspace.cursor-index); }
+                if (Deck.track-id != "") {
+                    Deck.toggle();
+                } else if (Workspace.cursor-index >= 0) {
+                    Workspace.play(Workspace.cursor-index);
                 } else {
                     Deck.toggle();
+                }
+                return accept;
+            }
+            if ((event.text == Key.Backspace || event.text == Key.Delete) && Workspace.selection-count > 0) {
+                if (Workspace.manual-playlist && !event.modifiers.meta && !event.modifiers.control) {
+                    Workspace.command("playlist-remove");
+                } else {
+                    Workspace.command("delete-tracks");
                 }
                 return accept;
             }
@@ -607,9 +669,9 @@ export component TrackTable inherits Rectangle {
                             MenuItem { title: "Bulk edit…"; activated => { Workspace.context-command(index, "bulk-edit"); } }
                             MenuItem { title: "Tag tracks…"; activated => { Workspace.context-command(index, "tag-selection"); } }
                             MenuItem { title: "Analyze tracks…"; enabled: !track.missing; activated => { Workspace.context-command(index, "analyze"); } }
-                            MenuItem { title: "Find mixable tracks…"; activated => { Workspace.context-command(index, "workflow:mixable"); } }
+                            MenuItem { title: "Find mixable tracks…"; activated => { Workspace.context-command(index, "workflow:mix"); } }
                             MenuItem { title: "View spectrogram"; enabled: !track.missing; activated => { Workspace.context-command(index, "spectrogram"); } }
-                            MenuItem { title: "Write audio tags…"; enabled: !track.missing; activated => { Workspace.context-command(index, "workflow:file-tags"); } }
+                            MenuItem { title: "Write audio tags…"; enabled: !track.missing; activated => { Workspace.context-command(index, "workflow:write-tags"); } }
                             MenuItem { title: "Organize audio files…"; enabled: !track.missing; activated => { Workspace.context-command(index, "workflow:organize"); } }
                             MenuItem { title: "Copy titles"; activated => { Workspace.context-command(index, "copy-titles"); } }
                             MenuSeparator {}
