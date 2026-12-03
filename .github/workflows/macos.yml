@@ -32,3 +32,10 @@ jobs:
         run: cargo run --locked -- --smoke-test
       - name: Package OpenLib.app
         run: ./scripts/package-macos.sh
+      - name: Save packaged app
+        run: ditto -c -k --sequesterRsrc --keepParent dist/OpenLib.app dist/OpenLib-macOS-arm64.zip
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: OpenLib-macOS-arm64
+          path: dist/OpenLib-macOS-arm64.zip
+          if-no-files-found: error

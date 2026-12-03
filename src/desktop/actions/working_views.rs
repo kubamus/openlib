@@ -1,10 +1,10 @@
 use anyhow::{Context, Result, ensure};
 use openlib::library::working_views::{ViewSnapshot, WorkingView};
-use serde_json::{Value, json};
+use serde_json::json;
 use slint::ComponentHandle;
 
 use super::commands::CommandEntry;
-use super::{Controller, Form, FormKind, Workflows, Workspace, choice_field, text_field};
+use super::{Controller, Form, FormKind, Workflows, choice_field, text_field};
 
 #[derive(Clone)]
 pub(super) enum ViewEdit {
