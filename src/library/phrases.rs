@@ -900,6 +900,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let file = temp.path().join("Sample.wav");
         fs::write(&file, b"fixture-audio-bytes-A")?;
+        let file = file.canonicalize()?;
         let lib = Library::open(&temp.path().join("library.sqlite"))?;
         lib.dispatch(
             "importLibraryData",
