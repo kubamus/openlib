@@ -1,0 +1,32 @@
+on:
+  push:
+    branches: [main, feat/dj-library-workflows]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal
+          rustup default 1.94.0
+          command -v ffmpeg >/dev/null || brew install ffmpeg
+      - name: Test
+        run: cargo test --locked --no-fail-fast
+      - name: Exercise the desktop workflows
+        run: cargo run --locked -- --smoke-test
+      - name: Package OpenLib.app
+        run: ./scripts/package-macos.sh
