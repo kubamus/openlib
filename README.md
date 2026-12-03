@@ -60,6 +60,14 @@ Run `./scripts/package-macos.sh` on macOS to create `dist/OpenLib.app` for the h
 - Use preparation tools to preview metadata fixes and cue templates, find harmonically compatible tracks, and match a requested set list against your music. Cue templates can start at the first grid marker, the end of the track, or a named cue. Right-click a track to re-analyze existing BPM, key or beatgrid values.
 - Monitor a folder for new tracks, review incoming files, and scan duplicates by tags, file content, or audio signature. Compare track versions at the same playback position, keep both, or reconcile their playlist memberships. In **Missing files**, choose **Relink from folder** to review and apply several path changes together. File tools also offer a preview before renaming, moving, or writing supported tags.
 
+### Phrase preparation
+
+Open **Track → Phrase Prep** for a selected recording. Analyze it locally or import segment JSON generated offline by a compatible model. Sections, shorter musical phrases, vocal markers, and mix anchors are separate. The built-in detector is conservative: it does not infer a vocal from the mixed-down energy signal, and it may leave sections unlabeled. Add vocal ranges by hand, import matching evidence, or analyze an already isolated vocal stem synchronized to the exact recording. OpenLib does not separate stems.
+
+Audition, jump to or loop a range, and review cue suggestions before saving them. Pre-align two tracks to inspect their entry/exit points, tempo ratio, and possible vocal overlap. The cut preview uses the existing single deck; it does not blend two decks or time-stretch tracks. **Track → Toggle Phrase Analysis for New Imports** enables optional background analysis for new arrivals without reanalyzing your entire catalog.
+
+See [the open-format research](docs/phrase-analysis-research.md) and [the offline evaluation tool](scripts/phrase-benchmark/README.md).
+
 File interchange support is tested with synthetic fixtures. Compatibility with destination applications and hardware varies by format.
 
 Open **Settings → Local API** to enable the optional loopback HTTP service. The panel shows the base URL and token controls.

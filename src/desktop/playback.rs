@@ -1,6 +1,7 @@
 mod cues;
 mod media_keys;
 mod native;
+mod phrases;
 mod precision;
 mod waveform_render;
 
@@ -133,6 +134,8 @@ struct State {
     auditioning: bool,
     suspended: Option<SuspendedTrack>,
     active_loop: Option<(f64, f64)>,
+    phrase: phrases::PhraseRuntime,
+    phrase_restore_playing: bool,
     collection_label: String,
     collection: Rc<[TrackSummary]>,
     playback_label: String,
@@ -160,6 +163,8 @@ impl Default for State {
             auditioning: false,
             suspended: None,
             active_loop: None,
+            phrase: phrases::PhraseRuntime::default(),
+            phrase_restore_playing: false,
             collection_label: String::new(),
             collection: Rc::default(),
             playback_label: String::new(),
@@ -207,6 +212,9 @@ struct SuspendedTrack {
     player: NativePlayer,
     track: Value,
     recorded: bool,
+    playing: bool,
+    active_loop: Option<(f64, f64)>,
+    countdown: Option<phrases::Countdown>,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -396,6 +404,7 @@ impl Playback {
         });
         let playback = self.downgrade();
         deck.on_stop_audition(move || playback.with(Self::stop_audition));
+        self.bind_phrases(&deck);
         let playback = self.downgrade();
         deck.on_enqueue_id(move |id, next| {
             playback.with(|this| {
@@ -602,6 +611,8 @@ impl Playback {
             state.playing = false;
             state.recorded = false;
             state.active_loop = None;
+            state.phrase = phrases::PhraseRuntime::default();
+            state.phrase_restore_playing = false;
             state.scrub = None;
             state.auditioning = false;
             state.suspended = None;
@@ -657,6 +668,9 @@ impl Playback {
                                 player,
                                 track: state.track.clone(),
                                 recorded: state.recorded,
+                                playing: state.playing,
+                                active_loop: state.active_loop,
+                                countdown: state.phrase.countdown.take(),
                             }
                         });
                     } else if source != Source::Audition {
@@ -669,6 +683,8 @@ impl Playback {
                     state.playing = false;
                     state.recorded = false;
                     state.active_loop = None;
+                    state.phrase = phrases::PhraseRuntime::default();
+                    state.phrase_restore_playing = false;
                     state.scrub = None;
                     if source != Source::Audition
                         && (source == Source::Direct || state.collection_cursor.is_none())
@@ -767,7 +783,7 @@ impl Playback {
     }
 
     fn stop_audition(&self) {
-        let (generation, id) = {
+        let (generation, id, resume_original) = {
             let mut state = self.0.state.borrow_mut();
             if !state.auditioning {
                 return;
@@ -778,6 +794,8 @@ impl Playback {
             state.auditioning = false;
             state.recorded = false;
             state.active_loop = None;
+            let mut resume_original = false;
+            state.phrase = phrases::PhraseRuntime::default();
             state.scrub = None;
             state.loading_details = false;
             state.generation += 1;
@@ -785,8 +803,16 @@ impl Playback {
                 state.player = Some(saved.player);
                 state.track = saved.track;
                 state.recorded = saved.recorded;
+                state.active_loop = saved.active_loop;
+                state.phrase.countdown = saved.countdown;
+                resume_original = state.phrase_restore_playing && saved.playing;
             }
-            (state.generation, state.track_id().to_owned())
+            state.phrase_restore_playing = false;
+            (
+                state.generation,
+                state.track_id().to_owned(),
+                resume_original,
+            )
         };
         self.clear_track_art();
         self.feedback("", false);
@@ -795,6 +821,11 @@ impl Playback {
         self.publish_availability();
         if !id.is_empty() {
             self.0.state.borrow_mut().loading_details = self.send(Work::Inspect { id, generation });
+        }
+        if resume_original {
+            self.resume();
+        } else {
+            self.sync_now_playing();
         }
     }
 
@@ -1020,19 +1051,25 @@ impl Playback {
             self.apply_update(update);
         }
 
-        let finish = {
+        let (finish, phrase_event) = {
             let mut state = self.0.state.borrow_mut();
             if !state.playing || state.scrub.is_some() {
                 return;
             }
             let Some(player) = &state.player else { return };
             let finished = player.finished();
-            if let Some((start, end)) = state.active_loop {
+            let position = player.position();
+            let active_loop = state.active_loop.is_some();
+            let event = state.phrase.preview_event(finished, position, active_loop);
+            let finish = if event.is_some() {
+                None
+            } else if let Some((start, end)) = state.active_loop {
                 if finished == Some(false) {
                     state.playing = false;
                     state.active_loop = None;
                     Some(false)
-                } else if player.position() >= end || finished == Some(true) {
+                } else if position >= end || finished == Some(true) {
+                    let player = state.player.as_ref().expect("active player");
                     player.seek(start);
                     if finished == Some(true)
                         && let Err(error) = player.play()
@@ -1049,8 +1086,13 @@ impl Playback {
                     state.playing = false;
                 }
                 finished
-            }
+            };
+            (finish, event)
         };
+        if let Some(event) = phrase_event {
+            self.finish_phrase_preview(event);
+            return;
+        }
         self.publish_transport();
         if finish.is_some() {
             self.sync_now_playing();
@@ -1184,8 +1226,7 @@ impl Playback {
         deck.set_auditioning(state.auditioning);
         let segments = cues::publish(&deck, &state.track, duration);
         let peaks = waveform_peaks(&state.track["peaks"]);
-        let needs_analysis =
-            peaks.is_empty() || state.track["waveformVersion"].as_i64() != Some(1);
+        let needs_analysis = peaks.is_empty() || state.track["waveformVersion"].as_i64() != Some(1);
         deck.set_needs_analysis(needs_analysis);
         deck.set_peaks(ModelRc::from(peaks.as_slice()));
         deck.set_length(clock(duration).into());
@@ -1233,10 +1274,12 @@ impl Playback {
             .as_ref()
             .map_or((0.0, 0.0), |player| (player.position(), player.duration));
         let (window_start, window_span, show_grid) = state.detail_window;
-        let (detail_bins, detail_res) = state.waveform.as_ref().map_or(
-            (&[][..], 0.0_f32),
-            |waveform| (waveform.bins.as_slice(), waveform.resolution),
-        );
+        let (detail_bins, detail_res) = state
+            .waveform
+            .as_ref()
+            .map_or((&[][..], 0.0_f32), |waveform| {
+                (waveform.bins.as_slice(), waveform.resolution)
+            });
         let rendered = waveform_render::render_detail_window(
             &state.peaks,
             detail_bins,
@@ -1305,6 +1348,12 @@ impl Playback {
         deck.set_duration(duration as f32);
         deck.set_playing(state.playing);
         deck.set_looping(state.active_loop.is_some());
+        let phrase_status = state
+            .phrase
+            .readout(position, state.playing, state.active_loop);
+        if deck.get_phrase_status() != phrase_status {
+            deck.set_phrase_status(phrase_status.into());
+        }
         deck.set_snapped_position(cues::snap_time(&state.track, position, duration) as f32);
         // Nearby cue/loop status readout within 0.4s (legacy parity: app.js:3285-3290).
         let nearby = state.track["cues"]

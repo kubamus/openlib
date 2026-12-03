@@ -112,11 +112,17 @@ export global Deck {
     in property <bool> saving-cues;
     in property <bool> ready-for-cues;
     in property <string> message;
+    in property <string> phrase-status;
     in property <bool> error;
     callback toggle();
     callback play-id(string);
     callback audition-id(string, bool);
     callback stop-audition();
+    callback phrase-audition(string, float, float, bool);
+    callback phrase-jump(string, float);
+    callback phrase-countdown(string, float);
+    callback phrase-pair-preview(string, float, string, float);
+    callback clear-phrase-prep();
     callback enqueue-id(string, bool);
     callback step(int);
     callback seek-to(float);
@@ -1334,6 +1340,25 @@ export component DeckBar inherits Rectangle {
                         Deck.queue-open = false;
                     }
                 }
+            }
+        }
+
+        if Deck.phrase-status != "" : HorizontalLayout {
+            spacing: 8px;
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: Deck.phrase-status;
+                color: Theme.accent;
+                font-size: 11.5px;
+                vertical-alignment: center;
+            }
+            ActionButton {
+                label: Deck.auditioning ? "Stop preview" : "Clear countdown";
+                quiet: true;
+                horizontal-padding: 7px;
+                min-height: 22px; preferred-height: 22px; max-height: 22px;
+                text-size: 11px;
+                clicked => { Deck.clear-phrase-prep(); }
             }
         }
 

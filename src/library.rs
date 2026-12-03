@@ -1,6 +1,7 @@
 mod backup;
 mod edits;
 mod imports;
+mod phrases;
 mod values;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -40,6 +41,13 @@ CREATE TABLE IF NOT EXISTS waveform_details (
 CREATE TRIGGER IF NOT EXISTS delete_waveform AFTER DELETE ON tracks
 BEGIN
     DELETE FROM waveform_details WHERE track_id = OLD.id;
+END;
+CREATE TABLE IF NOT EXISTS phrase_maps (
+    track_id TEXT PRIMARY KEY, generated TEXT, curated TEXT
+);
+CREATE TRIGGER IF NOT EXISTS delete_phrase_map AFTER DELETE ON tracks
+BEGIN
+    DELETE FROM phrase_maps WHERE track_id = OLD.id;
 END;
 CREATE TABLE IF NOT EXISTS playlists (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, changes TEXT NOT NULL);
@@ -404,9 +412,26 @@ impl Library {
         })
     }
 
+    pub(crate) fn analyze_phrase_map(
+        &self,
+        payload: &Value,
+        algorithm: &str,
+        detector: impl FnOnce(&Path, &Value) -> Result<Value>,
+    ) -> Result<Value> {
+        phrases::analyze(self, payload, algorithm, detector)
+    }
+
     pub fn dispatch(&self, action: &str, payload: &Value) -> Result<Value> {
         ensure!(payload.is_object(), "A payload object is required.");
         match action {
+            "analyzePhraseMap" => self.analyze_phrase_map(
+                payload,
+                crate::audio::phrases::ALGORITHM,
+                crate::audio::phrases::analyze,
+            ),
+            action if phrases::ACTIONS.contains(&action) => {
+                phrases::dispatch(self, action, payload, crate::audio::phrases::ALGORITHM)
+            }
             "importFiles" => self.import_files(payload, None),
             "importLibraryData" => self.import_library(payload),
             "importTagsJson" | "previewTagsJson" => {

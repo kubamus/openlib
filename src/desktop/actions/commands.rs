@@ -135,6 +135,7 @@ impl Controller {
                 add("Load selected track without playing", "Cue the focused track onto the deck paused", "Selected tracks", "deck load cue", "load-deck");
                 add("Show track spectrogram", "Inspect frequency spectrum and audio specs for the focused track", "Track prep", "spectrogram fft frequency shelf transcode", "spectrogram");
             }
+            add("Open phrase prep…", "Analyze song sections, phrases, vocal timing and mix anchors", "Track prep", "song structure vocal phrase mix section", "workflow:phrases");
             add("Copy the current track's file path", "Copy the audio file path on disk to clipboard", "Selected tracks", "path clipboard copy", "copy-track-path");
         }
 

@@ -2,6 +2,7 @@ mod compatibility;
 mod drone_key;
 mod key_analysis;
 mod myna_key;
+pub(crate) mod phrases;
 mod spectrogram;
 #[cfg(target_os = "macos")]
 mod thumbnail;
@@ -298,6 +299,7 @@ impl Waveform {
 enum DecodePurpose {
     Verify,
     Fingerprint,
+    Phrase,
     Key,
     Analyze { sample_seconds: u32 },
 }
@@ -307,6 +309,7 @@ impl DecodePurpose {
         match self {
             Self::Verify => 0,
             Self::Fingerprint => KEY_SAMPLE_SECONDS,
+            Self::Phrase => 15 * 60,
             Self::Key => FAST_KEY_SAMPLE_SECONDS,
             Self::Analyze { sample_seconds } => sample_seconds,
         }

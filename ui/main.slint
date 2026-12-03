@@ -13,6 +13,7 @@ export { Workspace, TrackRow, NavigationRow, EditorField, MarkerRow, CommandItem
 export { TableLayout, TrackColumn, ColumnOption } from "table-layout.slint";
 export { Deck, CueMark, CuePad, QueueTrack, WaveBin, BeatSegment, GridLabel, RulerTick } from "deck.slint";
 export { Workflows, WorkflowField, WorkflowMarker, WorkflowRow, WorkflowAction } from "workflows.slint";
+export { WorkflowPhraseMark } from "phrase-timeline.slint";
 export { SpectrogramState, SpectrogramTick } from "spectrogram.slint";
 
 // Exact legacy OpenLib vector mark (index.html:22-27)
@@ -633,8 +634,10 @@ export component MainWindow inherits Window {
             MenuItem { title: "Bulk Edit…"; enabled: root.can-run-menu && Workspace.selection-count > 0; activated => { Workspace.command("bulk-edit"); } }
             MenuSeparator {}
             MenuItem { title: "Analyze Selected Tracks…"; enabled: root.can-run-menu; activated => { Workspace.command("analyze"); } }
+            MenuItem { title: "Toggle Phrase Analysis for New Imports"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("toggle-phrase-background"); } }
             MenuItem { title: "Analyze Missing Keys"; enabled: root.can-run-menu; activated => { Workspace.command("missing-keys"); } }
             MenuItem { title: "Find Mixable Tracks…"; enabled: root.can-run-menu; activated => { Workspace.command("workflow:mix"); } }
+            MenuItem { title: "Phrase Prep…"; enabled: root.can-run-menu && Workspace.cursor-index >= 0; activated => { Workspace.command("workflow:phrases"); } }
             MenuItem { title: "View Track Spectrogram"; enabled: root.can-run-menu; activated => { Workspace.command("spectrogram"); } }
             MenuSeparator {}
             MenuItem { title: "Reveal in Finder"; enabled: root.can-run-menu; activated => { Workspace.command("reveal"); } }

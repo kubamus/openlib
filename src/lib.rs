@@ -5,6 +5,7 @@ mod formats;
 mod history;
 pub mod library;
 mod localapi;
+mod mix_phrase;
 #[cfg(target_os = "macos")]
 mod rekordbox;
 mod tools;
@@ -15,7 +16,7 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use library::Library;
 use serde_json::Value;
 
@@ -48,6 +49,16 @@ impl Backend {
         ensure!(payload.is_object(), "A payload object is required.");
         let lib = &self.inner.library;
         match action {
+            "phraseBackgroundSettings" => Ok(serde_json::json!({
+                "enabled": lib.get_setting("phraseAnalysisOnImport.v1")?.as_ref() == Some(&Value::Bool(true))
+            })),
+            "setPhraseBackgroundAnalysis" => {
+                let enabled = payload["enabled"]
+                    .as_bool()
+                    .context("Expected an enabled flag.")?;
+                lib.set_setting("phraseAnalysisOnImport.v1", &Value::Bool(enabled))?;
+                Ok(serde_json::json!({"enabled": enabled}))
+            }
             "previewTagWrite" | "applyTagWrite" | "previewOrganize" | "applyOrganize"
             | "previewRelink" | "applyRelink" => filetools::dispatch(lib, action, &payload),
             #[cfg(target_os = "macos")]
@@ -55,6 +66,78 @@ impl Backend {
                 rekordbox::dispatch(lib, action, &payload)
             }
             "reconcileDuplicates" => duplicates::dispatch(lib, action, &payload),
+            "attachPhraseVocalStem" => {
+                let id = payload["id"].as_str().context("Choose a track.")?;
+                let path = Path::new(payload["path"].as_str().context("Choose a vocal stem.")?);
+                let original = lib.track_path(id)?;
+                let stem = path
+                    .canonicalize()
+                    .context("Could not open the vocal stem.")?;
+                ensure!(
+                    original.canonicalize()? != stem,
+                    "Choose a separate, already isolated stem, not the original track."
+                );
+                let original_map = lib.dispatch("getPhraseMap", &serde_json::json!({"id": id}))?;
+                if let Some(expected) = payload
+                    .get("expectedFileRevision")
+                    .filter(|revision| !revision.is_null())
+                {
+                    ensure!(
+                        expected == &original_map["fileRevision"],
+                        "The track changed after choosing the stem. Reload Phrase Prep and try again."
+                    );
+                }
+                let current = &original_map["map"];
+                let duration = current["duration"]
+                    .as_f64()
+                    .context("Analyze the track or import a phrase map first.")?;
+                ensure!(
+                    original_map["stale"] != true,
+                    "Refresh the phrase map before adding vocals."
+                );
+                ensure!(
+                    current["vocalEvents"].as_array().is_some_and(Vec::is_empty),
+                    "This map already has vocal markers. Review them instead of replacing them."
+                );
+                let events = audio::phrases::vocal_events(&stem, duration)?;
+                ensure!(
+                    !events.is_empty(),
+                    "No reliable vocal activity was found in the selected stem."
+                );
+                let mut map = current.clone();
+                let count = events.len() / 2;
+                map["vocalEvents"] = serde_json::json!(events);
+                map["provenance"]["vocalSources"] = serde_json::json!(["isolated-vocal-stem"]);
+                let mut result = lib.dispatch(
+                    "savePhraseMap",
+                    &serde_json::json!({
+                        "id": id, "map": map, "expected": current,
+                        "expectedFileRevision": original_map["fileRevision"]
+                    }),
+                )?;
+                result["vocalStemRanges"] = serde_json::json!(count);
+                Ok(result)
+            }
+            "preAlignPhrases" => {
+                let from = payload["fromId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("Choose the outgoing track."))?;
+                let to = payload["toId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("Choose the incoming track."))?;
+                ensure!(from != to, "Choose two different tracks.");
+                let from_payload = serde_json::json!({"id":from});
+                let to_payload = serde_json::json!({"id":to});
+                mix_phrase::plan(
+                    &lib.dispatch("getTrack", &from_payload)?,
+                    &lib.dispatch("getTrack", &to_payload)?,
+                    &lib.dispatch("getPhraseMap", &from_payload)?,
+                    &lib.dispatch("getPhraseMap", &to_payload)?,
+                    &payload,
+                )
+            }
             "importLibrary" | "previewLibraryImport" | "exportLibrary" | "previewLibraryExport" => {
                 formats::dispatch(lib, action, &payload)
             }

@@ -1,0 +1,52 @@
+{
+  "dataset": "Synthetic smoke fixture, not recordings or model results",
+  "synthetic": true,
+  "tracks": [
+    {
+      "id": "rap-fixture", "genre": "rap", "bpm": 120,
+      "reference": {
+        "duration": 12,
+        "sections": [
+          {"start": 0, "end": 4, "label": "intro", "mixAnchor": true},
+          {"start": 4, "end": 8, "label": "verse"},
+          {"start": 8, "end": 12, "label": "chorus"}
+        ],
+        "phrases": [{"start": 0, "end": 2}, {"start": 2, "end": 12}],
+        "vocalEvents": [{"time": 4, "kind": "enter"}, {"time": 12, "kind": "exit"}]
+      }
+    },
+    {
+      "id": "house-fixture", "genre": "house", "duration": 16,
+      "reference": [
+        {"start": 0, "end": 8, "label": "build"},
+        {"start": 8, "end": 16, "label": "drop"}
+      ]
+    }
+  ],
+  "systems": {
+    "current-fixture": {
+      "rap-fixture": {
+        "duration": 12, "algorithm": "synthetic-current",
+        "sections": [
+          {"start": 0, "end": 4.25, "label": "intro", "confidence": 0.9, "mixAnchor": 0.1},
+          {"start": 4.25, "end": 9, "label": "verse"},
+          {"start": 9, "end": 12, "label": "chorus"}
+        ],
+        "phrases": [{"start": 0, "end": 2.2}, {"start": 2.2, "end": 12}],
+        "vocalEvents": [{"time": 4.2, "kind": "enter", "confidence": 0.9}]
+      },
+      "house-fixture": [
+        {"start": 0, "end": 8, "label": "build"},
+        {"start": 8, "end": 16, "label": "drop"}
+      ]
+    },
+    "sections-only-fixture": {
+      "rap-fixture": [
+        {"start": 0, "end": 4, "label": "Intro"},
+        {"start": 4, "end": 8, "label": "Verse 1"},
+        {"start": 8, "end": 12, "label": "Hook"}
+      ],
+      "house-fixture": "fixture-prediction.json"
+    }
+  }
+}

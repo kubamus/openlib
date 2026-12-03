@@ -1,0 +1,64 @@
+name: Phrase preparation macOS
+
+on:
+  push:
+    branches: [feat/phrase-preparation]
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/phrase-preparation.yml'
+      - 'src/audio/phrases.rs'
+      - 'src/library/phrases.rs'
+      - 'src/desktop/workflows/phrases.rs'
+      - 'src/mix_phrase.rs'
+      - 'tests/phrase_preparation.rs'
+      - 'scripts/phrase-benchmark/**'
+      - 'scripts/benchmark-phrases.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phrase-preparation-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal
+          rustup default 1.94.0
+          command -v ffmpeg >/dev/null || brew install ffmpeg
+      - name: Test Rust library and desktop code
+        run: cargo test --locked --no-fail-fast
+      - name: Test benchmark CLI
+        run: python3 -B scripts/phrase-benchmark/test_benchmark.py
+      - name: Exercise the native app and Phrase Prep
+        run: cargo run --locked -- --smoke-test
+
+  package:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal
+          rustup default 1.94.0
+      - name: Package OpenLib.app
+        run: ./scripts/package-macos.sh
+      - name: Save packaged app
+        run: ditto -c -k --sequesterRsrc --keepParent dist/OpenLib.app dist/OpenLib-macOS-arm64.zip
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: OpenLib-macOS-arm64
+          path: dist/OpenLib-macOS-arm64.zip
+          if-no-files-found: error

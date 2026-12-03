@@ -540,6 +540,29 @@ impl Controller {
         let view = state.view.clone();
         drop(state);
         match command {
+            "toggle-phrase-background" => {
+                let this = self.clone();
+                self.work(
+                    |backend| {
+                        let current = backend.run("phraseBackgroundSettings", json!({}))?;
+                        backend.run("setPhraseBackgroundAnalysis", json!({"enabled":current["enabled"] != true}))
+                    },
+                    move |result| match result {
+                        Ok(state) => {
+                            this.notice(
+                                if state["enabled"] == true {
+                                    "Phrase analysis enabled for new imports."
+                                } else {
+                                    "Phrase analysis disabled for new imports."
+                                },
+                                false,
+                            );
+                            this.refresh();
+                        }
+                        Err(error) => this.notice(&format!("{error:#}"), true),
+                    },
+                );
+            }
             "select-all" => self.select_all(),
             "inspect-playing" => {
                 if let Some(ui) = self.ui() {

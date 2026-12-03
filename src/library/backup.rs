@@ -88,6 +88,7 @@ impl Library {
         let has_settings = has_table(&snapshot, "settings")?;
         let has_waveform = has_table(&snapshot, "waveform_details")?;
         let has_plays = has_table(&snapshot, "play_events")?;
+        let has_phrases = has_table(&snapshot, "phrase_maps")?;
 
         let previous_backup = self
             .db_path
@@ -115,6 +116,9 @@ impl Library {
             }
             if has_plays {
                 copy_plays(&snapshot, db)?;
+            }
+            if has_phrases {
+                super::phrases::copy_snapshot(&snapshot, db)?;
             }
             let vocab = if has_settings { get_setting(&snapshot, TAG_VOCABULARY)? } else { None };
             if let Some(vocab) = vocab.filter(Value::is_array) {

@@ -381,7 +381,10 @@ pub(in crate::desktop) fn run_smoke(
                     // Verify navigation Back / Forward history
                     ensure!(view.get_can_go_back(), "Expected back navigation history.");
                     view.invoke_go_back();
-                    ensure!(view.get_can_go_forward(), "Expected forward navigation history.");
+                    ensure!(
+                        view.get_can_go_forward(),
+                        "Expected forward navigation history."
+                    );
                     view.invoke_go_forward();
                     // Verify inspect-playing (⌘J) jumps back to the playing track
                     view.invoke_command("inspect-playing".into());
@@ -418,8 +421,41 @@ pub(in crate::desktop) fn run_smoke(
                             )?;
                         }
                         spec.invoke_close();
-                        return Ok(true);
+                        view.invoke_command("workflow:phrases".into());
+                        phase.set(18);
                     }
+                }
+                18 if workflows.get_open() && !workflows.get_busy() => {
+                    ensure!(
+                        !workflows.get_failed() && workflows.get_title() == "Phrase prep",
+                        "Phrase prep did not open: {}",
+                        workflows.get_status()
+                    );
+                    let analyze = workflows
+                        .get_actions()
+                        .iter()
+                        .position(|action| action.label == "Analyze locally")
+                        .context("Phrase prep has no local analysis action.")?;
+                    workflows.invoke_execute(analyze as i32);
+                    phase.set(19);
+                }
+                19 if !workflows.get_busy() => {
+                    ensure!(
+                        !workflows.get_failed() && workflows.get_status().contains("sections"),
+                        "Phrase preparation did not show an analyzed map: {}",
+                        workflows.get_status()
+                    );
+                    let result =
+                        backend.run("getPhraseMap", json!({"id": target.borrow().as_str()}))?;
+                    ensure!(
+                        result["map"]["sections"]
+                            .as_array()
+                            .is_some_and(|sections| !sections.is_empty())
+                            && result["map"]["duration"].as_f64().unwrap_or_default() > 0.0,
+                        "The native workflow did not persist an analysis map: {result}"
+                    );
+                    workflows.invoke_close();
+                    return Ok(true);
                 }
                 _ => {}
             }

@@ -1,6 +1,7 @@
 import { ComboBox, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
 import { ActionButton, IconButton, StyledCheckBox, Theme } from "theme.slint";
 import { Deck } from "deck.slint";
+import { PhraseTimeline, WorkflowPhraseMark } from "phrase-timeline.slint";
 
 export struct WorkflowField {
     index: int,
@@ -62,6 +63,8 @@ export global Workflows {
     in property <bool> marker-editor;
     in property <string> marker-unit;
     in property <[WorkflowMarker]> markers;
+    in property <[WorkflowPhraseMark]> phrase-timeline;
+    in property <string> phrase-duration;
     in property <[WorkflowRow]> rows;
     in property <[WorkflowAction]> actions;
     callback show(string);
@@ -321,6 +324,7 @@ export component WorkflowPanel inherits Rectangle {
             VerticalLayout {
                 width: scroll.content-width;
                 spacing: 12px;
+                if Workflows.phrase-timeline.length > 0: PhraseTimeline { marks: Workflows.phrase-timeline; duration-label: Workflows.phrase-duration; }
                 for field in Workflows.fields: WorkflowInput { field: field; index: field.index; }
                 if Workflows.marker-editor: CueTemplateEditor {}
                 for row[i] in Workflows.rows: WorkflowResult { item: row; index: i; }
