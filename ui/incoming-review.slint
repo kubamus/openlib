@@ -1,0 +1,191 @@
+import { ComboBox, LineEdit } from "std-widgets.slint";
+import { Theme, ActionButton, IconButton, Divider, Subtle } from "theme.slint";
+import { Workspace } from "workspace-data.slint";
+import { Deck } from "deck.slint";
+
+export global IncomingReview {
+    in property <bool> open;
+    in property <string> track-id;
+    in property <string> title;
+    in property <string> artist;
+    in property <string> details;
+    in property <string> progress;
+    in property <string> current-tags;
+    in property <int> current-rating;
+    in property <bool> can-audition;
+    in property <string> last-tags;
+    in property <string> error;
+    in property <string> audition-error;
+    in property <[string]> playlist-names;
+    in-out property <int> playlist-index;
+    in-out property <int> rating: -1;
+    in-out property <string> add-tags;
+
+    callback start();
+    callback save();
+    callback skip();
+    callback close();
+    callback audition();
+}
+
+export component IncomingReviewOverlay inherits Rectangle {
+    background: #000a;
+    accessible-role: groupbox;
+    accessible-label: "Quick review incoming tracks";
+    public function activate() { shortcuts.focus(); }
+
+    TouchArea {}
+    shortcuts := FocusScope {
+        key-pressed(event) => {
+            if (Workspace.busy || event.repeat || event.modifiers.alt || event.modifiers.control || event.modifiers.meta) { return reject; }
+            // The tag field keeps its own text entry keys; Enter commits the current choices.
+            if (tag-input.has-focus) { return reject; }
+            if (event.text == " " && IncomingReview.can-audition) { IncomingReview.audition(); return accept; }
+            if (event.text == Key.Return) { IncomingReview.save(); return accept; }
+            if (event.text == "s" || event.text == "S") { IncomingReview.skip(); return accept; }
+            if (event.text == "t" || event.text == "T") { tag-input.focus(); return accept; }
+            if (event.text == "p" || event.text == "P") { destination.focus(); return accept; }
+            if (event.text == "r" || event.text == "R") {
+                if (IncomingReview.last-tags != "") { IncomingReview.add-tags = IncomingReview.last-tags; }
+                return accept;
+            }
+            if (event.text == "0") { IncomingReview.rating = 0; return accept; }
+            if (event.text == "1") { IncomingReview.rating = 1; return accept; }
+            if (event.text == "2") { IncomingReview.rating = 2; return accept; }
+            if (event.text == "3") { IncomingReview.rating = 3; return accept; }
+            if (event.text == "4") { IncomingReview.rating = 4; return accept; }
+            if (event.text == "5") { IncomingReview.rating = 5; return accept; }
+            return reject;
+        }
+
+        Rectangle {
+            width: min(parent.width - 48px, 570px);
+            height: body.preferred-height;
+            background: Theme.panel;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.line-hi;
+
+            body := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text { text: "Quick review"; color: Theme.fg; font-size: 17px; font-weight: 650; }
+                        Subtle { text: IncomingReview.progress; font-size: 12px; }
+                    }
+                    IconButton {
+                        icon: "close"; description: "Close Incoming review"; quiet: true;
+                        enabled: !Workspace.busy;
+                        clicked => { IncomingReview.close(); }
+                    }
+                }
+                Divider {}
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        Text {
+                            text: IncomingReview.title; font-size: 16px; font-weight: 650; color: Theme.fg;
+                            overflow: elide; accessible-live-region: polite;
+                        }
+                        Subtle {
+                            text: IncomingReview.artist + (IncomingReview.details == "" ? "" : "  ·  " + IncomingReview.details);
+                            overflow: elide;
+                        }
+                    }
+                    ActionButton {
+                        label: Deck.auditioning && Deck.track-id == IncomingReview.track-id && Deck.playing ? "Pause audition" : "Audition";
+                        enabled: IncomingReview.can-audition && !Workspace.busy;
+                        clicked => { IncomingReview.audition(); }
+                    }
+                }
+                if !IncomingReview.can-audition : Subtle {
+                    text: "Audio file is missing. You can still update the catalog.";
+                }
+                if IncomingReview.audition-error != "" : Text {
+                    text: IncomingReview.audition-error; color: Theme.danger; wrap: word-wrap; accessible-live-region: assertive;
+                }
+                VerticalLayout {
+                    spacing: 5px;
+                    Subtle { text: "Energy rating"; }
+                    HorizontalLayout {
+                        spacing: 5px;
+                        alignment: start;
+                        ActionButton {
+                            label: IncomingReview.current-rating > 0 ? "Keep " + IncomingReview.current-rating + " ★" : "Keep unrated";
+                            selected: IncomingReview.rating < 0; enabled: !Workspace.busy;
+                            clicked => { IncomingReview.rating = -1; }
+                        }
+                        for n in 5 : ActionButton {
+                            label: (n + 1) + " ★";
+                            selected: IncomingReview.rating == n + 1; enabled: !Workspace.busy;
+                            clicked => { IncomingReview.rating = n + 1; }
+                        }
+                        ActionButton {
+                            label: "Clear";
+                            selected: IncomingReview.rating == 0; enabled: !Workspace.busy;
+                            clicked => { IncomingReview.rating = 0; }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 5px;
+                    Subtle {
+                        text: "Add tags" + (IncomingReview.current-tags == "" ? "" : "  ·  Existing: " + IncomingReview.current-tags);
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        tag-input := LineEdit {
+                            text <=> IncomingReview.add-tags;
+                            enabled: !Workspace.busy; horizontal-stretch: 1;
+                            accessible-label: "Add tags to this track";
+                            placeholder-text: "Separate tags with commas";
+                            accepted => { if (!Workspace.busy) { IncomingReview.save(); } }
+                        }
+                        ActionButton {
+                            label: "Repeat last tags";
+                            enabled: IncomingReview.last-tags != "" && !Workspace.busy;
+                            clicked => { IncomingReview.add-tags = IncomingReview.last-tags; }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 5px;
+                    Subtle { text: "Add to playlist"; }
+                    destination := ComboBox {
+                        accessible-label: "Add to playlist";
+                        model: IncomingReview.playlist-names;
+                        current-index <=> IncomingReview.playlist-index;
+                        enabled: !Workspace.busy;
+                    }
+                }
+                if IncomingReview.error != "" : Text {
+                    text: IncomingReview.error; color: Theme.danger; wrap: word-wrap; accessible-live-region: assertive;
+                }
+                Divider {}
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    ActionButton {
+                        label: "Skip for later"; enabled: !Workspace.busy;
+                        clicked => { IncomingReview.skip(); }
+                    }
+                    ActionButton {
+                        label: Workspace.busy ? "Saving…" : "Save & next"; primary: true; enabled: !Workspace.busy;
+                        clicked => { IncomingReview.save(); }
+                    }
+                }
+                Subtle {
+                    text: "Space  Audition  ·  1–5  Rate  ·  T  Tags  ·  R  Repeat tags  ·  P  Playlist\nEnter  Save  ·  S  Skip  ·  Esc  Close";
+                    wrap: word-wrap; font-size: 11px;
+                }
+            }
+        }
+    }
+}

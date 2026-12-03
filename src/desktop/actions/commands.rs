@@ -10,7 +10,7 @@ pub(super) struct CommandEntry {
 }
 
 impl CommandEntry {
-    fn full(label: &str, hint: &str, category: &str, keywords: &str, action: &str) -> Self {
+    pub(super) fn full(label: &str, hint: &str, category: &str, keywords: &str, action: &str) -> Self {
         Self {
             label: label.into(),
             hint: hint.into(),
@@ -67,13 +67,18 @@ impl Controller {
             "set-session",
         );
 
+        add("Save current view…", "Keep search, filters, sorting and table layout without a playlist", "Saved views", "working views preset layout save", "save-working-view");
+        add("Manage saved views…", "Apply, rename, replace or delete view presets", "Saved views", "working views presets manage layout", "manage-working-views");
+
         // Track prep & Health
+        add("Saved transitions…", "Open outgoing and incoming cue times for saved pairs", "Track prep", "transition pair blend exit entry notes", "workflow:transitions");
         add("Find mixable tracks…", "Discover harmonically and tempo-compatible tracks", "Track prep", "harmonic mixing camelot key bpm compatible", "workflow:mix");
         add("Generate cues from a template…", "Batch-create intro, drop, break, and outro cues or loops", "Track prep", "cue template loops batch markers", "workflow:cues");
         add("Match a set list…", "Paste a tracklist and match it against your library", "Track prep", "setlist tracklist match playlist", "workflow:setlist");
         add("Clean up metadata…", "Run batch text cleanup recipes on titles, artists, genres", "Track prep", "batch recipe cleanup titlecase regex split", "workflow:recipes");
         add("Analyze tracks with missing waveforms", "Compute waveforms, BPM, and keys for unanalyzed tracks", "Library health", "waveform bpm key analysis", "analyze-unanalyzed");
         add("Analyze missing musical keys", "Detect musical keys for tracks without a key", "Library health", "key detection drone myna", "missing-keys");
+        add("Compare track versions…", "Compare alternate editions at the same playhead and mark a preferred version", "Track prep", "versions clean explicit intro extended favorite audition", "workflow:versions");
         add("Find duplicates", "Compare duplicate tracks by metadata, file content, or audio signature", "Library health", "duplicates fingerprint audio reconcile", "workflow:duplicates");
         add("Relink missing files…", "Locate moved audio files by filename or folder path", "Library health", "relink missing files path", "workflow:relink");
         add("Write audio file tags…", "Write catalog metadata into MP3, FLAC, and M4A ID3/Vorbis tags", "Library health", "id3 vorbis write file tags metadata", "workflow:write-tags");
@@ -94,6 +99,7 @@ impl Controller {
             add("Save history to playlist…", "Create a playlist from recently played tracks", "Library", "history playlist", "save-history");
         }
         if state.view == "incoming" && !state.visible.is_empty() {
+            add("Quick review incoming tracks", "Audition, rate, tag, and file new tracks one at a time", "Library", "triage inbox incoming", "quick-review-incoming");
             add("Mark incoming tracks reviewed", "Clear the New badge on incoming tracks", "Library", "review incoming", "review-incoming");
         }
 
@@ -142,6 +148,7 @@ impl Controller {
         if let Some(playlist) = state.current_playlist() {
             add("Edit current playlist…", "Rename, change folder, or edit smart playlist rules", "Current playlist", "rename settings rules", "edit-playlist");
             if playlist["isFolder"] != true {
+                add("Gig readiness check…", "Find missing audio, unprepared tracks and export changes", "Current playlist", "gig readiness check export missing cues versions set", "workflow:gig");
                 add("Toggle current playlist favorite", "Pin or unpin this playlist in Favorites", "Current playlist", "favorite pin star", "favorite-playlist");
                 add("Compare or merge playlists…", "Find shared, unique, or combined tracks across playlists", "Current playlist", "compare merge diff union intersection", "compare");
             }
@@ -173,6 +180,7 @@ impl Controller {
             );
         }
 
+        commands.extend(state.working_views.iter().map(super::working_views::working_view_command));
         drop(state);
         self.show_form(Form::new(
             FormKind::Commands(commands),
@@ -188,6 +196,7 @@ impl Controller {
             concat!(
                 "WORKSPACE & COMMANDS\n",
                 "⌘K   Open or close Commands & playlists\n",
+                "⌘⇧K  Open a saved working view\n",
                 "⌘F   Search the current collection (Esc to clear)\n",
                 "⌘I   Toggle Track details inspector\n",
                 "⌘J   Jump to and inspect playing track\n",

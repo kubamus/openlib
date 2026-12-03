@@ -1,3 +1,5 @@
+name: macOS checks
+
 on:
   push:
     branches: [main, feat/dj-library-workflows]

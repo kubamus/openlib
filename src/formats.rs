@@ -11,6 +11,7 @@ use std::{
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
+mod gig;
 mod structured;
 
 const FIELDS: &[&str] = &[
@@ -946,6 +947,7 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
             result["format"] = data["format"].clone();
             Ok(result)
         }
+        "gigReadiness" => gig::readiness(lib, payload),
         "previewLibraryExport" => Ok(export_plan(lib, payload)?.summary()),
         "exportLibrary" => {
             let path = absolute(library_path(payload)?)?;
@@ -957,7 +959,17 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
                     "The export details changed after review. Review the export again."
                 );
             }
-            plan.write(&path)
+            let mut result = plan.write(&path)?;
+            let explicit_playlist_export = !payload["playlistIds"].is_null()
+                || payload["playlistId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty());
+            if explicit_playlist_export && gig::record_export(lib, &plan, &path).is_err() {
+                result["historyWarning"] = json!(
+                    "The file was saved, but OpenLib could not record the Gig Readiness export baseline."
+                );
+            }
+            Ok(result)
         }
         _ => bail!("Unsupported format action: {action}"),
     }

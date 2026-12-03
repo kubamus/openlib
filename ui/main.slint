@@ -8,12 +8,14 @@ import { Inspector, EditOverlay } from "editor.slint";
 import { Deck, DeckBar } from "deck.slint";
 import { Workflows, WorkflowPanel } from "workflows.slint";
 import { SpectrogramState, SpectrogramOverlay, SpectrogramTick } from "spectrogram.slint";
+import { IncomingReview, IncomingReviewOverlay } from "incoming-review.slint";
 
 export { Workspace, TrackRow, NavigationRow, EditorField, MarkerRow, CommandItem, MenuOption, TagChipRow } from "workspace-data.slint";
 export { TableLayout, TrackColumn, ColumnOption } from "table-layout.slint";
 export { Deck, CueMark, CuePad, QueueTrack, WaveBin, BeatSegment, GridLabel, RulerTick } from "deck.slint";
 export { Workflows, WorkflowField, WorkflowMarker, WorkflowRow, WorkflowAction } from "workflows.slint";
 export { SpectrogramState, SpectrogramTick } from "spectrogram.slint";
+export { IncomingReview } from "incoming-review.slint";
 
 // Exact legacy OpenLib vector mark (index.html:22-27)
 component BrandMark inherits Rectangle {
@@ -586,7 +588,7 @@ export component MainWindow inherits Window {
     private property <bool> editor-open: Workspace.form-title != "";
     private property <bool> about-open;
     private property <bool> text-input-focused: search.has-focus || Workspace.inspector-text-focused || Deck.entry-focused;
-    private property <bool> modal-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Workspace.menu-open;
+    private property <bool> modal-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Workspace.menu-open || IncomingReview.open;
     private property <bool> can-run-menu: !root.modal-open && !Workspace.busy;
     private property <bool> multi-bar-open: !Workflows.open && (Workspace.selection-count > 1 || Workspace.hidden-selection-count > 0);
     private property <length> table-pane-width: max(200px, root.width - root.sidebar-width - (Workspace.inspector-open && !Workflows.open ? root.inspector-width : 0px));
@@ -594,7 +596,7 @@ export component MainWindow inherits Window {
     public function focus-table() { table.activate(); }
     public function reveal-cursor() { table.reveal-cursor(); }
     public function file-drop-enabled() -> bool {
-        return !Workflows.open && !root.editor-open && !root.about-open && !TableLayout.editor-open && !SpectrogramState.open && !Workspace.menu-open && !Workspace.busy;
+        return !Workflows.open && !root.editor-open && !root.about-open && !TableLayout.editor-open && !SpectrogramState.open && !Workspace.menu-open && !IncomingReview.open && !Workspace.busy;
     }
     public function file-drop-destination(x: float, y: float) -> string {
         if (!root.file-drop-enabled()) { return ""; }
@@ -602,6 +604,7 @@ export component MainWindow inherits Window {
         return Workspace.manual-playlist ? Workspace.view : "";
     }
     public function focus-editor() { overlay.activate(); }
+    public function focus-incoming() { incoming-review.activate(); }
 
     MenuBar {
         Menu {
@@ -634,7 +637,9 @@ export component MainWindow inherits Window {
             MenuSeparator {}
             MenuItem { title: "Analyze Selected Tracks…"; enabled: root.can-run-menu; activated => { Workspace.command("analyze"); } }
             MenuItem { title: "Analyze Missing Keys"; enabled: root.can-run-menu; activated => { Workspace.command("missing-keys"); } }
+            MenuItem { title: "Saved Transitions…"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("workflow:transitions"); } }
             MenuItem { title: "Find Mixable Tracks…"; enabled: root.can-run-menu; activated => { Workspace.command("workflow:mix"); } }
+            MenuItem { title: "Compare Track Versions…"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("workflow:versions"); } }
             MenuItem { title: "View Track Spectrogram"; enabled: root.can-run-menu; activated => { Workspace.command("spectrogram"); } }
             MenuSeparator {}
             MenuItem { title: "Reveal in Finder"; enabled: root.can-run-menu; activated => { Workspace.command("reveal"); } }
@@ -645,6 +650,7 @@ export component MainWindow inherits Window {
             title: "Playlist";
             MenuItem { title: "New Playlist…"; shortcut: @keys(Control + N); enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("new-playlist"); } }
             MenuItem { title: "Edit Current Playlist…"; enabled: root.can-run-menu && Workspace.is-playlist; activated => { Workspace.command("edit-playlist"); } }
+            MenuItem { title: "Gig Readiness Check…"; enabled: root.can-run-menu && Workspace.is-playlist && !Workspace.is-folder-view; activated => { Workspace.command("workflow:gig"); } }
             MenuItem { title: "Sort Current Playlist…"; enabled: root.can-run-menu && Workspace.manual-playlist; activated => { Workspace.command("sort-playlist"); } }
             MenuItem { title: "Compare or Merge Playlists…"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("compare"); } }
         }
@@ -654,7 +660,10 @@ export component MainWindow inherits Window {
             MenuItem { title: "Forward"; enabled: root.can-run-menu && Workspace.can-go-forward && !Workflows.open; activated => { Workspace.go-forward(); } }
             MenuSeparator {}
             MenuItem { title: "Search Library"; shortcut: @keys(Control + F); enabled: root.can-run-menu && !Workflows.open; activated => { search.focus(); search.select-all(); } }
-            MenuItem { title: "Commands…"; shortcut: @keys(Control + K); enabled: !TableLayout.editor-open && !root.about-open && !SpectrogramState.open && (!root.editor-open || Workspace.command-mode) && !Workspace.busy; activated => { Workspace.close-menu(); Workspace.command("commands"); } }
+            MenuItem { title: "Commands…"; shortcut: @keys(Control + K); enabled: !IncomingReview.open && !TableLayout.editor-open && !root.about-open && !SpectrogramState.open && (!root.editor-open || Workspace.command-mode) && !Workspace.busy; activated => { Workspace.close-menu(); Workspace.command("commands"); } }
+            MenuItem { title: "Open Saved View…"; shortcut: @keys(Control + Shift + K); enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("open-working-view"); } }
+            MenuItem { title: "Save Current View…"; enabled: root.can-run-menu && Workspace.ready && !Workflows.open; activated => { Workspace.command("save-working-view"); } }
+            MenuItem { title: "Manage Saved Views…"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("manage-working-views"); } }
             MenuItem { title: "Track Columns…"; enabled: root.can-run-menu; activated => { Workspace.command("track-columns"); } }
             MenuItem { title: "Show Playback Queue"; enabled: root.can-run-menu; activated => { Deck.queue-open = !Deck.queue-open; if (Deck.queue-open) { Deck.preparation-open = false; } } }
             MenuItem { title: "Library Activity"; enabled: root.can-run-menu; activated => { Workspace.activity-open = !Workspace.activity-open; } }
@@ -683,6 +692,7 @@ export component MainWindow inherits Window {
 
     app-focus := FocusScope {
         capture-key-pressed(event) => {
+            if (event.text == Key.Escape && IncomingReview.open) { IncomingReview.close(); return accept; }
             if (event.text == Key.Escape && Workspace.menu-open) { Workspace.close-menu(); return accept; }
             if (event.text == Key.Escape && SpectrogramState.open) { SpectrogramState.close(); return accept; }
             if (event.text == Key.Escape && TableLayout.editor-open) { TableLayout.cancel-editor(); return accept; }
@@ -1117,7 +1127,11 @@ export component MainWindow inherits Window {
                                                 clicked => { Workspace.command("workflow:relink"); }
                                             }
                                             if Workspace.view == "incoming" && Workspace.tracks.length > 0 : ActionButton {
-                                                label: "Mark reviewed"; primary: true;
+                                                label: "Quick review"; primary: true; enabled: !Workspace.busy;
+                                                clicked => { Workspace.command("quick-review-incoming"); }
+                                            }
+                                            if Workspace.view == "incoming" && Workspace.tracks.length > 0 : ActionButton {
+                                                label: "Mark reviewed";
                                                 clicked => { Workspace.command("review-incoming"); }
                                             }
                                             if Workspace.view == "incoming" : ActionButton {
@@ -1339,7 +1353,7 @@ export component MainWindow inherits Window {
                                                 Workspace.library-empty ? "Import audio files, drop a folder onto this window, or import an existing DJ library." :
                                                 Workspace.query != "" || Workspace.filters-active ? "Adjust the search query or clear active filters." :
                                                 Workspace.view == "missing" ? "Every audio file in your library was found on disk." :
-                                                Workspace.view == "incoming" ? "New tracks added through your watch folder appear here for review." :
+                                                Workspace.view == "incoming" ? "Import music here or add files to your watch folder." :
                                                 Workspace.is-folder-view ? "Create playlists inside this folder or choose a playlist from the sidebar." :
                                                 Workspace.is-smart-playlist ? "Edit the smart playlist rules or import more tracks." :
                                                 "Drag tracks here from All tracks or drop audio files directly onto this playlist.";
@@ -1363,6 +1377,10 @@ export component MainWindow inherits Window {
                                             }
                                             if Workspace.query != "" || Workspace.filters-active : ActionButton {
                                                 label: "Clear filters"; clicked => { Workspace.command("clear-filters"); }
+                                            }
+                                            if Workspace.view == "incoming" && !Workspace.library-empty : ActionButton {
+                                                label: "Import into Incoming"; primary: true; enabled: !Workspace.busy;
+                                                clicked => { Workspace.command("import"); }
                                             }
                                             if Workspace.view == "incoming" && !Workspace.library-empty : ActionButton {
                                                 label: "Configure watch folder"; clicked => { Workspace.command("workflow:watch"); }
@@ -1605,6 +1623,7 @@ export component MainWindow inherits Window {
         if TableLayout.editor-open : TrackColumnEditor {}
         overlay := EditOverlay { visible: root.editor-open; }
         if SpectrogramState.open : SpectrogramOverlay {}
+        incoming-review := IncomingReviewOverlay { visible: IncomingReview.open; }
         Rectangle {
             visible: root.about-open;
             background: #000a;

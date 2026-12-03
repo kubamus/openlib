@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use lofty::{
     config::WriteOptions,
     file::TaggedFileExt,
+    id3::v2::{Frame, Id3v2Tag},
     tag::{Accessor, ItemKey, Tag, TagExt, TagType, items::Timestamp},
 };
 use serde_json::{Value, json};
@@ -184,6 +185,16 @@ fn rekordbox_comment(track: &Value, existing: &str) -> String {
     )
 }
 
+/// FFmpeg and some taggers write a comment as user text rather than COMM.
+fn id3_comment_aliases(tag: &Id3v2Tag) -> impl Iterator<Item = (&str, &str)> {
+    tag.into_iter().filter_map(|frame| match frame {
+        Frame::UserText(text) if text.description.eq_ignore_ascii_case("comment") => {
+            Some((text.description.as_ref(), text.content.as_ref()))
+        }
+        _ => None,
+    })
+}
+
 fn preview_rekordbox_comment(track: &Value, path: &Path, kind: TagType) -> Result<Value> {
     let audio = lofty::read_from_path(path).context("Could not read the audio tags.")?;
     ensure!(
@@ -200,7 +211,20 @@ fn preview_rekordbox_comment(track: &Value, path: &Path, kind: TagType) -> Resul
             } else {
                 ItemKey::Comment
             };
-            tag.get_strings(key).collect::<Vec<_>>().join("\n")
+            let mut existing = tag.get_strings(key).collect::<Vec<_>>().join("\n");
+            if kind == TagType::Id3v2 {
+                let id3 = Id3v2Tag::from(tag.clone());
+                let mut seen: HashSet<String> = tag.get_strings(key).map(str::to_owned).collect();
+                for (_, value) in id3_comment_aliases(&id3) {
+                    if !value.is_empty() && seen.insert(value.to_owned()) {
+                        if !existing.is_empty() {
+                            existing.push_str("\n\n");
+                        }
+                        existing.push_str(value);
+                    }
+                }
+            }
+            existing
         })
         .unwrap_or_default();
     let comment = rekordbox_comment(track, &existing);
@@ -437,8 +461,19 @@ fn write_tags(entry: &Value) -> Result<Value> {
     }
     let mut options = WriteOptions::default();
     options.use_id3v23(kind == TagType::Id3v2);
-    tag.save_to_path(staged.path(), options)
-        .context("Could not safely write the audio tags.")?;
+    if kind == TagType::Id3v2 && entry["tags"]["comment"].is_string() {
+        let mut id3 = Id3v2Tag::from(tag);
+        let aliases: Vec<_> = id3_comment_aliases(&id3)
+            .map(|(name, _)| name.to_owned())
+            .collect();
+        for alias in aliases {
+            id3.remove_user_text(&alias);
+        }
+        id3.save_to_path(staged.path(), options)
+    } else {
+        tag.save_to_path(staged.path(), options)
+    }
+    .context("Could not safely write the audio tags.")?;
     audio::decode_first_audio(staged.path())
         .context("The tagged copy could not be decoded. The original was kept.")?;
     ensure!(

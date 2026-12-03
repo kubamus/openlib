@@ -7,7 +7,7 @@ const LIBRARY_PICKER: Picker = Picker::File(
 const TAGS_PICKER: Picker = Picker::File("JSON file", &["json"]);
 const BACKUP_PICKER: Picker = Picker::File("OpenLib backup", &["sqlite", "db"]);
 
-const FORMATS: &[(&str, &str, &[&str])] = &[
+pub(super) const FORMATS: &[(&str, &str, &[&str])] = &[
     ("rekordbox", "Rekordbox XML", &["xml"]),
     ("traktor", "Traktor NML", &["nml"]),
     ("virtualdj", "VirtualDJ XML", &["xml"]),
@@ -361,7 +361,7 @@ fn export_setup(backend: &Backend, context: &Context) -> Result<Screen> {
     Ok(screen)
 }
 
-fn playlist_path(playlist: &Value, playlists: &[Value]) -> String {
+pub(super) fn playlist_path(playlist: &Value, playlists: &[Value]) -> String {
     let mut chain = vec![text(&playlist["name"])];
     let mut next = text(&playlist["parentId"]);
     // The catalog validates its tree. The cap also keeps a malformed legacy catalog navigable.
@@ -379,7 +379,7 @@ fn playlist_path(playlist: &Value, playlists: &[Value]) -> String {
     chain.join(" / ")
 }
 
-fn preview_export(
+pub(super) fn preview_export(
     backend: &Backend,
     mut payload: Value,
     scope: &str,
@@ -416,11 +416,15 @@ fn preview_export(
             payload["path"] = json!(path);
             Ok(work(move |backend| {
                 let result = backend.run("exportLibrary", payload)?;
-                Ok(saved(
+                let mut screen = saved(
                     "Export saved",
                     format!("{} tracks exported.", result["tracks"]),
                     &path,
-                ))
+                );
+                if let Some(warning) = result["historyWarning"].as_str() {
+                    screen.rows.push(Row::info("Export history", warning));
+                }
+                Ok(screen)
             }))
         }));
     Ok(screen)

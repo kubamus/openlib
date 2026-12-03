@@ -518,6 +518,64 @@ pub(super) fn review_incoming(db: &Connection, payload: &Value) -> Result<Value>
     Ok(json!({"reviewed": changes.len()}))
 }
 
+/// Commit the DJ's changes as one transaction and one Undo operation.
+pub(super) fn commit_incoming_review(db: &Connection, payload: &Value) -> Result<Value> {
+    let identifier = id(&payload["id"])?;
+    let track = require(db, Tracks, identifier)?;
+    ensure!(
+        truthy(&track["incoming"]) && !truthy(&track["archived"]),
+        "This track is no longer waiting for review."
+    );
+    let mut updated = track.clone();
+    updated["incoming"] = json!(false);
+    if let Some(value) = payload.get("rating") {
+        ensure!(
+            value
+                .as_u64()
+                .is_some_and(|rating| (1..=5).contains(&rating))
+                || value.is_null(),
+            "Use a whole-star rating from 1 to 5, or clear the rating."
+        );
+        updated["rating"] = value.clone();
+    }
+    let mut changes = Vec::new();
+    if let Some(value) = payload.get("addTags") {
+        let old_vocab = get_setting(db, TAG_VOCABULARY)?;
+        let mut vocab = vocabulary(db)?;
+        let initial_size = vocab.len();
+        let mut merged = tags(&track["tags"], &mut vocab)?;
+        let mut present: HashSet<_> = merged.iter().map(|tag| fold(tag)).collect();
+        merged.extend(
+            tags(value, &mut vocab)?
+                .into_iter()
+                .filter(|tag| present.insert(fold(tag))),
+        );
+        updated["tags"] = json!(merged);
+        if vocab.len() != initial_size {
+            save_vocabulary(db, &vocab)?;
+            changes.push(json!(["settings", TAG_VOCABULARY, old_vocab]));
+        }
+    }
+
+    if let Some(value) = payload.get("playlistId").filter(|value| !value.is_null()) {
+        let existing = require(db, Playlists, id(value)?)?;
+        ensure!(
+            !truthy(&existing["isFolder"]) && existing["smartRules"].is_null(),
+            "Choose a manual playlist."
+        );
+        let mut ids = unique_ids(list(&existing["trackIds"], "Track IDs")?)?;
+        if !ids.contains(&identifier) {
+            ids.push(identifier);
+            let mut next = existing.clone();
+            next["trackIds"] = json!(ids);
+            record(db, &mut changes, Playlists, Some(&existing), Some(&next))?;
+        }
+    }
+    record(db, &mut changes, Tracks, Some(&track), Some(&updated))?;
+    history(db, &changes)?;
+    Ok(public_track(updated))
+}
+
 pub(super) fn undo(db: &Connection) -> Result<Value> {
     let latest: Option<(i64, String)> = db
         .query_row(

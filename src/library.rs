@@ -1,7 +1,9 @@
 mod backup;
 mod edits;
 mod imports;
+mod transitions;
 mod values;
+pub mod working_views;
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -465,6 +467,16 @@ impl Library {
                 self.set_setting(TABLE_PREFERENCES, &prefs)?;
                 Ok(prefs)
             }
+            "listWorkingViews" => self.transaction(false, |db| Ok(json!(working_views::list(db)?))),
+            "createWorkingView" | "renameWorkingView" | "updateWorkingView"
+            | "deleteWorkingView" => {
+                self.transaction(true, |db| working_views::edit(db, action, payload))
+            }
+            "listTransitions" | "saveTransition" | "deleteTransition" => {
+                self.transaction(action != "listTransitions", |db| {
+                    transitions::dispatch(db, action, payload)
+                })
+            }
             "resetTablePreferences" => {
                 self.connect()?
                     .execute("DELETE FROM settings WHERE key = ?", [TABLE_PREFERENCES])?;
@@ -475,6 +487,9 @@ impl Library {
             }
             "commitFileMove" => self.transaction(true, |db| edits::commit_file_move(db, payload)),
             "reviewIncoming" => self.transaction(true, |db| edits::review_incoming(db, payload)),
+            "commitIncomingReview" => {
+                self.transaction(true, |db| edits::commit_incoming_review(db, payload))
+            }
             "undo" => self.transaction(true, edits::undo),
             "createPlaylist" | "updatePlaylist" | "updateRegularPlaylist" | "deletePlaylist" => {
                 self.transaction(true, |db| edits::edit_playlist(db, action, payload))
@@ -823,6 +838,7 @@ fn state(db: &Connection, include_overview: bool) -> Result<Value> {
         ("tracks".into(), Value::Array(tracks)),
         ("playlists".into(), Value::Array(playlists)),
         ("canUndo".into(), Value::Bool(can_undo)),
+        ("workingViews".into(), json!(working_views::list(db)?)),
     ])))
 }
 

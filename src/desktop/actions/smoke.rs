@@ -1,3 +1,4 @@
+use super::super::IncomingReview;
 use super::{Controller, Deck, MainWindow, SpectrogramState, Workflows, Workspace};
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
@@ -27,6 +28,8 @@ pub(in crate::desktop) fn run_smoke(
     let phase = Cell::new(0);
     let started = Instant::now();
     let target = RefCell::new(String::new());
+    let review_target = RefCell::new(String::new());
+    let review_playlist = RefCell::new(String::new());
     let controller = controller.clone();
     controller.state().borrow_mut().analysis_paused = true;
     let outcome = result.clone();
@@ -381,7 +384,10 @@ pub(in crate::desktop) fn run_smoke(
                     // Verify navigation Back / Forward history
                     ensure!(view.get_can_go_back(), "Expected back navigation history.");
                     view.invoke_go_back();
-                    ensure!(view.get_can_go_forward(), "Expected forward navigation history.");
+                    ensure!(
+                        view.get_can_go_forward(),
+                        "Expected forward navigation history."
+                    );
                     view.invoke_go_forward();
                     // Verify inspect-playing (⌘J) jumps back to the playing track
                     view.invoke_command("inspect-playing".into());
@@ -418,8 +424,204 @@ pub(in crate::desktop) fn run_smoke(
                             )?;
                         }
                         spec.invoke_close();
-                        return Ok(true);
+                        view.invoke_command("commands".into());
+                        ensure!(view.get_command_mode(), "Command palette did not open.");
+                        view.invoke_cancel_form();
+                        ensure!(
+                            !view.get_command_mode(),
+                            "Dismissed palette retained command mode."
+                        );
+                        view.invoke_command("commands".into());
+                        ensure!(view.get_command_mode(), "Command palette did not reopen.");
+                        view.invoke_cancel_form();
+
+                        view.set_query("smoke view".into());
+                        view.invoke_search("smoke view".into());
+                        view.invoke_set_quick_filter("prep".into(), "Has cues".into());
+                        view.invoke_sort("title".into());
+                        let original_layout = controller.table().current_preferences();
+                        let mut compact_layout = original_layout.clone();
+                        compact_layout["widths"]["title"] = json!(321);
+                        compact_layout["density"] = json!("compact");
+                        controller.table().replace_preferences(&ui, &compact_layout);
+                        view.invoke_command("save-working-view".into());
+                        view.invoke_change_form(0, "Smoke saved view".into());
+                        view.invoke_submit_form();
+                        phase.set(18);
                     }
+                }
+                18 if !view.get_busy() && view.get_form_title().is_empty() => {
+                    let before_apply = backend.run("listWorkingViews", json!({}))?;
+                    ensure!(
+                        before_apply[0]["name"] == "Smoke saved view",
+                        "Saved working view was not persisted."
+                    );
+                    view.invoke_command("clear-filters".into());
+                    view.invoke_sort("bpm".into());
+                    let mut layout = controller.table().current_preferences();
+                    layout["widths"]["title"] = json!(176);
+                    layout["density"] = json!("default");
+                    controller.table().replace_preferences(&ui, &layout);
+
+                    view.invoke_command("open-working-view".into());
+                    ensure!(
+                        view.get_commands().row_count() == 1,
+                        "Saved view was not available."
+                    );
+                    view.invoke_choose_command(0);
+                    ensure!(
+                        view.get_query() == "smoke view"
+                            && view.get_prep_index() == 2
+                            && view.get_sort_field() == "title"
+                            && ui.global::<super::super::TableLayout>().get_compact()
+                            && controller.table().current_preferences()["widths"]["title"] == 321,
+                        "Applying the view did not restore search, prep, sort and layout."
+                    );
+                    let state = backend.run("workspaceState", json!({}))?;
+                    let playlist = state["playlists"]
+                        .as_array()
+                        .and_then(|lists| {
+                            lists
+                                .iter()
+                                .find(|list| list["name"] == "Smoke test playlist")
+                        })
+                        .and_then(|list| list["id"].as_str())
+                        .context("Smoke test playlist is unavailable for Gig Readiness.")?;
+                    view.invoke_navigate(format!("playlist:{playlist}").into());
+                    view.invoke_command("workflow:gig".into());
+                    phase.set(19);
+                }
+                19 if workflows.get_open() && !workflows.get_busy() => {
+                    ensure!(
+                        !workflows.get_failed() && workflows.get_actions().row_count() == 1,
+                        "Gig Readiness setup failed. {}",
+                        workflows.get_status()
+                    );
+                    workflows.invoke_execute(0);
+                    phase.set(20);
+                }
+                20 if !workflows.get_busy() => {
+                    ensure!(
+                        workflows.get_title() == "Gig readiness · Smoke test playlist"
+                            && workflows.get_status().contains("audio files")
+                            && workflows
+                                .get_rows()
+                                .iter()
+                                .any(|row| row.title == "Export coverage · Rekordbox XML"),
+                        "Gig Readiness did not check the current playlist with export coverage."
+                    );
+                    let export_index = workflows
+                        .get_actions()
+                        .iter()
+                        .position(|action| action.label == "Review export")
+                        .context("Gig Readiness has no export review action.")?;
+                    workflows.invoke_execute(export_index as i32);
+                    phase.set(21);
+                }
+                21 if !workflows.get_busy() => {
+                    ensure!(
+                        workflows.get_title() == "Export Rekordbox XML"
+                            && workflows
+                                .get_description()
+                                .starts_with("Smoke test playlist"),
+                        "Gig Readiness exported the wrong scope. {}",
+                        workflows.get_status()
+                    );
+                    workflows.invoke_close();
+                    let library = backend.run("workspaceState", json!({}))?;
+                    let incoming: Vec<_> = crate::desktop::workspace::array(&library["tracks"])
+                        .iter()
+                        .take(2)
+                        .map(|track| track["id"].clone())
+                        .collect();
+                    ensure!(
+                        incoming.len() == 2,
+                        "Smoke review requires two incoming tracks."
+                    );
+                    backend.run(
+                        "updateTracks",
+                        json!({"ids":incoming,"changes":{"incoming":true}}),
+                    )?;
+                    let playlist = backend.run(
+                        "createPlaylist",
+                        json!({"name":"Incoming smoke destination"}),
+                    )?;
+                    review_playlist.replace(
+                        playlist["id"]
+                            .as_str()
+                            .context("No review playlist ID.")?
+                            .to_owned(),
+                    );
+                    view.invoke_command("incoming".into());
+                    controller.refresh();
+                    phase.set(22);
+                }
+                22 if view.get_tracks().row_count() == 2 && !view.get_busy() => {
+                    let review = ui.global::<IncomingReview>();
+                    view.invoke_command("quick-review-incoming".into());
+                    ensure!(review.get_open(), "Quick review did not open.");
+                    review_target.replace(review.get_track_id().to_string());
+                    press_review_key(&ui, "4");
+                    ensure!(review.get_rating() == 4, "Keyboard rating was not applied.");
+                    review.set_add_tags("Smoke review tag".into());
+                    let choices = review.get_playlist_names();
+                    let index = (0..choices.row_count())
+                        .find(|&index| {
+                            choices
+                                .row_data(index)
+                                .is_some_and(|label| label == "Incoming smoke destination")
+                        })
+                        .context("Review did not list its manual destination.")?;
+                    review.set_playlist_index(index as i32);
+                    press_review_key(&ui, slint::platform::Key::Return);
+                    phase.set(23);
+                }
+                23 if !view.get_busy() => {
+                    let review = ui.global::<IncomingReview>();
+                    ensure!(
+                        review.get_error().is_empty(),
+                        "Review failed: {}",
+                        review.get_error()
+                    );
+                    ensure!(
+                        review.get_open(),
+                        "Quick review did not advance to the second track."
+                    );
+                    ensure!(
+                        review.get_track_id() != review_target.borrow().as_str(),
+                        "Review did not advance."
+                    );
+                    ensure!(
+                        review.get_last_tags() == "Smoke review tag",
+                        "Review did not remember last tags."
+                    );
+                    let reviewed =
+                        backend.run("getTrack", json!({"id": review_target.borrow().as_str()}))?;
+                    ensure!(
+                        reviewed["incoming"] == false
+                            && reviewed["rating"].as_i64() == Some(4)
+                            && crate::desktop::workspace::array(&reviewed["tags"])
+                                .iter()
+                                .any(|tag| tag == "Smoke review tag"),
+                        "Review did not save rating, tags and status."
+                    );
+                    let library = backend.run("workspaceState", json!({}))?;
+                    ensure!(
+                        crate::desktop::workspace::array(&library["playlists"])
+                            .iter()
+                            .any(|list| list["id"] == review_playlist.borrow().as_str()
+                                && list["trackIds"] == json!([review_target.borrow().as_str()])),
+                        "Reviewed track was not added to the playlist."
+                    );
+                    let deferred = review.get_track_id();
+                    press_review_key(&ui, "s");
+                    ensure!(!review.get_open(), "Skip did not finish the review.");
+                    let deferred = backend.run("getTrack", json!({"id":deferred.as_str()}))?;
+                    ensure!(
+                        deferred["incoming"] == true,
+                        "Skipped track was removed from Incoming."
+                    );
+                    return Ok(true);
                 }
                 _ => {}
             }
@@ -442,4 +644,13 @@ pub(in crate::desktop) fn run_smoke(
     result?;
     println!("Native desktop smoke passed.");
     Ok(())
+}
+
+fn press_review_key(ui: &MainWindow, key: impl Into<slint::SharedString>) {
+    use slint::platform::WindowEvent;
+    let text = key.into();
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
 }

@@ -1,7 +1,9 @@
 mod bulk;
 mod commands;
+mod incoming;
 mod markers;
 mod playlists;
+mod working_views;
 #[cfg(debug_assertions)]
 mod smoke;
 
@@ -33,6 +35,7 @@ use super::{
 #[derive(Clone)]
 enum FormKind {
     Commands(Vec<CommandEntry>),
+    WorkingView(working_views::ViewEdit),
     Actions(Vec<(String, &'static str)>),
     Playlist(Option<Value>),
     AddTo(Vec<(String, String)>),
@@ -90,6 +93,7 @@ impl Form {
 }
 
 pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
+    incoming::bind(ui, controller);
     let deck = ui.global::<Deck>();
     let action = controller.clone();
     deck.on_edit_cue(move |id, index| {
@@ -234,6 +238,15 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
     });
     let this = controller.clone();
     workspace.on_context_command(move |index, command| {
+        if command == "workflow:transitions" {
+            let track = this.state().borrow().visible.get(index as usize).cloned();
+            if let Some(track) = track
+                && let Err(error) = this.open_workflow(&format!("transitions:{track}"))
+            {
+                this.notice(&format!("{error:#}"), true);
+            }
+            return;
+        }
         let target = {
             let state = this.state().borrow();
             state
@@ -404,6 +417,7 @@ impl Controller {
             }
             self.state().borrow_mut().form = None;
             ui.global::<Workspace>().set_form_title("".into());
+            ui.global::<Workspace>().set_command_mode(false);
             ui.invoke_focus_table();
         }
     }
@@ -674,6 +688,9 @@ impl Controller {
                     ("Export playlist…", "workflow:export"),
                     ("Delete playlist…", "delete-playlist"),
                 ];
+                if playlist.as_ref().is_some_and(|p| p["isFolder"] != true) {
+                    options.insert(4, ("Gig readiness check…", "workflow:gig"));
+                }
                 if playlist.as_ref().is_some_and(manual) {
                     options.extend([
                         ("Sort playlist tracks…", "sort-playlist"),
@@ -814,6 +831,11 @@ impl Controller {
             }
             "clear-selection" => self.clear_selection(false),
             "clear-hidden-selection" => self.clear_selection(true),
+            "quick-review-incoming" => {
+                if let Some(ui) = self.ui() {
+                    ui.global::<super::IncomingReview>().invoke_start();
+                }
+            }
             "review-incoming" => {
                 let state = self.state().borrow();
                 let scope = if ids.is_empty() { &state.visible } else { &ids };
@@ -1003,6 +1025,12 @@ impl Controller {
                     self.command_palette();
                 }
             }
+            "save-working-view" => self.save_working_view_form(),
+            "manage-working-views" => self.manage_working_views_form(),
+            "open-working-view" => self.working_view_picker(),
+            action if action.starts_with("apply-working-view:") => {
+                self.apply_working_view(&action["apply-working-view:".len()..])?;
+            }
             "track-columns" => {
                 if let Some(ui) = self.ui() {
                     if ui.global::<Workflows>().get_open() {
@@ -1019,6 +1047,9 @@ impl Controller {
                     command
                 })
             }
+            action if action.starts_with("inspect-readiness:") => {
+                self.reveal_readiness_track(&action["inspect-readiness:".len()..])?;
+            }
             action if action.starts_with("playlist:") => self.navigate(action),
             "library" => self.navigate("library"),
             action if action.starts_with("workflow:") => {
@@ -1026,6 +1057,35 @@ impl Controller {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn reveal_readiness_track(&self, id: &str) -> Result<()> {
+        self.ensure_draft_clean()?;
+        let (archived, visible) = {
+            let state = self.state().borrow();
+            let track = state
+                .catalog
+                .track(id)
+                .context("This track is no longer in the library.")?;
+            (
+                track["archived"] == true,
+                state.visible.iter().any(|row| row == id),
+            )
+        };
+        let ui = self.ui().context("OpenLib is closing.")?;
+        ui.global::<Workflows>().set_open(false);
+        if !visible {
+            self.navigate(if archived { "archive" } else { "library" });
+            if !self.state().borrow().visible.iter().any(|row| row == id) {
+                self.command("clear-filters")?;
+            }
+        }
+        self.select_id(id);
+        ui.global::<Workspace>().set_inspector_open(true);
+        ui.global::<Workspace>().set_inspector_preparation(true);
+        self.render_inspector(true);
+        ui.invoke_reveal_cursor();
         Ok(())
     }
 
@@ -1048,10 +1108,11 @@ impl Controller {
             return;
         }
         let this = self.clone();
+        let incoming = playlist.is_none() && self.state().borrow().view == "incoming";
         self.notice("Reading music files…", false);
         self.run_action(
             "importFiles",
-            json!({"paths":paths, "playlistId":playlist}),
+            json!({"paths":paths, "playlistId":playlist, "incoming":incoming}),
             move |result| match result {
                 Ok(value) => {
                     let ids = array(&value["tracks"])
@@ -1064,7 +1125,11 @@ impl Controller {
                     let skipped = value["skipped"].as_u64().unwrap_or(0);
                     let added = value["playlistAdded"].as_u64().unwrap_or(0);
                     let errors = array(&value["errors"]);
-                    let mut summary = format!("{imported} imported");
+                    let mut summary = if incoming && imported > 0 {
+                        format!("{imported} imported into Incoming")
+                    } else {
+                        format!("{imported} imported")
+                    };
                     if added > 0 {
                         summary.push_str(&format!(" · {added} added to playlist"));
                     }
@@ -1101,7 +1166,7 @@ impl Controller {
                             }
                         }
                         this.report("Audio import results", &report);
-                    } else if imported > 0 && playlist.is_none() {
+                    } else if imported > 0 && playlist.is_none() && !incoming {
                         this.navigate("last-import");
                     }
                     this.notice(&summary, !errors.is_empty());
@@ -1273,6 +1338,7 @@ impl Controller {
                     self.notice(&format!("{error:#}"), true);
                 }
             }
+            FormKind::WorkingView(action) => self.submit_working_view(action, &form)?,
             FormKind::Playlist(old) => self.save_playlist(&form, old.as_ref())?,
             FormKind::Filters => {
                 let filters = read_filters(&form)?;
@@ -1323,6 +1389,7 @@ impl Controller {
             return Ok(());
         };
         match &form.kind {
+            FormKind::WorkingView(_) => self.working_view_action(&form, index)?,
             FormKind::Playlist(_) => {
                 if index == 0 {
                     append_rule(

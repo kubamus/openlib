@@ -156,6 +156,15 @@ impl Table {
         })
     }
 
+    pub(super) fn current_preferences(&self) -> Value {
+        json!(*self.preferences.borrow())
+    }
+
+    pub(super) fn replace_preferences(&self, ui: &MainWindow, value: &Value) {
+        self.preferences.replace(Preferences::read(value.clone()));
+        self.publish(ui);
+    }
+
     pub fn publish(&self, ui: &MainWindow) {
         let view = ui.global::<TableLayout>();
         let layout = self.preferences.borrow();

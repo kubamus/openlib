@@ -8,6 +8,7 @@ mod localapi;
 #[cfg(target_os = "macos")]
 mod rekordbox;
 mod tools;
+mod versions;
 mod watch;
 
 use std::{
@@ -55,9 +56,12 @@ impl Backend {
                 rekordbox::dispatch(lib, action, &payload)
             }
             "reconcileDuplicates" => duplicates::dispatch(lib, action, &payload),
-            "importLibrary" | "previewLibraryImport" | "exportLibrary" | "previewLibraryExport" => {
-                formats::dispatch(lib, action, &payload)
-            }
+            "listTrackVersions" | "setPreferredTrackVersion" => versions::dispatch(lib, action, &payload),
+            "importLibrary"
+            | "previewLibraryImport"
+            | "exportLibrary"
+            | "previewLibraryExport"
+            | "gigReadiness" => formats::dispatch(lib, action, &payload),
             "analyzeTrack"
             | "keyAnalysisSettings"
             | "setKeyAnalysisMode"

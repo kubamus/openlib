@@ -439,6 +439,7 @@ fn mix(mut screen: Screen, catalog: &Value, context: &Context) -> Screen {
         })
         .requires_choice("reference"),
     );
+    screen.actions.push(transitions::reference_action());
     screen.actions.push(Action::run("Find matches", true, |screen| {
         let tolerance = screen.text("tolerance").trim().parse::<f64>().ok().filter(|value| (0.1..=100.0).contains(value)).context("Enter a tempo tolerance from 0.1 to 100 percent.")?;
         let payload = json!({"id": screen.option("reference"), "tolerance": tolerance, "harmonicOnly": screen.checked("harmonic")});
@@ -448,6 +449,7 @@ fn mix(mut screen: Screen, catalog: &Value, context: &Context) -> Screen {
 }
 
 fn mix_result(backend: &Backend, payload: Value) -> Result<Screen> {
+    let source = text(&payload["id"]).to_owned();
     let result = backend.run("mixableTracks", payload)?;
     let matches = array(&result);
     let mut screen = Screen::titled(
@@ -486,6 +488,7 @@ fn mix_result(backend: &Backend, payload: Value) -> Result<Screen> {
             }
         }
         let id = id(track).to_owned();
+        row = row.extra(transitions::pair_action(source.clone(), id.clone()));
         row = row.extra(Action::run("Add to playlist…", false, move |_| {
             let id = id.clone();
             Ok(work(move |backend| add_to_playlist(backend, id)))

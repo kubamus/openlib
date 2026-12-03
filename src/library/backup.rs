@@ -125,6 +125,12 @@ impl Library {
             if has_settings && let Some(prefs) = get_setting(&snapshot, TABLE_PREFERENCES)?.filter(Value::is_object) {
                 set_setting(db, TABLE_PREFERENCES, &table_preferences(&prefs))?;
             }
+            let saved_transitions = if has_settings { get_setting(&snapshot, transitions::KEY)? } else { None };
+            if let Some(saved) = saved_transitions.filter(Value::is_array) {
+                set_setting(db, transitions::KEY, &saved)?;
+            } else {
+                db.execute("DELETE FROM settings WHERE key = ?", [transitions::KEY])?;
+            }
             db.execute("DELETE FROM history", [])?;
             self.analysis_generation.fetch_add(1, Ordering::Relaxed);
             Ok(())

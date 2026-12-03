@@ -1,8 +1,11 @@
 mod duplicates;
 mod files;
+mod gig;
 mod interchange;
 mod prepare;
 mod settings;
+mod versions;
+mod transitions;
 
 use std::{
     cell::RefCell,
@@ -48,6 +51,7 @@ enum Page {
     Settings,
     Import,
     Export,
+    Gig,
     Tags,
     Rekordbox,
     Backup,
@@ -58,9 +62,11 @@ enum Page {
     Organize,
     Relink,
     Duplicates,
+    Versions,
     Recipes,
     Cues,
     Mix,
+    Transitions,
     SetList,
     Key,
     Api,
@@ -72,6 +78,7 @@ impl Page {
             "settings" => Self::Settings,
             "import" => Self::Import,
             "export" => Self::Export,
+            "gig" => Self::Gig,
             "tags" | "tags-import" => Self::Tags,
             "rekordbox" => Self::Rekordbox,
             "backup" => Self::Backup,
@@ -82,9 +89,11 @@ impl Page {
             "organize" => Self::Organize,
             "relink" => Self::Relink,
             "duplicates" => Self::Duplicates,
+            "versions" => Self::Versions,
             "recipes" => Self::Recipes,
             "cues" => Self::Cues,
             "mix" | "mixable" => Self::Mix,
+            "transitions" => Self::Transitions,
             "setlist" => Self::SetList,
             "key" => Self::Key,
             "api" => Self::Api,
@@ -109,6 +118,10 @@ impl Page {
             Self::Export => (
                 "Export DJ file",
                 "Save a portable copy of tracks or playlists for another DJ application.",
+            ),
+            Self::Gig => (
+                "Gig readiness check",
+                "Check audio availability, preparation, format coverage, and changes since the last playlist export.",
             ),
             Self::Tags => (
                 "Import tags and ratings",
@@ -150,6 +163,10 @@ impl Page {
                 "Review duplicate tracks",
                 "Compare versions by metadata, file content, or audio signature.",
             ),
+            Self::Versions => (
+                "Track versions",
+                "Compare clean, intro, extended, and other editions without treating them as duplicate files.",
+            ),
             Self::Recipes => (
                 "Clean up metadata",
                 "Preview a batch edit before applying it to your catalog.",
@@ -161,6 +178,10 @@ impl Page {
             Self::Mix => (
                 "Find mixable tracks",
                 "Find matches for a reference track by tempo and musical key.",
+            ),
+            Self::Transitions => (
+                "Saved transitions",
+                "Keep proven outgoing → incoming pairs with cue times and notes.",
             ),
             Self::SetList => (
                 "Match a set list",
@@ -187,14 +208,17 @@ impl Page {
             Self::Tools => Ok(self.index(&[
                 Self::Import,
                 Self::Export,
+                Self::Gig,
                 Self::Tags,
                 Self::Rekordbox,
                 Self::Recipes,
                 Self::Cues,
                 Self::Mix,
+                Self::Transitions,
                 Self::SetList,
                 Self::Incoming,
                 Self::Duplicates,
+                Self::Versions,
                 Self::Relink,
                 Self::Organize,
                 Self::WriteTags,
@@ -213,6 +237,9 @@ impl Page {
             | Self::Backup
             | Self::Restore => interchange::open(self, backend, context),
             Self::Duplicates => Ok(duplicates::setup(skipped)),
+            Self::Versions => versions::open(backend, context),
+            Self::Gig => gig::setup(backend, context),
+            Self::Transitions => transitions::open(backend, context),
             Self::WriteTags | Self::Organize | Self::Relink => files::open(self, backend, context),
             Self::Recipes | Self::Cues | Self::Mix | Self::SetList => {
                 prepare::open(self, backend, context)
@@ -685,6 +712,7 @@ enum CommandResult {
     AuditionVersion(String),
     CopyApiToken,
     Navigate(String),
+    ReadinessTrack(String),
     Queue(String, bool),
     ChooseTrack {
         target: TrackTarget,
@@ -1169,6 +1197,11 @@ impl Session {
                 }
             }
             Ok(CommandResult::Navigate(id)) => ui.global::<Workspace>().invoke_navigate(id.into()),
+            Ok(CommandResult::ReadinessTrack(id)) => {
+                self.stop_review_audition(ui);
+                ui.global::<Workspace>()
+                    .invoke_command(format!("inspect-readiness:{id}").into());
+            }
             Ok(CommandResult::Cancelled) => {}
             Err(error) => Self::error(ui, error),
         }
@@ -1294,13 +1327,24 @@ pub(super) fn install(
             state.screen = Screen::default();
             state.back.clear();
             state.render(&ui);
-            let page = Page::parse(&page);
+            let transition_track = page.strip_prefix("transitions:").map(str::to_owned);
+            let page = if transition_track.is_some() {
+                Page::Transitions
+            } else {
+                Page::parse(&page)
+            };
             let (title, description) = page.describe();
             let global = ui.global::<Workflows>();
             global.set_title(title.into());
             global.set_description(description.into());
             global.set_open(true);
-            state.execute(&ui, &backend, Command::Open(page), &*context);
+            state.execute(&ui, &backend, Command::Open(page), &|| {
+                let mut value = context();
+                if let Some(track) = &transition_track {
+                    value.selected = vec![track.clone()];
+                }
+                value
+            });
         }
     });
 

@@ -60,6 +60,14 @@ Run `./scripts/package-macos.sh` on macOS to create `dist/OpenLib.app` for the h
 - Use preparation tools to preview metadata fixes and cue templates, find harmonically compatible tracks, and match a requested set list against your music. Cue templates can start at the first grid marker, the end of the track, or a named cue. Right-click a track to re-analyze existing BPM, key or beatgrid values.
 - Monitor a folder for new tracks, review incoming files, and scan duplicates by tags, file content, or audio signature. Compare track versions at the same playback position, keep both, or reconcile their playlist memberships. In **Missing files**, choose **Relink from folder** to review and apply several path changes together. File tools also offer a preview before renaming, moving, or writing supported tags.
 
+### Prepare a set
+
+- **Incoming → Quick Review** lets you audition tracks, rate their energy, add tags and choose a manual playlist. Save advances to the next track; Skip leaves it in Incoming. The review dialog shows the available keyboard shortcuts.
+- **Playlist → Gig Readiness** checks the selected playlist for missing audio, absent cues, and alternate editions. Missing audio is a blocker; the others are review suggestions. Select a destination format to see what carries over and what changed since your last successful export in that format.
+- **Track → Saved Transitions** or **Find Mixable Tracks** lets you save directional A → B pairs with entry and exit times and a note. Saved times are snapshots; editing a cue later does not move an existing pair.
+- **Track → Compare Track Versions** groups likely editions of the same track. Audition them from the same time and mark a preferred version without deleting other files or editing their cues and playlists.
+- **View → Save Current View** remembers your search, filters, sort and table layout. **Open Saved View** (⌘⇧K) applies the preset to the current collection, without creating or changing a playlist.
+
 File interchange support is tested with synthetic fixtures. Compatibility with destination applications and hardware varies by format.
 
 Open **Settings → Local API** to enable the optional loopback HTTP service. The panel shows the base URL and token controls.

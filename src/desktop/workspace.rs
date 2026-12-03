@@ -11,7 +11,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use openlib::Backend;
+pub(super) use openlib::library::working_views::Filters;
+use openlib::{Backend, library::working_views::{ViewSnapshot, WorkingView}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -76,74 +77,6 @@ impl Catalog {
     }
 }
 
-#[derive(Default, Clone)]
-pub(super) struct Filters {
-    pub bpm_min: Option<f64>,
-    pub bpm_max: Option<f64>,
-    pub key: String,
-    pub genre: String,
-    pub tag: String,
-    pub rating: Option<i64>,
-    pub prep: String,
-    pub missing: String,
-}
-
-impl Filters {
-    pub fn active(&self) -> bool {
-        self.count() > 0
-    }
-
-    pub fn count(&self) -> i32 {
-        i32::from(self.bpm_min.is_some())
-            + i32::from(self.bpm_max.is_some())
-            + i32::from(!self.key.is_empty())
-            + i32::from(!self.genre.is_empty())
-            + i32::from(!self.tag.is_empty())
-            + i32::from(self.rating.is_some())
-            + i32::from(!self.prep.is_empty())
-            + i32::from(!self.missing.is_empty())
-    }
-
-    fn includes(&self, track: &Value) -> bool {
-        let bpm = track["bpm"].as_f64();
-        self.bpm_min
-            .is_none_or(|min| bpm.is_some_and(|bpm| bpm >= min))
-            && self
-                .bpm_max
-                .is_none_or(|max| bpm.is_some_and(|bpm| bpm <= max))
-            && self.rating.is_none_or(|min| {
-                track["rating"]
-                    .as_f64()
-                    .is_some_and(|rating| rating >= min as f64)
-            })
-            && (self.key.is_empty() || fold(string(track, "key")) == fold(&self.key))
-            && (self.genre.is_empty() || fold(string(track, "genre")) == fold(&self.genre))
-            && self
-                .tag
-                .split(',')
-                .map(str::trim)
-                .filter(|tag| !tag.is_empty())
-                .all(|wanted| {
-                    array(&track["tags"])
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .any(|tag| fold(tag) == fold(wanted))
-                })
-            && (self.missing.is_empty() || {
-                let field = &track[&self.missing];
-                field.is_null()
-                    || field.as_str().is_some_and(|value| value.trim().is_empty())
-                    || field.as_array().is_some_and(Vec::is_empty)
-            })
-            && match self.prep.as_str() {
-                "Needs analysis" => track["hasPeaks"] != true,
-                "Has cues" => !array(&track["cues"]).is_empty(),
-                "No cues" => array(&track["cues"]).is_empty(),
-                _ => true,
-            }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Draft {
     values: HashMap<String, String>,
@@ -183,6 +116,7 @@ pub(super) struct State {
     pub sort: String,
     pub descending: bool,
     pub filters: Filters,
+    pub working_views: Vec<WorkingView>,
     pub last_import: HashSet<String>,
     pub session: Option<Vec<String>>,
     drafts: HashMap<String, Draft>,
@@ -225,6 +159,7 @@ impl State {
             sort: String::new(),
             descending: false,
             filters: Filters::default(),
+            working_views: Vec::new(),
             last_import: HashSet::new(),
             session: None,
             drafts,
@@ -835,6 +770,9 @@ impl Controller {
             .filter(|id| !id.is_empty());
         let mut state = self.state().borrow_mut();
         state.catalog = Catalog::new(&snapshot);
+        if let Ok(views) = serde_json::from_value(snapshot["workingViews"].clone()) {
+            state.working_views = views;
+        }
         state.analysis_candidates = analysis_candidates(&state);
         if state.view.starts_with("playlist:") && state.current_playlist().is_none() {
             state.view = "library".into();
@@ -1071,6 +1009,23 @@ impl Controller {
         self.render_navigation();
         self.render_tracks();
         self.render_inspector(false);
+    }
+
+    pub fn restore_working_view_state(&self, snapshot: &ViewSnapshot) {
+        let mut state = self.state().borrow_mut();
+        state.query = snapshot.query.clone();
+        state.filters = snapshot.filters.clone();
+        state.sort = snapshot.sort.clone();
+        state.descending = snapshot.descending;
+        state.selected.clear();
+        state.anchor = None;
+        state.cursor = None;
+        drop(state);
+        if let Some(ui) = self.ui() {
+            ui.global::<Workspace>()
+                .set_query(snapshot.query.as_str().into());
+            self.render_inspector(false);
+        }
     }
 
     pub fn select_id(&self, id: &str) {
