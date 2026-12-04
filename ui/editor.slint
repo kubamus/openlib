@@ -98,11 +98,12 @@ export component Inspector inherits Rectangle {
             }
             if root.changed-track : VerticalLayout {
                 spacing: 0px;
-                ScrollView {
+                inspector-scroll := ScrollView {
                     vertical-stretch: 1;
-                    content-width: self.width - 10px;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
                     VerticalLayout {
-                        width: parent.width;
+                        width: inspector-scroll.visible-width;
                         padding-left: 13px; padding-right: 13px; padding-top: 2px; padding-bottom: 16px;
                         spacing: 9px;
                         // Hero row (36x36 art + 15px bold title + 12px artist — style.css:1252-1287)
@@ -123,10 +124,11 @@ export component Inspector inherits Rectangle {
                             }
                             VerticalLayout {
                                 horizontal-stretch: 1;
+                                min-width: 0px;
                                 alignment: center;
                                 spacing: 2px;
-                                Text { text: Workspace.inspector-title; color: Theme.fg; font-weight: 650; font-size: 15px; overflow: elide; }
-                                Text { text: Workspace.inspector-subtitle; color: Theme.muted; font-size: 12px; overflow: elide; }
+                                Text { min-width: 0px; text: Workspace.inspector-title; color: Theme.fg; font-weight: 650; font-size: 15px; overflow: elide; }
+                                Text { min-width: 0px; text: Workspace.inspector-subtitle; color: Theme.muted; font-size: 12px; overflow: elide; }
                             }
                         }
                         HorizontalLayout {
@@ -163,11 +165,11 @@ export component Inspector inherits Rectangle {
                         // Section divider + Metadata / Cues & grid switch with quiet Saved / amber Unsaved / red Error pill
                         Rectangle { height: 1px; background: #ffffff12; }
                         HorizontalLayout {
-                            spacing: 6px;
+                            spacing: 4px;
                             ActionButton {
                                 label: "Metadata";
                                 min-height: 25px; preferred-height: 25px; max-height: 25px;
-                                horizontal-padding: 8px; text-size: 11.5px;
+                                horizontal-padding: 7px; text-size: 11.5px;
                                 quiet: root.preparation;
                                 selected: !root.preparation;
                                 clicked => { root.preparation = false; }
@@ -175,14 +177,14 @@ export component Inspector inherits Rectangle {
                             ActionButton {
                                 label: "Cues & grid";
                                 min-height: 25px; preferred-height: 25px; max-height: 25px;
-                                horizontal-padding: 8px; text-size: 11.5px;
+                                horizontal-padding: 7px; text-size: 11.5px;
                                 quiet: !root.preparation;
                                 selected: root.preparation;
                                 clicked => { root.preparation = true; }
                             }
-                            Rectangle { horizontal-stretch: 1; }
+                            Rectangle { horizontal-stretch: 1; min-width: 0px; }
                             Rectangle {
-                                width: save-badge.preferred-width + 12px;
+                                width: save-badge.preferred-width + 10px;
                                 height: 19px;
                                 y: (parent.height - 19px) / 2;
                                 border-radius: 9.5px;
@@ -229,10 +231,12 @@ export component Inspector inherits Rectangle {
                                     Text { text: "Rating"; color: Theme.muted; font-size: 11.5px; font-weight: 500; vertical-alignment: center; }
                                     Rectangle { horizontal-stretch: 1; }
                                     Text {
+                                        min-width: 0px;
                                         text: root.rating-meaning;
                                         color: Workspace.inspector-rating > 0 ? Theme.fg : Theme.faint;
                                         font-size: 11px; font-weight: Workspace.inspector-rating > 0 ? 600 : 480;
                                         vertical-alignment: center;
+                                        overflow: elide;
                                     }
                                     if Workspace.inspector-rating > 0 : ActionButton {
                                         label: "Clear"; quiet: true;
@@ -311,7 +315,7 @@ export component Inspector inherits Rectangle {
                                             selected: true;
                                             min-height: 24px; preferred-height: 24px; max-height: 24px;
                                             horizontal-padding: 7px; text-size: 11.5px;
-                                            max-width: 240px; min-width: 0px;
+                                            max-width: min(240px, parent.width); min-width: 0px;
                                             clicked => { Workspace.change-track-tag(tag, false); }
                                         }
                                     }
@@ -323,13 +327,13 @@ export component Inspector inherits Rectangle {
                                     border-color: Theme.line;
                                     background: Theme.well;
                                     clip: true;
-                                    ScrollView {
+                                    known-tags-scroll := ScrollView {
                                         width: parent.width;
                                         height: parent.height;
-                                        content-width: self.width - 8px;
+                                        content-width: self.visible-width;
                                         horizontal-scrollbar-policy: always-off;
                                         VerticalLayout {
-                                            width: parent.width;
+                                            width: known-tags-scroll.visible-width;
                                             padding: 6px;
                                             spacing: 4px;
                                             for row in Workspace.inspector-known-tag-rows : HorizontalLayout {
@@ -341,7 +345,7 @@ export component Inspector inherits Rectangle {
                                                     label: tag; description: "Add tag " + tag;
                                                     min-height: 24px; preferred-height: 24px; max-height: 24px;
                                                     horizontal-padding: 7px; text-size: 11px;
-                                                    max-width: 224px; min-width: 0px;
+                                                    max-width: min(224px, parent.width); min-width: 0px;
                                                     clicked => { Workspace.change-track-tag(tag, true); }
                                                 }
                                             }
@@ -376,6 +380,7 @@ export component Inspector inherits Rectangle {
                                 color: Workspace.inspector-missing ? Theme.danger : Theme.muted;
                                 font-family: Theme.font-mono;
                                 font-size: 11px;
+                                overflow: elide;
                             }
                             if Workspace.inspector-path != "" : Text {
                                 text: Workspace.inspector-path;

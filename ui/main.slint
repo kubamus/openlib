@@ -11,8 +11,9 @@ import { SpectrogramState, SpectrogramOverlay, SpectrogramTick } from "spectrogr
 
 export { Workspace, TrackRow, NavigationRow, EditorField, MarkerRow, CommandItem, MenuOption, TagChipRow } from "workspace-data.slint";
 export { TableLayout, TrackColumn, ColumnOption } from "table-layout.slint";
-export { Deck, CueMark, CuePad, QueueTrack, WaveBin, BeatSegment, GridLabel, RulerTick } from "deck.slint";
+export { Deck, CueMark, CuePad, DeckPhrase, DeckSection, QueueTrack, WaveBin, BeatSegment, GridLabel, RulerTick } from "deck.slint";
 export { Workflows, WorkflowField, WorkflowMarker, WorkflowRow, WorkflowAction } from "workflows.slint";
+export { WorkflowPhraseMark } from "phrase-timeline.slint";
 export { SpectrogramState, SpectrogramTick } from "spectrogram.slint";
 
 // Exact legacy OpenLib vector mark (index.html:22-27)
@@ -212,6 +213,7 @@ component Sidebar inherits Rectangle {
     in property <bool> compact;
     width: root.compact ? 166px : 184px;
     background: Theme.smoke;
+    clip: true;
     public function hit-playlist(x: length, y: length) -> string {
         if (x < scroll.absolute-position.x || x >= scroll.absolute-position.x + scroll.width ||
             y < scroll.absolute-position.y || y >= scroll.absolute-position.y + scroll.height) { return ""; }
@@ -236,9 +238,10 @@ component Sidebar inherits Rectangle {
         spacing: 0px;
         scroll := ScrollView {
             vertical-stretch: 1;
-            content-width: self.width - 2px;
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
             VerticalLayout {
-                width: parent.width;
+                width: scroll.visible-width;
                 padding-left: 7px; padding-right: 7px; padding-top: 12px; padding-bottom: 12px;
                 alignment: start;
                 spacing: 2px;
@@ -579,17 +582,25 @@ export component MainWindow inherits Window {
     init => { Palette.color-scheme = ColorScheme.dark; }
 
     private property <bool> compact: self.width < 1050px;
-    private property <length> max-sidebar-width: min(316px, root.width - (!root.compact && Workspace.inspector-open ? 595px : 335px));
+    private property <bool> docked-inspector: Workspace.inspector-open && !Workflows.open && !root.compact;
+    private property <length> max-sidebar-width: max(150px, min(316px, root.width - (root.docked-inspector ? 660px : 400px)));
     private property <length> sidebar-width: (Workspace.sidebar-size > 0 ? Workspace.sidebar-size * 1px : root.compact ? 166px : 184px).clamp(150px, root.max-sidebar-width);
-    private property <length> max-inspector-width: min(420px, root.width - root.sidebar-width - 335px);
-    private property <length> inspector-width: (Workspace.inspector-size > 0 ? Workspace.inspector-size * 1px : 280px).clamp(240px, root.max-inspector-width);
+    private property <length> max-inspector-width: max(260px, min(420px, root.width - root.sidebar-width - 400px));
+    private property <length> inspector-width: (Workspace.inspector-size > 0 ? Workspace.inspector-size * 1px : 280px).clamp(260px, root.max-inspector-width);
     private property <bool> editor-open: Workspace.form-title != "";
     private property <bool> about-open;
     private property <bool> text-input-focused: search.has-focus || Workspace.inspector-text-focused || Deck.entry-focused;
     private property <bool> modal-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Workspace.menu-open;
     private property <bool> can-run-menu: !root.modal-open && !Workspace.busy;
     private property <bool> multi-bar-open: !Workflows.open && (Workspace.selection-count > 1 || Workspace.hidden-selection-count > 0);
-    private property <length> table-pane-width: max(200px, root.width - root.sidebar-width - (Workspace.inspector-open && !Workflows.open ? root.inspector-width : 0px));
+    private property <length> table-pane-width: max(200px, root.width - root.sidebar-width - (root.docked-inspector ? root.inspector-width : 0px));
+    private property <bool> show-clear-filters: Workspace.query != "" || Workspace.filters-active;
+    private property <length> search-field-width: root.table-pane-width >= 680px ? 196px : root.table-pane-width >= 540px ? 156px : root.table-pane-width >= 460px ? 124px : 100px;
+    private property <length> toolbar-reserved: 284px + root.search-field-width + (Workspace.active-filter-count > 0 ? 18px : 0px) + (root.show-clear-filters ? (root.table-pane-width < 520px ? 58px : 96px) : 0px);
+    private property <bool> show-genre-filter: Workspace.genre-options.length > 1 && root.table-pane-width >= root.toolbar-reserved + 124px;
+    private property <bool> show-tag-filter: Workspace.tag-options.length > 1 && root.table-pane-width >= root.toolbar-reserved + (root.show-genre-filter ? 236px : 112px);
+    private property <bool> show-prep-filter: root.table-pane-width >= root.toolbar-reserved + (root.show-genre-filter ? 124px : 0px) + (root.show-tag-filter ? 112px : 0px) + 148px;
+    private property <bool> show-smart-from-filter: Workspace.filters-active && root.table-pane-width >= root.toolbar-reserved + (root.show-genre-filter ? 124px : 0px) + (root.show-tag-filter ? 112px : 0px) + (root.show-prep-filter ? 148px : 0px) + 124px;
     public function reset-table() { table.reset-scroll(); }
     public function focus-table() { table.activate(); }
     public function reveal-cursor() { table.reveal-cursor(); }
@@ -633,8 +644,10 @@ export component MainWindow inherits Window {
             MenuItem { title: "Bulk Edit…"; enabled: root.can-run-menu && Workspace.selection-count > 0; activated => { Workspace.command("bulk-edit"); } }
             MenuSeparator {}
             MenuItem { title: "Analyze Selected Tracks…"; enabled: root.can-run-menu; activated => { Workspace.command("analyze"); } }
+            MenuItem { title: "Toggle Phrase Analysis for New Imports"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("toggle-phrase-background"); } }
             MenuItem { title: "Analyze Missing Keys"; enabled: root.can-run-menu; activated => { Workspace.command("missing-keys"); } }
             MenuItem { title: "Find Mixable Tracks…"; enabled: root.can-run-menu; activated => { Workspace.command("workflow:mix"); } }
+            MenuItem { title: "Phrase Prep…"; enabled: root.can-run-menu && Workspace.cursor-index >= 0; activated => { Workspace.command("workflow:phrases"); } }
             MenuItem { title: "View Track Spectrogram"; enabled: root.can-run-menu; activated => { Workspace.command("spectrogram"); } }
             MenuSeparator {}
             MenuItem { title: "Reveal in Finder"; enabled: root.can-run-menu; activated => { Workspace.command("reveal"); } }
@@ -656,7 +669,7 @@ export component MainWindow inherits Window {
             MenuItem { title: "Search Library"; shortcut: @keys(Control + F); enabled: root.can-run-menu && !Workflows.open; activated => { search.focus(); search.select-all(); } }
             MenuItem { title: "Commands…"; shortcut: @keys(Control + K); enabled: !TableLayout.editor-open && !root.about-open && !SpectrogramState.open && (!root.editor-open || Workspace.command-mode) && !Workspace.busy; activated => { Workspace.close-menu(); Workspace.command("commands"); } }
             MenuItem { title: "Track Columns…"; enabled: root.can-run-menu; activated => { Workspace.command("track-columns"); } }
-            MenuItem { title: "Show Playback Queue"; enabled: root.can-run-menu; activated => { Deck.queue-open = !Deck.queue-open; if (Deck.queue-open) { Deck.preparation-open = false; } } }
+            MenuItem { title: "Show Playback Queue"; enabled: root.can-run-menu; activated => { Deck.toggle-queue(); } }
             MenuItem { title: "Library Activity"; enabled: root.can-run-menu; activated => { Workspace.activity-open = !Workspace.activity-open; } }
             MenuSeparator {}
             MenuItem { title: "Library Tools"; enabled: root.can-run-menu; activated => { Workspace.command("workflow:tools"); } }
@@ -668,6 +681,7 @@ export component MainWindow inherits Window {
             MenuItem { title: "Mute / Unmute"; enabled: !root.modal-open; activated => { Deck.toggle-mute(); } }
             MenuItem { title: "Previous Track"; shortcut: @keys(Control + Alt + UpArrow); enabled: !root.modal-open; activated => { Deck.step(-1); } }
             MenuItem { title: "Next Track"; shortcut: @keys(Control + Alt + DownArrow); enabled: !root.modal-open; activated => { Deck.step(1); } }
+            MenuItem { title: Deck.preparation-open ? "Close Track Preparation" : "Prepare Loaded Track"; enabled: root.can-run-menu && Deck.track-id != "" && !Deck.auditioning; activated => { Deck.toggle-preparation(); } }
             MenuItem { title: "Play Selection Next"; enabled: root.can-run-menu && Workspace.selection-count > 0; activated => { Workspace.command("play-next"); } }
             MenuItem { title: "Add Selection to Queue"; enabled: root.can-run-menu && Workspace.selection-count > 0; activated => { Workspace.command("queue"); } }
             MenuSeparator {}
@@ -701,6 +715,7 @@ export component MainWindow inherits Window {
                 return accept;
             }
             if (event.text == Key.Escape && Workflows.open && !Workflows.busy) { Workflows.close(); table.activate(); return accept; }
+            if (event.text == Key.Escape && Deck.preparation-open) { Deck.toggle-preparation(); table.activate(); return accept; }
             if (event.text == Key.Escape && Workspace.inspector-open && !Workflows.open) { Workspace.command("close-inspector"); return accept; }
             if (!root.modal-open && !root.text-input-focused && (event.modifiers.meta || event.modifiers.control) && !event.modifiers.alt && !event.modifiers.shift) {
                 if (event.text == "[") {
@@ -1070,16 +1085,24 @@ export component MainWindow inherits Window {
                 Rectangle {
                     vertical-stretch: 1;
                     min-width: 0px; preferred-width: 0px;
-                    sidebar := Sidebar { x: 0px; width: root.sidebar-width; compact: root.compact; }
+                    sidebar := Sidebar { x: 0px; y: 0px; width: root.sidebar-width; height: parent.height; compact: root.compact; }
                     Rectangle {
                         x: root.sidebar-width;
+                        y: 0px;
                         width: parent.width - self.x;
+                        height: parent.height;
                         clip: true;
                         if Workflows.open : WorkflowPanel {}
-                        workspace := HorizontalLayout {
+                        workspace := Rectangle {
                             visible: !Workflows.open;
+                            x: 0px;
+                            y: 0px;
+                            width: max(0px, parent.width - (root.docked-inspector ? root.inspector-width : 0px));
+                            height: parent.height;
+                            clip: true;
                             VerticalLayout {
-                                horizontal-stretch: 1;
+                                width: parent.width;
+                                height: parent.height;
                                 spacing: 0px;
                                 VerticalLayout {
                                     padding-left: 14px; padding-right: 14px;
@@ -1090,10 +1113,11 @@ export component MainWindow inherits Window {
                                         spacing: 12px;
                                         HorizontalLayout {
                                             horizontal-stretch: 1;
-                                            min-width: 120px;
+                                            min-width: 100px;
                                             spacing: 12px;
                                             alignment: start;
                                             Text {
+                                                min-width: 48px;
                                                 text: Workspace.heading;
                                                 color: Theme.fg;
                                                 font-size: 20px;
@@ -1102,6 +1126,7 @@ export component MainWindow inherits Window {
                                                 overflow: elide;
                                             }
                                             Text {
+                                                min-width: 0px;
                                                 text: Workspace.summary;
                                                 color: Theme.faint;
                                                 font-size: 12px;
@@ -1148,11 +1173,11 @@ export component MainWindow inherits Window {
                                             }
                                         }
                                     }
-                                    // Table Toolbar (exact legacy parity: style.css:733-795)
+                                    // Table Toolbar (adapts to actual table-pane-width so Inspector never clips)
                                     HorizontalLayout {
                                         spacing: 6px;
                                         Rectangle {
-                                            width: root.compact ? 168px : 196px;
+                                            width: root.search-field-width;
                                             height: 29px;
                                             search := LineEdit {
                                                 width: parent.width;
@@ -1180,7 +1205,7 @@ export component MainWindow inherits Window {
                                                 }
                                             }
                                         }
-                                        if !root.compact && Workspace.genre-options.length > 1 : ComboBox {
+                                        if root.show-genre-filter : ComboBox {
                                             accessible-label: "Filter by genre";
                                             width: 118px;
                                             height: 29px;
@@ -1188,7 +1213,7 @@ export component MainWindow inherits Window {
                                             current-index: Workspace.genre-index;
                                             selected(value) => { Workspace.set-quick-filter("genre", value); }
                                         }
-                                        if !root.compact && Workspace.tag-options.length > 1 : ComboBox {
+                                        if root.show-tag-filter : ComboBox {
                                             accessible-label: "Filter by tag";
                                             width: 106px;
                                             height: 29px;
@@ -1204,7 +1229,7 @@ export component MainWindow inherits Window {
                                             horizontal-padding: 9px;
                                             clicked => { Workspace.command("filters"); }
                                         }
-                                        if !root.compact : ComboBox {
+                                        if root.show-prep-filter : ComboBox {
                                             accessible-label: "Filter by preparation status";
                                             width: 142px;
                                             height: 29px;
@@ -1212,21 +1237,21 @@ export component MainWindow inherits Window {
                                             current-index: Workspace.prep-index;
                                             selected(value) => { Workspace.set-quick-filter("prep", value); }
                                         }
-                                        if Workspace.query != "" || Workspace.filters-active : ActionButton {
-                                            label: "Clear filters";
+                                        if root.show-clear-filters : ActionButton {
+                                            label: root.table-pane-width < 520px ? "Clear" : "Clear filters";
                                             quiet: true;
                                             min-height: 29px; preferred-height: 29px; max-height: 29px;
                                             horizontal-padding: 8px;
                                             clicked => { Workspace.command("clear-filters"); }
                                         }
-                                        if Workspace.filters-active && !root.compact : ActionButton {
+                                        if root.show-smart-from-filter : ActionButton {
                                             label: "Save as smartlist";
                                             quiet: true;
                                             min-height: 29px; preferred-height: 29px; max-height: 29px;
                                             horizontal-padding: 8px;
                                             clicked => { Workspace.command("smart-from-filter"); }
                                         }
-                                        Rectangle { horizontal-stretch: 1; min-width: 4px; }
+                                        Rectangle { horizontal-stretch: 1; min-width: 0px; }
                                         // Plain Columns button with 3-bars SVG icon
                                         Rectangle {
                                             height: 29px;
@@ -1313,7 +1338,7 @@ export component MainWindow inherits Window {
                                     vertical-stretch: 1;
                                     table := TrackTable {
                                         visible: Workspace.tracks.length > 0;
-                                        wide: root.width - root.sidebar-width - (!root.compact && Workspace.inspector-open ? root.inspector-width : 0px) >= 700px;
+                                        wide: root.table-pane-width >= 700px;
                                     }
                                     if Workspace.tracks.length == 0 : VerticalLayout {
                                         alignment: center;
@@ -1405,7 +1430,13 @@ export component MainWindow inherits Window {
                                     if Workspace.busy : Text { text: "Working…"; color: Theme.faint; font-size: 11.5px; vertical-alignment: center; }
                                 }
                             }
-                            if Workspace.inspector-open && !Workflows.open && !root.compact : Inspector { width: root.inspector-width; }
+                        }
+                        if root.docked-inspector : Inspector {
+                            x: parent.width - root.inspector-width;
+                            y: 0px;
+                            width: root.inspector-width;
+                            height: parent.height;
+                            clip: true;
                         }
 
                         // Compact-width Overlay Inspector Drawer with backdrop (legacy parity: style.css:3031-3053)
@@ -1418,22 +1449,27 @@ export component MainWindow inherits Window {
                                 x: parent.width - min(root.inspector-width, parent.width - 36px);
                                 width: min(root.inspector-width, parent.width - 36px);
                                 height: parent.height;
+                                clip: true;
                             }
                         }
                     }
                     PaneHandle {
-                        x: root.sidebar-width - 4.5px;
+                        x: root.sidebar-width - self.width / 2;
+                        y: 0px;
+                        height: parent.height;
                         label: "Resize sidebar";
                         drag(x) => { Workspace.sidebar-size = x.clamp(150px, root.max-sidebar-width) / 1px; }
                         step(amount) => { Workspace.sidebar-size = (root.sidebar-width + amount * 1px).clamp(150px, root.max-sidebar-width) / 1px; }
                         commit => { Workspace.save-pane-sizes(); }
                         reset => { Workspace.sidebar-size = 0; Workspace.save-pane-sizes(); }
                     }
-                    if Workspace.inspector-open && !Workflows.open && !root.compact : PaneHandle {
-                        x: parent.width - root.inspector-width - 4.5px;
+                    if root.docked-inspector : PaneHandle {
+                        x: parent.width - root.inspector-width - self.width / 2;
+                        y: 0px;
+                        height: parent.height;
                         label: "Resize track details";
-                        drag(x) => { Workspace.inspector-size = (root.width - x).clamp(250px, root.max-inspector-width) / 1px; }
-                        step(amount) => { Workspace.inspector-size = (root.inspector-width - amount * 1px).clamp(250px, root.max-inspector-width) / 1px; }
+                        drag(x) => { Workspace.inspector-size = (root.width - x).clamp(260px, root.max-inspector-width) / 1px; }
+                        step(amount) => { Workspace.inspector-size = (root.inspector-width - amount * 1px).clamp(260px, root.max-inspector-width) / 1px; }
                         commit => { Workspace.save-pane-sizes(); }
                         reset => { Workspace.inspector-size = 0; Workspace.save-pane-sizes(); }
                     }

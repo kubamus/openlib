@@ -1,12 +1,16 @@
+mod beat_fit;
+mod beat_model;
+mod beat_refine;
 mod compatibility;
 mod drone_key;
 mod key_analysis;
 mod myna_key;
+pub(crate) mod phrases;
 mod spectrogram;
 #[cfg(target_os = "macos")]
 mod thumbnail;
 
-use crate::library::{FileSignature, Library, signature_from_metadata};
+use crate::library::{BeatCacheKey, FileSignature, Library, signature_from_metadata};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use lofty::{
@@ -298,6 +302,7 @@ impl Waveform {
 enum DecodePurpose {
     Verify,
     Fingerprint,
+    Phrase,
     Key,
     Analyze { sample_seconds: u32 },
 }
@@ -307,6 +312,7 @@ impl DecodePurpose {
         match self {
             Self::Verify => 0,
             Self::Fingerprint => KEY_SAMPLE_SECONDS,
+            Self::Phrase => 15 * 60,
             Self::Key => FAST_KEY_SAMPLE_SECONDS,
             Self::Analyze { sample_seconds } => sample_seconds,
         }
@@ -618,6 +624,13 @@ fn tempo(samples: &[f32], rate: f64, hint: f64) -> Option<(f64, f64)> {
     ))
 }
 
+pub fn grid_is_protected(grid: &Value) -> bool {
+    array(grid).iter().any(|marker| {
+        marker["gridEdited"] == true || marker["phaseSource"] != "estimated"
+            && !(marker["gridModel"] == "beat-this" && marker["phaseSource"] == "neural")
+    })
+}
+
 fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
     let fields = payload
         .get("reanalyze")
@@ -640,6 +653,9 @@ fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
     let generation = lib.analysis_generation();
     let id = payload["id"].as_str().context("Track ID is required.")?;
     let track = lib.dispatch("getTrack", &json!({"id": id}))?;
+    if let Some(expected) = payload.get("expectedGrid") {
+        ensure!(expected == &track["grid"], "The saved beatgrid changed. Review it before replacing it.");
+    }
     let location = track["path"]
         .as_str()
         .context("Track could not be found.")?;
@@ -660,16 +676,40 @@ fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
         !missing_key_only || fields.is_none(),
         "Choose either missing keys or fields to re-analyze."
     );
-    let bpm_wanted = !missing_key_only && wants("bpm", existing_bpm == 0.0);
-    let grid_wanted = !missing_key_only && wants("grid", array(&track["grid"]).is_empty());
+    let grid_requested = !missing_key_only && wants("grid", array(&track["grid"]).is_empty());
+    let grid_protected = grid_requested && grid_is_protected(&track["grid"]);
+    let grid_preserved = grid_protected && payload["replaceGrid"] != true;
+    let grid_wanted = grid_requested && !grid_preserved;
+    let bpm_wanted = !missing_key_only && !grid_preserved && wants("bpm", existing_bpm == 0.0);
+    let refit_only = payload["refitCached"] == true;
+    ensure!(
+        !refit_only
+            || grid_wanted && !grid_protected && fields.as_ref().is_some_and(|fields| {
+                fields.len() == 2 && fields.contains(&"bpm") && fields.contains(&"grid")
+            }),
+        "Choose a generated beatgrid to refit."
+    );
+    let saved_marker = array(&track["grid"]).first().unwrap_or(&Value::Null);
+    let saved_mode = saved_marker["gridMode"]
+        .as_str()
+        .filter(|mode| matches!(*mode, "auto" | "fixed" | "flexible"));
+    let grid_mode = payload["gridMode"].as_str().or(saved_mode).unwrap_or("auto");
+    let fit_mode = match grid_mode {
+        "auto" => beat_fit::Mode::Auto,
+        "fixed" => beat_fit::Mode::Fixed,
+        "flexible" => beat_fit::Mode::Flexible,
+        _ => bail!("Choose Auto, Fixed or Flexible for the beatgrid."),
+    };
     let key_missing = track["key"].as_str().unwrap_or_default().trim().is_empty();
     let key_wanted = wants("key", key_missing);
     let key_only = missing_key_only || fields.as_deref() == Some(&["key"]);
     let mut changes = json!({});
-    let audio = if key_only {
+    let audio = if key_only || refit_only {
         None
     } else {
-        let sample_seconds = if bpm_wanted || grid_wanted {
+        let sample_seconds = if grid_wanted {
+            180
+        } else if bpm_wanted {
             TEMPO_SAMPLE_SECONDS
         } else {
             0
@@ -684,17 +724,92 @@ fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
         }
         Some(audio)
     };
-    let hint = if bpm_wanted { 0.0 } else { existing_bpm };
-    if (bpm_wanted || grid_wanted)
-        && let Some(audio) = &audio
-        && let Some((bpm, anchor)) = tempo(&audio.samples, audio.rate, hint)
-    {
-        if bpm_wanted {
-            changes["bpm"] = json!(bpm);
-        }
-        if grid_wanted {
-            changes["grid"] =
-                json!([{"time": anchor, "bpm": if hint > 0.0 { hint } else { bpm }, "beat": 1}]);
+    let mut grid_error = None;
+    let mut used_cached_beats = false;
+    if bpm_wanted || grid_wanted {
+        let mode = if payload["beatModel"] == "small" {
+            beat_model::Mode::Small
+        } else {
+            beat_model::Mode::Full
+        };
+        // Include both the model checkpoint and the streaming frontend revision.
+        let detector = match mode {
+            beat_model::Mode::Full => "beat-this-final0-rten-1.1.0-v1",
+            beat_model::Mode::Small => "beat-this-small1-rten-1.1.0-v1",
+        };
+        let cache_key = BeatCacheKey {
+            track_id: id,
+            path: location,
+            signature: signature.expect("analyzable file has a signature"),
+            generation,
+            detector,
+        };
+        let fitted = (|| {
+            let (beats, downbeats, duration) = if let Some(cached) = lib.load_beat_events(&cache_key)? {
+                used_cached_beats = true;
+                (cached.beats, cached.downbeats, cached.duration)
+            } else {
+                ensure!(!refit_only, "Saved beat detections are unavailable for this file. Use Analyze grid again.");
+                let duration = audio.as_ref().map(|audio| audio.duration)
+                    .filter(|duration| *duration > 0.0)
+                    .context("Analyze the file to determine its duration before refitting.")?;
+                let events = beat_model::detect(path, mode)?;
+                lib.store_beat_events(&cache_key, duration, &events.beats, &events.downbeats)?;
+                (events.beats, events.downbeats, duration)
+            };
+            beat_fit::fit_mode(&beats, &downbeats, duration, fit_mode)
+                .context("Beat This! found too little consistent rhythm to build a grid.")
+        })();
+        match fitted {
+            Ok(mut fit) => {
+                if bpm_wanted {
+                    changes["bpm"] = json!(fit.bpm);
+                }
+                if grid_wanted {
+                    let mut attack_offset = saved_marker["attackOffset"].as_f64()
+                        .filter(|offset| refit_only && offset.abs() <= 0.018)
+                        .unwrap_or(0.0);
+                    if !fit.needs_review {
+                        if let Some(audio) = &audio {
+                            let before = fit.grid[0]["time"].as_f64().unwrap_or(0.0);
+                            beat_refine::refine(&mut fit.grid, &audio.samples, audio.rate);
+                            attack_offset = fit.grid[0]["time"].as_f64().unwrap_or(before) - before;
+                        } else if fit.grid.as_array().is_some_and(|markers| markers.len() == 1)
+                            && let Some(start) = fit.grid[0]["time"].as_f64()
+                        {
+                            fit.grid[0]["time"] = json!((start + attack_offset).max(0.0));
+                        }
+                    }
+                    for marker in fit.grid.as_array_mut().into_iter().flatten() {
+                        marker["gridModel"] = json!("beat-this");
+                        marker["gridQuality"] = json!(if payload["beatModel"] == "small" {"fast"} else {"full"});
+                        marker["gridReview"] = json!(fit.needs_review);
+                        marker["gridMode"] = json!(grid_mode);
+                        marker["attackOffset"] = json!(attack_offset);
+                    }
+                    changes["grid"] = fit.grid;
+                }
+            }
+            Err(error) if refit_only => return Err(error),
+            Err(error) => {
+                if grid_wanted {
+                    grid_error = Some(format!("{error:#}"));
+                }
+                let hint = if bpm_wanted { 0.0 } else { existing_bpm };
+                if let Some(audio) = &audio
+                    && let Some((bpm, anchor)) = tempo(&audio.samples, audio.rate, hint)
+                {
+                    if bpm_wanted && (!grid_wanted || array(&track["grid"]).is_empty()) {
+                        changes["bpm"] = json!(bpm);
+                    }
+                    if grid_wanted && array(&track["grid"]).is_empty() {
+                        changes["grid"] = json!([{
+                            "time": anchor, "bpm": if hint > 0.0 { hint } else { bpm },
+                            "beat": 1, "phaseSource": "estimated", "gridReview": true
+                        }]);
+                    }
+                }
+            }
         }
     }
     let mut key_error = None;
@@ -710,7 +825,7 @@ fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
     let mut unresolved: Vec<_> = fields
         .iter()
         .flatten()
-        .filter(|&&field| changes.get(field).is_none())
+        .filter(|&&field| changes.get(field).is_none() && !(grid_preserved && matches!(field, "grid" | "bpm")))
         .collect();
     if missing_key_only && key_wanted && changes.get("key").is_none() {
         unresolved.push(&"key");
@@ -734,7 +849,9 @@ fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
     )?;
     Ok(
         json!({"peaks": saved["peaks"], "bpm": saved["bpm"], "grid": saved["grid"], "duration": saved["duration"],
-        "key": saved["key"], "keyConfidence": null, "keyError": key_error, "changes": committed, "unresolved": unresolved}),
+        "key": saved["key"], "keyConfidence": null, "keyError": key_error,
+        "gridError":grid_error,"gridPreserved":grid_preserved,"usedCachedBeats":used_cached_beats,
+        "changes": committed, "unresolved": unresolved}),
     )
 }
 
@@ -1395,6 +1512,20 @@ mod tests {
         assert_eq!(normal["bpm"].as_f64(), Some(86.0));
         assert_eq!(normal["grid"], grid);
 
+        let protected = dispatch(
+            &lib,
+            "analyzeTrack",
+            &json!({"id": id, "reanalyze": ["bpm", "grid"]}),
+        )?;
+        assert_eq!(protected["gridPreserved"], true);
+        assert_eq!(protected["grid"], grid);
+        assert_eq!(protected["bpm"], 86.0);
+        assert!(
+            dispatch(&lib, "analyzeTrack", &json!({
+                "id": id, "reanalyze": ["bpm", "grid"], "replaceGrid": true, "expectedGrid": []
+            })).is_err()
+        );
+
         let bpm_only = dispatch(
             &lib,
             "analyzeTrack",
@@ -1410,14 +1541,63 @@ mod tests {
         let replaced = dispatch(
             &lib,
             "analyzeTrack",
-            &json!({"id": id, "reanalyze": ["grid", "bpm"]}),
+            &json!({"id": id, "reanalyze": ["grid", "bpm"], "replaceGrid": true}),
         )?;
         assert_eq!(replaced["unresolved"], json!([]));
         assert_ne!(replaced["grid"], grid);
-        assert_eq!(replaced["grid"][0]["bpm"].as_f64(), Some(detected));
+        assert_eq!(replaced["grid"][0]["bpm"], replaced["bpm"]);
         assert_eq!(replaced["key"], "8A");
         lib.dispatch("undo", &json!({}))?;
         assert_eq!(lib.dispatch("getTrack", &json!({"id": id}))?["grid"], grid);
+        Ok(())
+    }
+
+    #[test]
+    fn refit_uses_saved_events_and_preserves_a_manual_grid() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("Pulse.wav");
+        write_demo(&path, 120, 43, 0)?;
+        let lib = Library::open(&directory.path().join("catalog.sqlite"))?;
+        lib.dispatch("importLibraryData", &json!({"tracks": [{"path":path}]}))?;
+        let state = lib.dispatch("state", &json!({}))?;
+        let id = state["tracks"][0]["id"].as_str().unwrap();
+        let path = state["tracks"][0]["path"].as_str().unwrap();
+        let key = BeatCacheKey {
+            track_id: id,
+            path,
+            signature: media_file_signature(Path::new(path)).unwrap(),
+            generation: lib.analysis_generation(),
+            detector: "beat-this-final0-rten-1.1.0-v1",
+        };
+        let beats: Vec<_> = (0..40).map(|beat| 0.21 + f64::from(beat) * 0.5).collect();
+        let downbeats: Vec<_> = beats.iter().copied().step_by(4).collect();
+        let request = json!({"id":id,"reanalyze":["bpm","grid"],"gridMode":"fixed","refitCached":true});
+        assert!(dispatch(&lib, "analyzeTrack", &request).is_err());
+        lib.store_beat_events(&key, 20.0, &beats, &downbeats)?;
+
+        let result = dispatch(&lib, "analyzeTrack", &request)?;
+        assert_eq!(result["usedCachedBeats"], true);
+        assert_eq!(result["grid"][0]["gridMode"], "fixed");
+        assert!((result["bpm"].as_f64().unwrap() - 120.0).abs() < 0.01);
+        let first = result["grid"][0]["time"].as_f64().unwrap();
+        assert!((first - 0.21).abs() < 0.01);
+
+        let flexible = dispatch(&lib, "analyzeTrack", &json!({
+            "id":id,"reanalyze":["grid","bpm"],"gridMode":"flexible","refitCached":true
+        }))?;
+        assert_eq!(flexible["usedCachedBeats"], true);
+        assert_eq!(flexible["grid"][0]["gridMode"], "flexible");
+        assert_eq!(flexible["grid"].as_array().unwrap().len(), 1);
+        lib.dispatch("undo", &json!({}))?;
+        assert_eq!(lib.dispatch("getTrack", &json!({"id":id}))?["grid"], result["grid"]);
+
+        let manual = json!([{"time":0.5,"bpm":118.0,"beat":1}]);
+        lib.dispatch("updateTrack", &json!({"id":id,"changes":{"grid":manual}}))?;
+        assert!(dispatch(&lib, "analyzeTrack", &request).is_err());
+        let mut replace = request;
+        replace["replaceGrid"] = json!(true);
+        assert!(dispatch(&lib, "analyzeTrack", &replace).is_err());
+        assert_eq!(lib.dispatch("getTrack", &json!({"id":id}))?["grid"], manual);
         Ok(())
     }
 

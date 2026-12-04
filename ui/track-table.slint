@@ -670,6 +670,7 @@ export component TrackTable inherits Rectangle {
                             MenuItem { title: "Tag tracks…"; activated => { Workspace.context-command(index, "tag-selection"); } }
                             MenuItem { title: "Analyze tracks…"; enabled: !track.missing; activated => { Workspace.context-command(index, "analyze"); } }
                             MenuItem { title: "Find mixable tracks…"; activated => { Workspace.context-command(index, "workflow:mix"); } }
+                            MenuItem { title: "Phrase Prep…"; activated => { Workspace.context-command(index, "workflow:phrases"); } }
                             MenuItem { title: "View spectrogram"; enabled: !track.missing; activated => { Workspace.context-command(index, "spectrogram"); } }
                             MenuItem { title: "Write audio tags…"; enabled: !track.missing; activated => { Workspace.context-command(index, "workflow:write-tags"); } }
                             MenuItem { title: "Organize audio files…"; enabled: !track.missing; activated => { Workspace.context-command(index, "workflow:organize"); } }

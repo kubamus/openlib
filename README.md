@@ -43,6 +43,20 @@ Open **Settings → Key analysis** to choose **Fast · Drone-v2** or **KeyMyna**
 
 Use **Track → Analyze Missing Keys** to fill blank keys on existing tracks. To replace a particular key, choose **Track → Analyze Selected Tracks** and select **Musical key**.
 
+## Beatgrid analysis
+
+Open **Prepare → Beatgrid → Analyze grid** to detect beats and downbeats with Beat This! **Full** is the default. **Fast** uses a smaller model. OpenLib fits a steady grid when the track supports one and adds tempo sections for sustained changes. Use **Click** while the track plays to hear the grid against the music and review uncertain timing.
+
+Choose **Auto** for steady-first fitting, **Fixed** to keep one tempo, or **Flexible** to follow supported bar-by-bar changes. After an analysis, choose another fitting mode and click **Refit grid**. OpenLib uses the saved beat detections for the same audio file and model.
+
+Automatic and batch analysis preserve edited and imported grids. **Analyze grid** on a saved grid asks before replacing it, and Undo restores the previous timing. The macOS package contains the model files for offline use. For source runs, use `./scripts/setup-beat-this.sh` to fetch the pinned model assets.
+
+## Phrase detection and smart cues
+
+Load a track, then open **Prepare → Phrases → Analyze phrases**. Sections and phrases appear above the waveform. Click either to jump to its start. Choose **Cue suggestions** to preview ranked mix points and add a hot cue to the first free slot. **Edit phrases** opens the full map with editable boundaries and available vocal markers. Added cues can be undone in the library.
+
+OpenLib analyzes the selected audio file locally. Choose **Import analysis JSON** to bring in external sections, or supply an isolated vocal stem synchronized to the same edit for vocal timing. **Track → Toggle Phrase Analysis for New Imports** enables background analysis for newly added tracks.
+
 ## Build the Mac application
 
 Run `./scripts/package-macos.sh` on macOS to create `dist/OpenLib.app` for the host architecture. The script signs the app ad hoc by default. Set `OPENLIB_SIGN_IDENTITY` to use a specific signing identity or `OPENLIB_ICON` to use a custom `.icns` file.
@@ -55,7 +69,7 @@ Run `./scripts/package-macos.sh` on macOS to create `dist/OpenLib.app` for the h
 - OpenLib saves track details as you edit and recovers unfinished metadata drafts when you reopen the app. **Save** lets you retry an edit. If another action changed the same value, review the stored value before editing again. Track changes also flush on navigation and regular quit. OpenLib saves a copy of the current catalog before a library restore.
 - Click **Next** in the deck or press **⌘⌥↓** to play the next track. Press **⌘⌥↑** for the previous track. Open **Queue** to reorder upcoming tracks, or right-click a track and choose **Play Next**. Use **Playback → Start Set Session** to collect tracks in first-play order or **Save Playback History** to create a playlist from recent plays.
 - Choose **File → Import Tags and Ratings** to review updates to tracks already in your library. Use entries like `[{"filename":"Artist - Track.flac","tags":["Peak","Singalong"],"rating":4}]`. OpenLib matches the full filename, merges tags, and updates ratings with whole-star values from 1 to 5. Missing or null ratings keep the existing stars. Use **Undo** to revert the track changes in one step.
-- Open **Cues & grid** in the deck for hot cue pads, a zoomable detail waveform, exact seeking, beat jumps, and millisecond timing nudges. Turn on **Snap** to place cues on the beat grid. Use **Set beat 1** to align the grid at the playhead. **Details → Cues & grid** lets you edit individual cue, loop, and tempo markers.
+- Open **Prepare** in the deck for a zoomable waveform and dedicated tabs. **Cues** contains hot cue pads, loops, beat jumps, and snap. Use **Beatgrid → Set beat 1 here** to align the grid at the playhead. **Timeline** contains exact seeking, millisecond nudges, and waveform colors. Right-click a filled hot cue pad to edit or clear that cue.
 - OpenLib analyzes local files in the background to estimate BPM and key and draw waveforms. Open **View → Library Activity** to follow or stop a manual job, pause automatic analysis, or retry failed tracks.
 - Use preparation tools to preview metadata fixes and cue templates, find harmonically compatible tracks, and match a requested set list against your music. Cue templates can start at the first grid marker, the end of the track, or a named cue. Right-click a track to re-analyze existing BPM, key or beatgrid values.
 - Monitor a folder for new tracks, review incoming files, and scan duplicates by tags, file content, or audio signature. Compare track versions at the same playback position, keep both, or reconcile their playlist memberships. In **Missing files**, choose **Relink from folder** to review and apply several path changes together. File tools also offer a preview before renaming, moving, or writing supported tags.

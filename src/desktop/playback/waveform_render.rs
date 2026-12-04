@@ -1,3 +1,8 @@
+use std::{
+    sync::{Arc, Mutex, mpsc},
+    thread::{self, JoinHandle},
+};
+
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 use super::super::{BeatSegment, GridLabel, RulerTick, WaveBin};
@@ -218,37 +223,148 @@ pub(super) fn render_overview_pair(
 }
 
 pub(super) struct DetailRender {
-    pub image: Image,
+    pub pixels: SharedPixelBuffer<Rgba8Pixel>,
     pub grid_labels: Vec<GridLabel>,
     pub ruler_ticks: Vec<RulerTick>,
 }
 
-/// Renders the zoomed precision waveform with true peak-max pooling, DJ overlap-layered
-/// 3-band coloring, aligned 4-beat stride beatgrid lines + downbeat caps, bar/beat numbers,
-/// and clean 1/2/5/10×10^n time ruler ticks.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn render_detail_window(
-    peaks: &[f32],
-    detail_bins: &[WaveBin],
-    detail_resolution: f32,
-    duration: f64,
-    window_start: f64,
-    window_span: f64,
-    playhead: f64,
-    segments: &[BeatSegment],
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct DetailWindow {
+    pub start: f64,
+    pub span: f64,
+    viewport_span: f64,
+    revision: u64,
     show_grid: bool,
-    mode: usize,
-) -> DetailRender {
-    let width: usize = 1200;
+}
+
+impl DetailWindow {
+    pub(super) fn around(
+        left: f64,
+        span: f64,
+        duration: f64,
+        revision: u64,
+        show_grid: bool,
+    ) -> Self {
+        let padding = if span >= duration { 0.0 } else { span * 0.25 };
+        Self {
+            start: left - padding,
+            span: span + padding * 2.0,
+            viewport_span: span,
+            revision,
+            show_grid,
+        }
+    }
+
+    pub(super) fn covers(self, desired: Self, refill: bool) -> bool {
+        let left = desired.start + (desired.span - desired.viewport_span) * 0.5;
+        let margin = if refill {
+            (self.span - self.viewport_span) * 0.25
+        } else {
+            0.0
+        };
+        self.revision == desired.revision
+            && self.show_grid == desired.show_grid
+            && self.viewport_span == desired.viewport_span
+            && left >= self.start + margin - 1e-6
+            && left + desired.viewport_span <= self.start + self.span - margin + 1e-6
+    }
+}
+
+pub(super) struct DetailRequest {
+    pub window: DetailWindow,
+    pub peaks: Arc<[f32]>,
+    pub bins: Arc<[WaveBin]>,
+    pub bins_per_second: f32,
+    pub duration: f64,
+    pub segments: Arc<[BeatSegment]>,
+    pub palette: usize,
+}
+
+pub(super) struct DetailRenderer {
+    latest: Arc<Mutex<Option<DetailRequest>>>,
+    wake: Option<mpsc::SyncSender<()>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl DetailRenderer {
+    pub(super) fn start(publish: impl Fn(DetailWindow, DetailRender) + Send + 'static) -> Self {
+        let (wake, requests) = mpsc::sync_channel(1);
+        let latest = Arc::new(Mutex::new(None::<DetailRequest>));
+        let mailbox = Arc::clone(&latest);
+        let worker = thread::Builder::new()
+            .name("openlib-detail-waveform".into())
+            .spawn(move || {
+                while requests.recv().is_ok() {
+                    let request = mailbox.lock().expect("detail waveform mailbox").take();
+                    if let Some(request) = request {
+                        publish(request.window, render_detail_window(&request));
+                    }
+                }
+            })
+            .map_err(|error| eprintln!("Could not start detail waveform renderer. {error}"))
+            .ok();
+        Self {
+            latest,
+            wake: Some(wake),
+            worker,
+        }
+    }
+
+    pub(super) fn submit(&self, request: DetailRequest) -> bool {
+        let Some(wake) = &self.wake else { return false };
+        *self.latest.lock().expect("detail waveform mailbox") = Some(request);
+        match wake.try_send(()) {
+            Ok(()) | Err(mpsc::TrySendError::Full(())) => true,
+            Err(mpsc::TrySendError::Disconnected(())) => false,
+        }
+    }
+}
+
+impl Drop for DetailRenderer {
+    fn drop(&mut self) {
+        self.wake.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+/// Renders the zoomed precision waveform with true peak-max pooling, DJ overlap-layered
+/// 3-band coloring, beatgrid lines and time ruler ticks. The playhead is drawn
+/// separately, so a moving viewport can translate this image between renders.
+fn render_detail_window(request: &DetailRequest) -> DetailRender {
+    let DetailRequest {
+        window,
+        peaks,
+        bins: detail_bins,
+        bins_per_second: detail_resolution,
+        duration,
+        segments,
+        palette: mode,
+    } = request;
+    let duration = *duration;
+    let detail_resolution = *detail_resolution;
+    let window_start = window.start;
+    let span = window.span;
+    let width = (1200.0 * span / window.viewport_span).round() as usize;
     let height: usize = 220;
-    let span = window_span.max(0.001);
-    let pal = palette(mode);
+    let pal = palette(*mode);
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width as u32, height as u32);
     let pixels = buffer.make_mut_slice();
 
     // Subtle center baseline
     let center_y = height / 2;
-    fill_rect(pixels, width, height, 0, center_y, width, 1, [58, 56, 52], 140);
+    fill_rect(
+        pixels,
+        width,
+        height,
+        0,
+        center_y,
+        width,
+        1,
+        [58, 56, 52],
+        140,
+    );
 
     let max_half = (height as f32 * 0.40).max(4.0);
     let has_detail = !detail_bins.is_empty() && detail_resolution > 0.0;
@@ -267,9 +383,6 @@ pub(super) fn render_detail_window(
             }
             let t0c = t0.clamp(0.0, duration);
             let t1c = t1.clamp(0.0, duration);
-            let is_played = (t0 + t1) * 0.5 <= playhead;
-            let shade = if is_played { 1.0 } else { 0.66 };
-
             let (peak, low, mid, high) = if has_detail {
                 let first = (t0c * f64::from(detail_resolution)).floor().max(0.0) as usize;
                 let last = (t1c * f64::from(detail_resolution)).ceil().max(0.0) as usize;
@@ -309,7 +422,7 @@ pub(super) fn render_detail_window(
                     y0,
                     bar_w,
                     (half * 2).max(2).min(height - y0),
-                    dim(pal.low, shade),
+                    pal.low,
                     255,
                 );
             } else {
@@ -326,7 +439,7 @@ pub(super) fn render_detail_window(
                         py0,
                         bar_w,
                         (peak_h * 2).min(height - py0),
-                        dim(pal.low, shade * 0.45),
+                        dim(pal.low, 0.45),
                         180,
                     );
                 }
@@ -349,7 +462,7 @@ pub(super) fn render_detail_window(
                         y0,
                         bar_w,
                         (back_h * 2).min(height - y0),
-                        dim(back_col, shade),
+                        back_col,
                         245,
                     );
                 }
@@ -363,7 +476,7 @@ pub(super) fn render_detail_window(
                         y0,
                         bar_w,
                         (front_h * 2).min(height - y0),
-                        dim(front_col, shade),
+                        front_col,
                         235,
                     );
                 }
@@ -377,7 +490,7 @@ pub(super) fn render_detail_window(
                         y0,
                         bar_w,
                         (high_h * 2).min(height - y0),
-                        dim(pal.high, shade),
+                        pal.high,
                         255,
                     );
                 }
@@ -387,7 +500,7 @@ pub(super) fn render_detail_window(
 
     // Beatgrid lines, downbeat caps, cumulative multi-tempo bar numbers & beat numbers.
     let mut grid_labels = Vec::new();
-    if show_grid && !segments.is_empty() {
+    if window.show_grid && !segments.is_empty() {
         let mut cumulative_beats: i64 = 0;
         let win_end = window_start + span;
         for (seg_idx, seg) in segments.iter().enumerate() {
@@ -438,15 +551,55 @@ pub(super) fn render_detail_window(
                         let is_downbeat = beat_in_bar == 0;
                         if x < width {
                             if is_downbeat {
-                                fill_rect(pixels, width, height, x, 24, 2, height - 42, [247, 181, 143], 185);
+                                fill_rect(
+                                    pixels,
+                                    width,
+                                    height,
+                                    x,
+                                    24,
+                                    2,
+                                    height - 42,
+                                    [247, 181, 143],
+                                    185,
+                                );
                                 // Downbeat top & bottom caps (precision.js:165-172)
-                                fill_rect(pixels, width, height, x.saturating_sub(2), 20, 6, 4, [247, 181, 143], 240);
-                                fill_rect(pixels, width, height, x.saturating_sub(2), height - 18, 6, 4, [247, 181, 143], 240);
+                                fill_rect(
+                                    pixels,
+                                    width,
+                                    height,
+                                    x.saturating_sub(2),
+                                    20,
+                                    6,
+                                    4,
+                                    [247, 181, 143],
+                                    240,
+                                );
+                                fill_rect(
+                                    pixels,
+                                    width,
+                                    height,
+                                    x.saturating_sub(2),
+                                    height - 18,
+                                    6,
+                                    4,
+                                    [247, 181, 143],
+                                    240,
+                                );
                             } else {
-                                fill_rect(pixels, width, height, x, 28, 1, height - 48, [245, 239, 229], 72);
+                                fill_rect(
+                                    pixels,
+                                    width,
+                                    height,
+                                    x,
+                                    28,
+                                    1,
+                                    height - 48,
+                                    [245, 239, 229],
+                                    72,
+                                );
                             }
                         }
-                        if (0.01..=0.98).contains(&frac) && grid_labels.len() < 48 {
+                        if (0.0..1.0).contains(&frac) && grid_labels.len() < width / 25 {
                             let global_beat = if seg_idx == 0 {
                                 i + beat_offset
                             } else {
@@ -478,27 +631,42 @@ pub(super) fn render_detail_window(
     }
 
     // Clean 1 / 2 / 5 / 10 × 10^n time ruler ticks (precision.js:118-138).
-    let ruler_ticks = compute_ruler_ticks(window_start, span, duration);
+    let ruler_ticks = compute_ruler_ticks(window_start, span, window.viewport_span, duration);
     // Draw small ruler tick marks along bottom edge of waveform buffer.
     for tick in &ruler_ticks {
         let x = (tick.fraction * width as f32).round() as usize;
         if x < width {
-            fill_rect(pixels, width, height, x, height - 14, 1, 14, [183, 175, 162], 140);
+            fill_rect(
+                pixels,
+                width,
+                height,
+                x,
+                height - 14,
+                1,
+                14,
+                [183, 175, 162],
+                140,
+            );
         }
     }
 
     DetailRender {
-        image: Image::from_rgba8(buffer),
+        pixels: buffer,
         grid_labels,
         ruler_ticks,
     }
 }
 
-fn compute_ruler_ticks(window_start: f64, span: f64, duration: f64) -> Vec<RulerTick> {
+fn compute_ruler_ticks(
+    window_start: f64,
+    span: f64,
+    viewport_span: f64,
+    duration: f64,
+) -> Vec<RulerTick> {
     if duration <= 0.0 || span <= 0.0 {
         return Vec::new();
     }
-    let raw_step = span / 6.5;
+    let raw_step = viewport_span / 6.5;
     let mag = 10.0_f64.powf(raw_step.log10().floor());
     let norm = raw_step / mag;
     let step = if norm <= 1.0 {
@@ -523,9 +691,9 @@ fn compute_ruler_ticks(window_start: f64, span: f64, duration: f64) -> Vec<Ruler
     let end = (window_start + span).min(duration);
     let mut ticks = Vec::new();
     let mut t = first;
-    while t <= end + 1e-6 && ticks.len() < 14 {
+    while t <= end + 1e-6 && ticks.len() < 20 {
         let frac = ((t - window_start) / span) as f32;
-        if (0.01..=0.98).contains(&frac) {
+        if (0.0..1.0).contains(&frac) {
             ticks.push(RulerTick {
                 label: format_ruler_time(t, decimals).into(),
                 fraction: frac,
@@ -555,5 +723,36 @@ fn format_ruler_time(seconds: f64, decimals: usize) -> String {
             frac,
             width = decimals
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn padded_detail_reuses_render_and_refills_before_exposing_an_edge() {
+        let at = |left| DetailWindow::around(left, 4.0, 60.0, 0, true);
+        let cached = at(12.0);
+
+        assert!(cached.covers(at(12.5), true));
+        assert!(!cached.covers(at(12.9), true));
+        assert!(cached.covers(at(12.9), false));
+        assert!(!cached.covers(at(13.1), false));
+        assert!(!cached.covers(at(10.9), false));
+    }
+
+    #[test]
+    fn detail_cache_accounts_for_grid_zoom_and_waveform_changes() {
+        let cached = DetailWindow::around(0.0, 60.0, 60.0, 0, true);
+        assert_eq!(cached.span, 60.0);
+        assert!(cached.covers(cached, true));
+        for request in [
+            DetailWindow::around(0.0, 60.0, 60.0, 1, true),
+            DetailWindow::around(0.0, 60.0, 60.0, 0, false),
+            DetailWindow::around(0.0, 32.0, 60.0, 0, true),
+        ] {
+            assert!(!cached.covers(request, false));
+        }
     }
 }

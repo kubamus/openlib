@@ -1,0 +1,15 @@
+Beat This! offline beat and downbeat tracking
+
+Francesco Foscarin, Jan Schlüter and Gerhard Widmer, ISMIR 2024.
+https://arxiv.org/abs/2407.21658
+
+The original implementation and published checkpoints are distributed under
+the MIT License by the Institute of Computational Perception, JKU Linz.
+https://github.com/CPJKU/beat_this
+
+OpenLib uses the MIT-licensed beat-this Rust runtime, version 1.1.0, with
+its exported ONNX models. The full model uses the official final0 checkpoint.
+The small variant uses the official small1 checkpoint. Model files are
+verified against pinned SHA-256 digests in scripts/setup-beat-this.sh.
+https://github.com/danigb/beat-this-rs/tree/1ae768e78f1ad83b0ed3886241dc29ffde853c40
+https://github.com/danigb/beat-this-rs/releases/tag/model-large

@@ -1,0 +1,80 @@
+import { Theme } from "theme.slint";
+
+export struct WorkflowPhraseMark {
+    start-fraction: float,
+    end-fraction: float,
+    label: string,
+    lane: int,
+    color-index: int,
+}
+
+export component PhraseTimeline inherits Rectangle {
+    in property <[WorkflowPhraseMark]> marks;
+    in property <string> duration-label;
+    height: 135px;
+    background: Theme.panel;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.line;
+    accessible-role: groupbox;
+    accessible-label: "Track timeline for sections, musical phrases, vocals, and cue suggestions";
+
+    private property <length> plot-x: 75px;
+    private property <length> plot-width: max(1px, root.width - root.plot-x - 12px);
+    private property <[color]> colors: [#4c6a76, #685778, #7d613d, #4a705e, #75564f];
+
+    for name[i] in ["Sections", "Phrases", "Vocals", "Cue points"] : Text {
+        x: 10px;
+        y: 10px + i * 25px;
+        height: 20px;
+        text: name;
+        color: Theme.muted;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+    for i in 4 : Rectangle {
+        x: root.plot-x;
+        y: 10px + i * 25px;
+        width: root.plot-width;
+        height: 20px;
+        border-radius: 3px;
+        background: Theme.well;
+    }
+    for mark in root.marks : segment := Rectangle {
+        x: root.plot-x + clamp(mark.start-fraction, 0, 1) * root.plot-width;
+        y: 10px + clamp(mark.lane, 0, 3) * 25px;
+        width: max(mark.lane == 3 ? 3px : 2px, min(root.plot-width,
+            (clamp(mark.end-fraction, 0, 1) - clamp(mark.start-fraction, 0, 1)) * root.plot-width - 1px));
+        height: 20px;
+        border-radius: 3px;
+        background: mark.lane == 3 ? Theme.accent : mark.lane == 2 ? #866354 : mark.lane == 1 ?
+            (mark.color-index == 0 ? #435163 : #526276) :
+            root.colors[clamp(mark.color-index, 0, root.colors.length - 1)];
+        clip: true;
+        if segment.width > 40px : Text {
+            x: 5px;
+            width: parent.width - 10px;
+            height: parent.height;
+            text: mark.label;
+            color: #fff5eb;
+            font-size: 10px;
+            font-weight: 580;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    Text {
+        x: root.plot-x;
+        y: 113px;
+        text: "0:00";
+        color: Theme.faint;
+        font-size: 10px;
+    }
+    Text {
+        x: root.width - self.preferred-width - 12px;
+        y: 113px;
+        text: root.duration-label;
+        color: Theme.faint;
+        font-size: 10px;
+    }
+}

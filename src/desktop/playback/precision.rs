@@ -152,7 +152,12 @@ impl Playback {
         }
         let preferences = {
             let mut state = self.0.state.borrow_mut();
+            if state.preferences.palette == index {
+                return;
+            }
             state.preferences.palette = index;
+            state.detail_revision = state.detail_revision.wrapping_add(1);
+            state.detail_pending = None;
             state.preferences
         };
         if let Some(ui) = self.0.ui.upgrade() {

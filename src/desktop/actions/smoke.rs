@@ -27,6 +27,8 @@ pub(in crate::desktop) fn run_smoke(
     let phase = Cell::new(0);
     let started = Instant::now();
     let target = RefCell::new(String::new());
+    let cues_before_phrase_apply = RefCell::new(Vec::new());
+    let phrase_cue_row = Cell::new(0);
     let controller = controller.clone();
     controller.state().borrow_mut().analysis_paused = true;
     let outcome = result.clone();
@@ -261,11 +263,17 @@ pub(in crate::desktop) fn run_smoke(
                         "Cue template could not remove a marker."
                     );
                     workflows.invoke_close();
-                    deck.set_preparation_open(true);
-                    deck.invoke_request_detail(0.0, 12.0, true);
+                    deck.invoke_toggle_queue();
+                    ensure!(deck.get_queue_open(), "The queue did not open.");
+                    deck.invoke_toggle_preparation();
+                    ensure!(
+                        deck.get_preparation_open() && !deck.get_queue_open()
+                            && deck.get_preparation_tab() == 0 && deck.get_pads().row_count() == 8,
+                        "Prepare did not open its Cues tab and replace the queue."
+                    );
                     phase.set(13);
                 }
-                13 => {
+                13 if deck.get_detail_image().size().width > 0 => {
                     if let Some(path) = std::env::var_os("OPENLIB_SMOKE_PRECISION_SCREENSHOT") {
                         let pixels = ui.window().take_snapshot()?;
                         image::save_buffer(
@@ -276,7 +284,28 @@ pub(in crate::desktop) fn run_smoke(
                             image::ColorType::Rgba8,
                         )?;
                     }
-                    deck.set_preparation_open(false);
+                    deck.set_preparation_tab(1);
+                    if let Some(path) = std::env::var_os("OPENLIB_SMOKE_BEATGRID_SCREENSHOT") {
+                        let pixels = ui.window().take_snapshot()?;
+                        image::save_buffer(
+                            path,
+                            pixels.as_bytes(),
+                            pixels.width(),
+                            pixels.height(),
+                            image::ColorType::Rgba8,
+                        )?;
+                    }
+                    deck.invoke_toggle_queue();
+                    ensure!(
+                        deck.get_queue_open() && !deck.get_preparation_open(),
+                        "Queue and Prepare were both open."
+                    );
+                    deck.invoke_toggle_preparation();
+                    ensure!(
+                        deck.get_preparation_tab() == 1 && !deck.get_queue_open(),
+                        "Prepare did not remember its active tab."
+                    );
+                    deck.invoke_toggle_preparation();
                     // Verify quick-filter prep reset ("Any prep status") clears active filters
                     view.invoke_set_quick_filter("prep".into(), "Has cues".into());
                     ensure!(view.get_filters_active(), "Prep filter did not activate.");
@@ -381,7 +410,10 @@ pub(in crate::desktop) fn run_smoke(
                     // Verify navigation Back / Forward history
                     ensure!(view.get_can_go_back(), "Expected back navigation history.");
                     view.invoke_go_back();
-                    ensure!(view.get_can_go_forward(), "Expected forward navigation history.");
+                    ensure!(
+                        view.get_can_go_forward(),
+                        "Expected forward navigation history."
+                    );
                     view.invoke_go_forward();
                     // Verify inspect-playing (⌘J) jumps back to the playing track
                     view.invoke_command("inspect-playing".into());
@@ -418,8 +450,102 @@ pub(in crate::desktop) fn run_smoke(
                             )?;
                         }
                         spec.invoke_close();
-                        return Ok(true);
+                        deck.invoke_toggle_preparation();
+                        deck.set_preparation_tab(2);
+                        deck.invoke_analyze_phrases(target.borrow().as_str().into());
+                        phase.set(18);
                     }
+                }
+                18 if !view.get_busy() && !deck.get_phrase_loading() => {
+                    ensure!(
+                        deck.get_phrase_ready() && deck.get_phrase_sections().row_count() > 0,
+                        "Deck analysis did not publish sections beside the waveform."
+                    );
+                    deck.invoke_open_phrases(false);
+                    phase.set(19);
+                }
+                19 if workflows.get_open() && !workflows.get_busy() => {
+                    ensure!(
+                        !workflows.get_failed() && workflows.get_title() == "Phrase prep"
+                            && workflows.get_status().contains("Sections"),
+                        "Deck could not open the phrase editor: {}", workflows.get_status()
+                    );
+                    let id = target.borrow();
+                    let result = backend.run("getPhraseMap", json!({"id": id.as_str()}))?;
+                    let duration = result["map"]["duration"].as_f64()
+                        .filter(|duration| *duration > 5.0)
+                        .context("The deck did not persist analysis for its loaded track.")?;
+                    let track = backend.run("getTrack", json!({"id": id.as_str()}))?;
+                    cues_before_phrase_apply.replace(
+                        track["cues"].as_array().cloned().unwrap_or_default(),
+                    );
+                    // A curated marker gives the native test fixed times regardless of
+                    // what the local detector finds in the demo's steady groove.
+                    let edited = json!({"duration":duration,"algorithm":"smoke fixture",
+                        "sections":[{"start":0.0,"end":2.123,"label":"intro","confidence":0.6},
+                                    {"start":2.123,"end":duration,"label":"chorus","confidence":0.9}],
+                        "phrases":[{"start":2.123,"end":duration,"confidence":0.85}],"vocalEvents":[]});
+                    backend.run("savePhraseMap", json!({"id":id.as_str(),"map":edited}))?;
+                    workflows.invoke_close();
+                    deck.invoke_reload_phrases();
+                    phase.set(20);
+                }
+                20 if !deck.get_phrase_loading() => {
+                    ensure!(
+                        deck.get_phrase_sections().row_count() == 2
+                            && deck.get_phrases().row_data(0).is_some_and(|phrase| (phrase.start - 2.123).abs() < 0.001)
+                            && deck.get_suggested_cues().row_count() > 0,
+                        "Deck timeline did not load the updated section, phrase, and cue markers."
+                    );
+                    if let Some(path) = std::env::var_os("OPENLIB_SMOKE_PHRASE_SCREENSHOT") {
+                        let pixels = ui.window().take_snapshot()?;
+                        image::save_buffer(
+                            path,
+                            pixels.as_bytes(),
+                            pixels.width(),
+                            pixels.height(),
+                            image::ColorType::Rgba8,
+                        )?;
+                    }
+                    deck.invoke_open_phrases(true);
+                    phase.set(21);
+                }
+                21 if !workflows.get_busy() => {
+                    ensure!(
+                        !workflows.get_failed() && workflows.get_title() == "Review phrase cue suggestions",
+                        "Cue review did not open: {}", workflows.get_status()
+                    );
+                    let index = workflows.get_rows().iter().position(|row| {
+                        row.action == "Preview" && row.extra_actions.iter().any(|label| label == "Add hot cue")
+                    }).context("Cue review has no playable, unsaved suggestion.")? as i32;
+                    phrase_cue_row.set(index);
+                    workflows.invoke_act_row(index);
+                    phase.set(22);
+                }
+                22 if deck.get_auditioning() => {
+                    let track = backend.run("getTrack", json!({"id":target.borrow().as_str()}))?;
+                    ensure!(
+                        track["cues"].as_array() == Some(&*cues_before_phrase_apply.borrow()),
+                        "Preview wrote a cue before confirmation."
+                    );
+                    deck.invoke_clear_phrase_prep();
+                    workflows.invoke_act_extra(phrase_cue_row.get(), 0);
+                    phase.set(23);
+                }
+                23 if !workflows.get_busy() => {
+                    ensure!(
+                        !workflows.get_failed() && workflows.get_status().contains("Hot cue added"),
+                        "Cue confirmation failed: {}", workflows.get_status()
+                    );
+                    let track = backend.run("getTrack", json!({"id":target.borrow().as_str()}))?;
+                    let cues = track["cues"].as_array().context("No hot cues found.")?;
+                    let previous = cues_before_phrase_apply.borrow();
+                    ensure!(
+                        cues.len() == previous.len() + 1 && previous.iter().all(|cue| cues.contains(cue)),
+                        "Confirmation did not add exactly one new hot cue."
+                    );
+                    workflows.invoke_close();
+                    return Ok(true);
                 }
                 _ => {}
             }

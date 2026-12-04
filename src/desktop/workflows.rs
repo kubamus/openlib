@@ -1,6 +1,7 @@
 mod duplicates;
 mod files;
 mod interchange;
+mod phrases;
 mod prepare;
 mod settings;
 
@@ -26,13 +27,14 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
 use super::{
-    Deck, MainWindow, WorkflowAction, WorkflowField, WorkflowMarker, WorkflowRow, Workflows,
+    Deck, MainWindow, WorkflowAction, WorkflowField, WorkflowMarker, WorkflowPhraseMark, WorkflowRow, Workflows,
     Workspace,
 };
 
 #[derive(Default)]
 pub(super) struct Context {
     pub selected: Vec<String>,
+    pub focused: Option<String>,
     pub visible: Vec<String>,
     pub playlist: Option<String>,
 }
@@ -60,6 +62,8 @@ enum Page {
     Duplicates,
     Recipes,
     Cues,
+    Phrases,
+    PhraseCues,
     Mix,
     SetList,
     Key,
@@ -84,6 +88,8 @@ impl Page {
             "duplicates" => Self::Duplicates,
             "recipes" => Self::Recipes,
             "cues" => Self::Cues,
+            "phrases" => Self::Phrases,
+            "phrase-cues" => Self::PhraseCues,
             "mix" | "mixable" => Self::Mix,
             "setlist" => Self::SetList,
             "key" => Self::Key,
@@ -158,6 +164,11 @@ impl Page {
                 "Apply a cue template",
                 "Create cue points and loops at consistent positions across several tracks.",
             ),
+            Self::Phrases => (
+                "Phrase prep",
+                "Analyze or edit song structure, vocal timing, and mix anchors for the focused track.",
+            ),
+            Self::PhraseCues => ("Cue suggestions", "Preview and add suggested hot cues."),
             Self::Mix => (
                 "Find mixable tracks",
                 "Find matches for a reference track by tempo and musical key.",
@@ -191,6 +202,7 @@ impl Page {
                 Self::Rekordbox,
                 Self::Recipes,
                 Self::Cues,
+                Self::Phrases,
                 Self::Mix,
                 Self::SetList,
                 Self::Incoming,
@@ -214,6 +226,11 @@ impl Page {
             | Self::Restore => interchange::open(self, backend, context),
             Self::Duplicates => Ok(duplicates::setup(skipped)),
             Self::WriteTags | Self::Organize | Self::Relink => files::open(self, backend, context),
+            Self::Phrases => phrases::open(backend, context),
+            Self::PhraseCues => phrases::cue_screen(
+                backend,
+                context.focused.context("Load a track to review its cue suggestions.")?,
+            ),
             Self::Recipes | Self::Cues | Self::Mix | Self::SetList => {
                 prepare::open(self, backend, context)
             }
@@ -246,6 +263,9 @@ struct Screen {
     failed: bool,
     choice_effect: Option<ChoiceEffect>,
     marker_template: Option<Vec<prepare::MarkerDraft>>,
+    phrase_timeline: Vec<WorkflowPhraseMark>,
+    phrase_duration: String,
+    phrase_preview_scope: bool,
     live_watch: bool,
     rows_when: Option<ChoiceFilter>,
     reset_confirmation: Option<&'static str>,
@@ -683,6 +703,10 @@ enum CommandResult {
     Message(String),
     Audition(String),
     AuditionVersion(String),
+    PhraseAudition { id: String, start: f64, end: f64, looping: bool },
+    PhraseJump { id: String, start: f64 },
+    PhraseCountdown { id: String, anchor: f64 },
+    PhrasePairPreview { from: String, out: f64, to: String, enter: f64 },
     CopyApiToken,
     Navigate(String),
     Queue(String, bool),
@@ -910,6 +934,8 @@ impl Session {
         global.set_live_status_error(false);
         self.render_effect(ui);
         self.render_markers(ui);
+        global.set_phrase_timeline(model(self.screen.phrase_timeline.clone()));
+        global.set_phrase_duration(self.screen.phrase_duration.as_str().into());
         global.set_can_go_back(!self.back.is_empty());
         global.set_failed(self.screen.failed);
         self.render_fields(ui);
@@ -997,8 +1023,11 @@ impl Session {
     }
 
     fn stop_review_audition(&self, ui: &MainWindow) {
+        let deck = ui.global::<Deck>();
         if self.screen.reviewing_duplicates {
-            ui.global::<Deck>().invoke_stop_audition();
+            deck.invoke_stop_audition();
+        } else if self.screen.phrase_preview_scope && deck.get_auditioning() && !deck.get_phrase_status().is_empty() {
+            deck.invoke_clear_phrase_prep();
         }
     }
 
@@ -1128,6 +1157,18 @@ impl Session {
             Ok(CommandResult::AuditionVersion(id)) => {
                 ui.global::<Deck>().invoke_audition_id(id.into(), true)
             }
+            Ok(CommandResult::PhraseAudition { id, start, end, looping }) => {
+                ui.global::<Deck>().invoke_phrase_audition(id.into(), start as f32, end as f32, looping)
+            }
+            Ok(CommandResult::PhraseJump { id, start }) => {
+                ui.global::<Deck>().invoke_phrase_jump(id.into(), start as f32)
+            }
+            Ok(CommandResult::PhraseCountdown { id, anchor }) => {
+                ui.global::<Deck>().invoke_phrase_countdown(id.into(), anchor as f32)
+            }
+            Ok(CommandResult::PhrasePairPreview { from, out, to, enter }) => {
+                ui.global::<Deck>().invoke_phrase_pair_preview(from.into(), out as f32, to.into(), enter as f32)
+            }
             Ok(CommandResult::Queue(id, next)) => {
                 ui.global::<Deck>().invoke_enqueue_id(id.into(), next)
             }
@@ -1208,6 +1249,9 @@ impl Session {
                     _ => self.screen = screen,
                 }
                 self.render(ui);
+                if refresh && self.screen.phrase_preview_scope {
+                    ui.global::<Deck>().invoke_reload_phrases();
+                }
                 refresh
             }
             Some(Completion {
@@ -1276,11 +1320,20 @@ pub(super) fn install(
     let ui_weak = ui.as_weak();
 
     global.on_show({
+        let ui = ui_weak.clone();
+        move |page| {
+            if let Some(ui) = ui.upgrade() {
+                ui.global::<Workflows>().invoke_show_for_track(page, "".into());
+            }
+        }
+    });
+
+    global.on_show_for_track({
         let session = session.clone();
         let ui = ui_weak.clone();
         let backend = backend.clone();
         let context = context.clone();
-        move |page| {
+        move |page, track| {
             let Some(ui) = ui.upgrade() else {
                 return;
             };
@@ -1300,7 +1353,17 @@ pub(super) fn install(
             global.set_title(title.into());
             global.set_description(description.into());
             global.set_open(true);
-            state.execute(&ui, &backend, Command::Open(page), &*context);
+            state.execute(&ui, &backend, Command::Open(page), &|| {
+                let mut context = context();
+                if !track.is_empty() {
+                    let id = track.to_string();
+                    if !context.selected.contains(&id) {
+                        context.selected.clear();
+                    }
+                    context.focused = Some(id);
+                }
+                context
+            });
         }
     });
 

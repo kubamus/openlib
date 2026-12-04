@@ -1,17 +1,20 @@
 mod cues;
 mod media_keys;
+mod metronome;
 mod native;
+mod phrases;
 mod precision;
 mod waveform_render;
 
 use std::{
     borrow::Borrow,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashSet, VecDeque},
     path::Path,
     rc::Rc,
     sync::{
         Arc,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
@@ -28,6 +31,7 @@ use super::{BeatSegment, Deck, MainWindow, QueueTrack, WaveBin};
 use media_keys::MediaKeys;
 use native::NativePlayer;
 use precision::{Preferences, Scrub, Settings};
+use waveform_render::{DetailRender, DetailRenderer, DetailRequest, DetailWindow};
 
 #[derive(Clone)]
 struct TrackSummary {
@@ -61,6 +65,10 @@ enum Work {
         id: String,
         generation: u64,
     },
+    Phrases {
+        id: String,
+        request: u64,
+    },
     Record {
         id: String,
     },
@@ -76,6 +84,14 @@ enum Work {
 
 enum Update {
     Recorded(String),
+    Detail {
+        window: DetailWindow,
+        render: DetailRender,
+    },
+    Phrases {
+        request: u64,
+        map: Option<Value>,
+    },
     Track {
         generation: u64,
         details: Result<Value>,
@@ -91,7 +107,7 @@ enum Update {
 }
 
 struct Waveform {
-    bins: Vec<WaveBin>,
+    bins: Arc<[WaveBin]>,
     resolution: f32,
 }
 
@@ -111,7 +127,8 @@ impl Waveform {
                     mid: f32::from(bin[2]) / 255.0,
                     high: f32::from(bin[3]) / 255.0,
                 })
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
             resolution,
         })
     }
@@ -121,9 +138,13 @@ struct State {
     player: Option<NativePlayer>,
     track: Value,
     waveform: Option<Waveform>,
-    peaks: Vec<f32>,
-    segments: Vec<BeatSegment>,
+    peaks: Arc<[f32]>,
+    segments: Arc<[BeatSegment]>,
+    waveform_changed: bool,
     detail_window: (f64, f64, bool),
+    detail_revision: u64,
+    detail_pending: Option<DetailWindow>,
+    detail_rendered: Option<DetailWindow>,
     preferred_track: Option<String>,
     loading_details: bool,
     playing: bool,
@@ -133,6 +154,8 @@ struct State {
     auditioning: bool,
     suspended: Option<SuspendedTrack>,
     active_loop: Option<(f64, f64)>,
+    phrase: phrases::PhraseRuntime,
+    phrase_restore_playing: bool,
     collection_label: String,
     collection: Rc<[TrackSummary]>,
     playback_label: String,
@@ -148,9 +171,13 @@ impl Default for State {
             player: None,
             track: Value::Null,
             waveform: None,
-            peaks: Vec::new(),
-            segments: Vec::new(),
+            peaks: Arc::default(),
+            segments: Arc::default(),
+            waveform_changed: false,
             detail_window: (0.0, 4.0, true),
+            detail_revision: 0,
+            detail_pending: None,
+            detail_rendered: None,
             preferred_track: None,
             loading_details: false,
             playing: false,
@@ -160,6 +187,8 @@ impl Default for State {
             auditioning: false,
             suspended: None,
             active_loop: None,
+            phrase: phrases::PhraseRuntime::default(),
+            phrase_restore_playing: false,
             collection_label: String::new(),
             collection: Rc::default(),
             playback_label: String::new(),
@@ -207,6 +236,9 @@ struct SuspendedTrack {
     player: NativePlayer,
     track: Value,
     recorded: bool,
+    playing: bool,
+    active_loop: Option<(f64, f64)>,
+    countdown: Option<phrases::Countdown>,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -226,6 +258,11 @@ struct Inner {
     jobs: Option<Sender<Work>>,
     worker: Option<JoinHandle<()>>,
     updates: Receiver<Update>,
+    detail_renderer: DetailRenderer,
+    elapsed_second: Cell<u64>,
+    precise_millis: Cell<u64>,
+    phrase_request: Arc<AtomicU64>,
+    metronome: RefCell<metronome::Metronome>,
     timer: Timer,
     media_keys: MediaKeys,
     refresh_catalog: Box<dyn Fn()>,
@@ -236,6 +273,7 @@ struct Inner {
 impl Drop for Inner {
     fn drop(&mut self) {
         self.timer.stop();
+        self.metronome.get_mut().reset();
         self.settings.flush(self.state.get_mut().preferences);
         self.state.get_mut().player.take();
         self.jobs.take();
@@ -261,6 +299,22 @@ impl Playback {
         let preferences = Preferences::load(&settings_path, migrate_legacy);
         let (jobs, inbox) = mpsc::channel();
         let (replies, updates) = mpsc::channel();
+        let detail_renderer = {
+            let replies = replies.clone();
+            let ui = ui.as_weak();
+            DetailRenderer::start(move |window, render| {
+                if replies.send(Update::Detail { window, render }).is_ok() {
+                    let ui = ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui.upgrade() {
+                            ui.global::<Deck>().invoke_drain_updates();
+                        }
+                    });
+                }
+            })
+        };
+        let phrase_request = Arc::new(AtomicU64::new(0));
+        let worker_phrase_request = Arc::clone(&phrase_request);
         let worker_backend = backend.clone();
         let worker_ui = ui.as_weak();
         let worker = thread::Builder::new()
@@ -291,6 +345,15 @@ impl Playback {
                         job
                     };
                     let update = match job {
+                        Work::Phrases { id, request } => {
+                            if request != worker_phrase_request.load(Ordering::Relaxed) {
+                                continue;
+                            }
+                            Update::Phrases {
+                                request,
+                                map: worker_backend.run("getPhraseMap", json!({"id": id})).ok(),
+                            }
+                        }
                         Work::Inspect { id, generation } => {
                             let details = worker_backend.run("getTrack", json!({"id": id}));
                             let waveform = Waveform::read(&worker_backend, &id);
@@ -361,6 +424,11 @@ impl Playback {
             jobs: Some(jobs),
             worker,
             updates,
+            detail_renderer,
+            elapsed_second: Cell::new(0),
+            precise_millis: Cell::new(0),
+            phrase_request,
+            metronome: RefCell::default(),
             timer: Timer::default(),
             media_keys,
             refresh_catalog: Box::new(refresh_catalog),
@@ -385,6 +453,8 @@ impl Playback {
         let playback = self.downgrade();
         deck.on_toggle(move || playback.with(Self::toggle));
         let playback = self.downgrade();
+        deck.on_sync_grid_click(move || playback.with(Self::publish_transport));
+        let playback = self.downgrade();
         deck.on_play_id(move |id| {
             playback.with(|this| {
                 this.play(&json!({"id": id.as_str()}));
@@ -396,6 +466,7 @@ impl Playback {
         });
         let playback = self.downgrade();
         deck.on_stop_audition(move || playback.with(Self::stop_audition));
+        self.bind_phrases(&deck);
         let playback = self.downgrade();
         deck.on_enqueue_id(move |id, next| {
             playback.with(|this| {
@@ -494,6 +565,9 @@ impl Playback {
         let playback = self.downgrade();
         deck.on_request_detail(move |left, span, show_grid| {
             playback.with(|this| {
+                if !left.is_finite() || !span.is_finite() || span <= 0.0 {
+                    return;
+                }
                 this.0.state.borrow_mut().detail_window =
                     (f64::from(left), f64::from(span).max(0.001), show_grid);
                 this.refresh_detail_image();
@@ -521,7 +595,7 @@ impl Playback {
                 let playback = self.downgrade();
                 self.0
                     .timer
-                    .start(TimerMode::Repeated, Duration::from_millis(32), move || {
+                    .start(TimerMode::Repeated, Duration::from_millis(16), move || {
                         playback.with(Self::tick);
                     });
             }
@@ -602,6 +676,8 @@ impl Playback {
             state.playing = false;
             state.recorded = false;
             state.active_loop = None;
+            state.phrase = phrases::PhraseRuntime::default();
+            state.phrase_restore_playing = false;
             state.scrub = None;
             state.auditioning = false;
             state.suspended = None;
@@ -657,6 +733,9 @@ impl Playback {
                                 player,
                                 track: state.track.clone(),
                                 recorded: state.recorded,
+                                playing: state.playing,
+                                active_loop: state.active_loop,
+                                countdown: state.phrase.countdown.take(),
                             }
                         });
                     } else if source != Source::Audition {
@@ -669,6 +748,8 @@ impl Playback {
                     state.playing = false;
                     state.recorded = false;
                     state.active_loop = None;
+                    state.phrase = phrases::PhraseRuntime::default();
+                    state.phrase_restore_playing = false;
                     state.scrub = None;
                     if source != Source::Audition
                         && (source == Source::Direct || state.collection_cursor.is_none())
@@ -693,6 +774,7 @@ impl Playback {
                 }) {
                     self.0.state.borrow_mut().loading_details = false;
                 }
+                self.reload_phrase_timeline();
                 if autoplay {
                     self.resume();
                 }
@@ -767,7 +849,7 @@ impl Playback {
     }
 
     fn stop_audition(&self) {
-        let (generation, id) = {
+        let (generation, id, resume_original) = {
             let mut state = self.0.state.borrow_mut();
             if !state.auditioning {
                 return;
@@ -778,6 +860,8 @@ impl Playback {
             state.auditioning = false;
             state.recorded = false;
             state.active_loop = None;
+            let mut resume_original = false;
+            state.phrase = phrases::PhraseRuntime::default();
             state.scrub = None;
             state.loading_details = false;
             state.generation += 1;
@@ -785,8 +869,16 @@ impl Playback {
                 state.player = Some(saved.player);
                 state.track = saved.track;
                 state.recorded = saved.recorded;
+                state.active_loop = saved.active_loop;
+                state.phrase.countdown = saved.countdown;
+                resume_original = state.phrase_restore_playing && saved.playing;
             }
-            (state.generation, state.track_id().to_owned())
+            state.phrase_restore_playing = false;
+            (
+                state.generation,
+                state.track_id().to_owned(),
+                resume_original,
+            )
         };
         self.clear_track_art();
         self.feedback("", false);
@@ -795,6 +887,12 @@ impl Playback {
         self.publish_availability();
         if !id.is_empty() {
             self.0.state.borrow_mut().loading_details = self.send(Work::Inspect { id, generation });
+            self.reload_phrase_timeline();
+        }
+        if resume_original {
+            self.resume();
+        } else {
+            self.sync_now_playing();
         }
     }
 
@@ -880,14 +978,16 @@ impl Playback {
                 return;
             }
         }
-        let inspect = {
+        let (inspect, grid_changed) = {
             let mut state = self.0.state.borrow_mut();
+            let grid_changed =
+                state.track["grid"] != track["grid"] || state.track["bpm"] != track["bpm"];
             let same_audio = state.track["path"] == track["path"];
             let old_peaks = same_audio
                 .then(|| state.track["peaks"].clone())
                 .unwrap_or_default();
             state.track = track.clone();
-            if state.track["peaks"].is_null() && state.track["hasPeaks"] == true {
+            let inspect = if state.track["peaks"].is_null() && state.track["hasPeaks"] == true {
                 state.track["peaks"] = old_peaks;
                 if state.track["peaks"].is_null() && !state.loading_details {
                     state.loading_details = true;
@@ -897,12 +997,17 @@ impl Playback {
                 }
             } else {
                 None
-            }
+            };
+            (inspect, grid_changed)
         };
         if let Some((id, generation)) = inspect
             && !self.send(Work::Inspect { id, generation })
         {
             self.0.state.borrow_mut().loading_details = false;
+        }
+        if grid_changed {
+            self.clear_phrase_timeline();
+            self.reload_phrase_timeline();
         }
         self.publish_track();
         self.publish_transport();
@@ -975,6 +1080,10 @@ impl Playback {
         if let Some(saved) = &state.suspended {
             saved.player.volume(state.preferences.volume);
         }
+        self.0
+            .metronome
+            .borrow()
+            .set_volume(state.preferences.volume);
         if let Some(ui) = self.0.ui.upgrade() {
             ui.global::<Deck>().set_volume(state.preferences.volume);
         }
@@ -983,6 +1092,7 @@ impl Playback {
 
     pub(super) fn seek(&self, seconds: f32) {
         self.exit_loop();
+        self.0.metronome.borrow_mut().reset();
         if let Some(player) = &self.0.state.borrow().player {
             player.seek(f64::from(seconds));
         }
@@ -1020,19 +1130,26 @@ impl Playback {
             self.apply_update(update);
         }
 
-        let finish = {
+        let (finish, phrase_event) = {
             let mut state = self.0.state.borrow_mut();
             if !state.playing || state.scrub.is_some() {
                 return;
             }
             let Some(player) = &state.player else { return };
             let finished = player.finished();
-            if let Some((start, end)) = state.active_loop {
+            let position = player.position();
+            let active_loop = state.active_loop.is_some();
+            let event = state.phrase.preview_event(finished, position, active_loop);
+            let finish = if event.is_some() {
+                None
+            } else if let Some((start, end)) = state.active_loop {
                 if finished == Some(false) {
                     state.playing = false;
                     state.active_loop = None;
                     Some(false)
-                } else if player.position() >= end || finished == Some(true) {
+                } else if position >= end || finished == Some(true) {
+                    self.0.metronome.borrow_mut().reset();
+                    let player = state.player.as_ref().expect("active player");
                     player.seek(start);
                     if finished == Some(true)
                         && let Err(error) = player.play()
@@ -1049,8 +1166,13 @@ impl Playback {
                     state.playing = false;
                 }
                 finished
-            }
+            };
+            (finish, event)
         };
+        if let Some(event) = phrase_event {
+            self.finish_phrase_preview(event);
+            return;
+        }
         self.publish_transport();
         if finish.is_some() {
             self.sync_now_playing();
@@ -1065,6 +1187,42 @@ impl Playback {
 
     fn apply_update(&self, update: Update) {
         match update {
+            Update::Detail { window, render } => {
+                let mut state = self.0.state.borrow_mut();
+                if state.detail_pending != Some(window) {
+                    return;
+                }
+                state.detail_pending = None;
+                let Some(player) = &state.player else { return };
+                let (left, span, show_grid) = state.detail_window;
+                let desired = DetailWindow::around(
+                    left,
+                    span,
+                    player.duration,
+                    state.detail_revision,
+                    show_grid,
+                );
+                if !window.covers(desired, false) {
+                    drop(state);
+                    self.refresh_detail_image();
+                    return;
+                }
+                state.detail_rendered = Some(window);
+                drop(state);
+                if let Some(ui) = self.0.ui.upgrade() {
+                    let deck = ui.global::<Deck>();
+                    deck.set_detail_image_start(window.start as f32);
+                    deck.set_detail_image_span(window.span as f32);
+                    deck.set_detail_image(Image::from_rgba8(render.pixels));
+                    deck.set_detail_grid_labels(ModelRc::new(VecModel::from(render.grid_labels)));
+                    deck.set_detail_ruler_ticks(ModelRc::new(VecModel::from(render.ruler_ticks)));
+                }
+            }
+            Update::Phrases { request, map } => {
+                if self.0.phrase_request.load(Ordering::Relaxed) == request {
+                    self.publish_phrase_timeline(map.as_ref());
+                }
+            }
             Update::Recorded(id) => {
                 if let Some(callback) = self.0.track_recorded.borrow().as_ref() {
                     callback(&id);
@@ -1091,6 +1249,7 @@ impl Playback {
                         state.track["waveformVersion"] = details["waveformVersion"].clone();
                     }
                 }
+                state.waveform_changed = state.waveform.is_some() || waveform.is_some();
                 state.waveform = waveform;
                 drop(state);
                 if let Some(ui) = self.0.ui.upgrade() {
@@ -1103,8 +1262,6 @@ impl Playback {
                 }
                 self.publish_track();
                 self.publish_transport();
-                self.refresh_overview_images();
-                self.refresh_detail_image();
             }
             Update::Saved {
                 generation,
@@ -1117,6 +1274,10 @@ impl Playback {
                     Ok(track) => {
                         if current {
                             self.0.state.borrow_mut().track[field] = track[field].clone();
+                            if field == "grid" {
+                                self.clear_phrase_timeline();
+                                self.reload_phrase_timeline();
+                            }
                             self.feedback(message, false);
                             self.publish_track();
                             self.publish_transport();
@@ -1184,16 +1345,30 @@ impl Playback {
         deck.set_auditioning(state.auditioning);
         let segments = cues::publish(&deck, &state.track, duration);
         let peaks = waveform_peaks(&state.track["peaks"]);
-        let needs_analysis =
-            peaks.is_empty() || state.track["waveformVersion"].as_i64() != Some(1);
+        let needs_analysis = peaks.is_empty() || state.track["waveformVersion"].as_i64() != Some(1);
         deck.set_needs_analysis(needs_analysis);
-        deck.set_peaks(ModelRc::from(peaks.as_slice()));
+        let peaks_changed = state.peaks.as_ref() != peaks.as_slice();
+        if peaks_changed {
+            deck.set_peaks(ModelRc::from(peaks.as_slice()));
+            state.peaks = peaks.into();
+        }
         deck.set_length(clock(duration).into());
-        state.peaks = peaks;
-        state.segments = segments;
+        let segments_changed = state.segments.as_ref() != segments.as_slice();
+        if segments_changed {
+            self.0.metronome.borrow_mut().reset();
+            state.segments = segments.into();
+        }
+        let waveform_changed = std::mem::take(&mut state.waveform_changed);
+        let render_changed = peaks_changed || segments_changed || waveform_changed;
+        if render_changed {
+            state.detail_revision = state.detail_revision.wrapping_add(1);
+            state.detail_pending = None;
+        }
         drop(state);
-        self.refresh_overview_images();
-        self.refresh_detail_image();
+        if render_changed {
+            self.refresh_overview_images();
+            self.refresh_detail_image();
+        }
         self.sync_now_playing();
     }
 
@@ -1206,7 +1381,7 @@ impl Playback {
         let detail_bins = state
             .waveform
             .as_ref()
-            .map_or(&[][..], |waveform| waveform.bins.as_slice());
+            .map_or(&[][..], |waveform| waveform.bins.as_ref());
         let (played, unplayed) = waveform_render::render_overview_pair(
             &state.peaks,
             detail_bins,
@@ -1227,46 +1402,65 @@ impl Playback {
         if !deck.get_preparation_open() {
             return;
         }
-        let state = self.0.state.borrow();
-        let (position, duration) = state
-            .player
-            .as_ref()
-            .map_or((0.0, 0.0), |player| (player.position(), player.duration));
+        let mut state = self.0.state.borrow_mut();
+        let Some(player) = &state.player else { return };
+        let duration = player.duration;
+        if !state.playing {
+            self.publish_precision_status(&deck, &state, player.position(), duration);
+        }
         let (window_start, window_span, show_grid) = state.detail_window;
-        let (detail_bins, detail_res) = state.waveform.as_ref().map_or(
-            (&[][..], 0.0_f32),
-            |waveform| (waveform.bins.as_slice(), waveform.resolution),
-        );
-        let rendered = waveform_render::render_detail_window(
-            &state.peaks,
-            detail_bins,
-            detail_res,
-            duration,
+        let window = DetailWindow::around(
             window_start,
             window_span,
-            position,
-            &state.segments,
+            duration,
+            state.detail_revision,
             show_grid,
-            state.preferences.palette,
         );
-        deck.set_detail_image(rendered.image);
-        deck.set_detail_grid_labels(ModelRc::new(VecModel::from(rendered.grid_labels)));
-        deck.set_detail_ruler_ticks(ModelRc::new(VecModel::from(rendered.ruler_ticks)));
+        if state
+            .detail_rendered
+            .is_some_and(|painted| painted.covers(window, true))
+            || state
+                .detail_pending
+                .is_some_and(|pending| pending.covers(window, false))
+        {
+            return;
+        }
+        let (detail_bins, detail_res) = state.waveform.as_ref().map_or_else(
+            || (Arc::default(), 0.0),
+            |waveform| (Arc::clone(&waveform.bins), waveform.resolution),
+        );
+        let request = DetailRequest {
+            window,
+            peaks: Arc::clone(&state.peaks),
+            bins: detail_bins,
+            bins_per_second: detail_res,
+            duration,
+            segments: Arc::clone(&state.segments),
+            palette: state.preferences.palette,
+        };
+        state.detail_pending = self.0.detail_renderer.submit(request).then_some(window);
     }
 
     fn clear_track_art(&self) {
+        self.clear_phrase_timeline();
+        self.0.metronome.borrow_mut().reset();
         {
             let mut state = self.0.state.borrow_mut();
             state.waveform = None;
-            state.peaks.clear();
-            state.segments.clear();
+            state.peaks = Arc::default();
+            state.segments = Arc::default();
+            state.detail_revision = state.detail_revision.wrapping_add(1);
+            state.detail_pending = None;
+            state.detail_rendered = None;
         }
         if let Some(ui) = self.0.ui.upgrade() {
             let deck = ui.global::<Deck>();
+            deck.set_grid_click(false);
             deck.set_cover(Image::default());
             deck.set_overview_played(Image::default());
             deck.set_overview_unplayed(Image::default());
             deck.set_detail_image(Image::default());
+            deck.set_peaks(ModelRc::default());
             deck.set_detail_grid_labels(ModelRc::default());
             deck.set_detail_ruler_ticks(ModelRc::default());
             deck.set_detail_bins(ModelRc::default());
@@ -1287,25 +1481,45 @@ impl Playback {
             .player
             .as_ref()
             .map_or((0.0, 0.0), |player| (player.position(), player.duration));
-        let elapsed = clock(position);
-        if deck.get_elapsed() != elapsed {
-            deck.set_elapsed(elapsed.into());
+        let click_available = {
+            let mut metronome = self.0.metronome.borrow_mut();
+            if deck.get_grid_click()
+                && deck.get_preparation_open()
+                && state.playing
+                && state.scrub.is_none()
+                && !state.auditioning
+                && state.preferences.volume > 0.0
+                && !state.segments.is_empty()
+            {
+                metronome.schedule(
+                    &state.segments,
+                    &state.track,
+                    position,
+                    state.active_loop.unwrap_or((0.0, duration)),
+                    state.preferences.volume,
+                )
+            } else {
+                metronome.reset();
+                true
+            }
+        };
+        let second = position.max(0.0) as u64;
+        if self.0.elapsed_second.replace(second) != second {
+            deck.set_elapsed(clock(position).into());
         }
-        let millis = (position.max(0.0) * 1000.0).round() as u64;
-        deck.set_precise_elapsed(
-            format!(
-                "{}:{:02}.{:03}",
-                millis / 60_000,
-                millis / 1000 % 60,
-                millis % 1000
-            )
-            .into(),
-        );
+        if deck.get_preparation_open() && !state.auditioning {
+            self.publish_precision_status(&deck, &state, position, duration);
+        }
         deck.set_position(position as f32);
         deck.set_duration(duration as f32);
         deck.set_playing(state.playing);
         deck.set_looping(state.active_loop.is_some());
-        deck.set_snapped_position(cues::snap_time(&state.track, position, duration) as f32);
+        let phrase_status = state
+            .phrase
+            .readout(position, state.playing, state.active_loop);
+        if deck.get_phrase_status() != phrase_status {
+            deck.set_phrase_status(phrase_status.into());
+        }
         // Nearby cue/loop status readout within 0.4s (legacy parity: app.js:3285-3290).
         let nearby = state.track["cues"]
             .as_array()
@@ -1317,31 +1531,55 @@ impl Playback {
                 let inside_loop = cue["type"] == "loop"
                     && end.is_some_and(|e| position >= t - 0.1 && position <= e);
                 let dist = (position - t).abs();
-                if inside_loop || dist <= 0.4 {
-                    let name = cue["name"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| {
-                            cue["slot"]
-                                .as_u64()
-                                .map_or_else(|| "Memory cue".into(), |s| format!("Cue {}", s + 1))
-                        });
-                    let label = if cue["type"] == "loop" {
-                        format!("Loop · {name}")
-                    } else {
-                        name
-                    };
-                    Some((if inside_loop { 0.0 } else { dist }, label))
-                } else {
-                    None
-                }
+                (inside_loop || dist <= 0.4).then_some((if inside_loop { 0.0 } else { dist }, cue))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, label)| label)
+            .map(|(_, cue)| {
+                let name = cue["name"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        cue["slot"]
+                            .as_u64()
+                            .map_or_else(|| "Memory cue".into(), |s| format!("Cue {}", s + 1))
+                    });
+                if cue["type"] == "loop" {
+                    format!("Loop · {name}")
+                } else {
+                    name
+                }
+            })
             .unwrap_or_default();
         if deck.get_nearby_cue() != nearby {
             deck.set_nearby_cue(nearby.into());
+        }
+        drop(state);
+        if !click_available {
+            deck.set_grid_click(false);
+            self.feedback("Could not start the beatgrid click.", true);
+        }
+        self.sync_timer();
+    }
+
+    fn publish_precision_status(
+        &self,
+        deck: &Deck<'_>,
+        state: &State,
+        position: f64,
+        duration: f64,
+    ) {
+        let millis = (position.max(0.0) * 1000.0).round() as u64;
+        if self.0.precise_millis.replace(millis) != millis {
+            deck.set_precise_elapsed(
+                format!(
+                    "{}:{:02}.{:03}",
+                    millis / 60_000,
+                    millis / 1000 % 60,
+                    millis % 1000
+                )
+                .into(),
+            );
         }
         if let Some(tempo) = cues::active_tempo(&state.track, position) {
             let beat = tempo
@@ -1351,14 +1589,10 @@ impl Playback {
             deck.set_beat_period((60.0 / tempo.bpm) as f32);
             deck.set_beat_anchor(tempo.anchor as f32);
             deck.set_beat_number(beat as i32);
+            deck.set_snapped_position(tempo.snap_time(position, duration) as f32);
         } else {
             deck.set_beat_period(0.0);
-        }
-        let prep_open = deck.get_preparation_open();
-        drop(state);
-        self.sync_timer();
-        if prep_open {
-            self.refresh_detail_image();
+            deck.set_snapped_position(position as f32);
         }
     }
 

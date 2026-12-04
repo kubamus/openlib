@@ -165,6 +165,7 @@ pub(super) struct AnalysisFailure {
     pub label: String,
     pub reanalyze: Vec<String>,
     pub missing_key: bool,
+    pub phrases: bool,
 }
 
 pub(super) struct State {
@@ -200,6 +201,7 @@ pub(super) struct State {
     notice_error_current: bool,
     analysis_attempted: HashSet<String>,
     analysis_candidates: VecDeque<(String, String)>,
+    phrase_candidates: VecDeque<(String, String)>,
     analysis_running: bool,
     pub analysis_paused: bool,
     pub analysis_failures: Vec<AnalysisFailure>,
@@ -242,6 +244,7 @@ impl State {
             notice_error_current: false,
             analysis_attempted: HashSet::new(),
             analysis_candidates: VecDeque::new(),
+            phrase_candidates: VecDeque::new(),
             analysis_running: false,
             analysis_paused: false,
             analysis_failures: Vec::new(),
@@ -705,6 +708,7 @@ impl Controller {
             let state = inner.state.borrow();
             workflows::Context {
                 selected: state.selected_ids(),
+                focused: state.cursor.clone(),
                 visible: state.visible.clone(),
                 playlist: state.current_playlist().map(|p| string(p, "id").into()),
             }
@@ -738,6 +742,7 @@ impl Controller {
                     let mut state = this.state().borrow_mut();
                     state.analysis_failures.clear();
                     state.analysis_attempted.clear();
+                    state.phrase_candidates.clear();
                 }
                 if let Some(playback) = this.playback() {
                     playback.unload();
@@ -808,6 +813,7 @@ impl Controller {
                 let mut value = backend.run("workspaceState", json!({}))?;
                 value["playHistory"] = backend.run("playHistory", json!({}))?;
                 value["tagNames"] = backend.run("listTags", json!({})).unwrap_or_default();
+                value["phraseBackground"] = backend.run("phraseBackgroundSettings", json!({}))?;
                 Ok(value)
             },
             move |result| {
@@ -834,7 +840,26 @@ impl Controller {
             .map(|ui| ui.global::<Deck>().get_track_id())
             .filter(|id| !id.is_empty());
         let mut state = self.state().borrow_mut();
-        state.catalog = Catalog::new(&snapshot);
+        let catalog = Catalog::new(&snapshot);
+        if state.ready && snapshot["phraseBackground"]["enabled"] == true {
+            let arrivals = catalog
+                .tracks
+                .iter()
+                .filter(|track| {
+                    let identifier = string(track, "id");
+                    !identifier.is_empty()
+                        && track["archived"] != true
+                        && track["missing"] != true
+                        && state.catalog.track(identifier).is_none()
+                        && !state.phrase_candidates.iter().any(|(id, _)| id == identifier)
+                })
+                .map(|track| (string(track, "id").into(), title(track).into()))
+                .collect::<Vec<_>>();
+            state.phrase_candidates.extend(arrivals);
+        } else if snapshot["phraseBackground"]["enabled"] != true {
+            state.phrase_candidates.clear();
+        }
+        state.catalog = catalog;
         state.analysis_candidates = analysis_candidates(&state);
         if state.view.starts_with("playlist:") && state.current_playlist().is_none() {
             state.view = "library".into();
@@ -2027,35 +2052,64 @@ impl Controller {
         } else {
             state.analysis_candidates.pop_front()
         };
-        let Some((id, title)) = next_candidate else {
-            return;
+        let (id, title, phrases) = match next_candidate {
+            Some((id, title)) => (id, title, false),
+            None => {
+                let Some((id, title)) = state.phrase_candidates.pop_front() else {
+                    return;
+                };
+                (id, title, true)
+            }
         };
         state.analysis_running = true;
-        state.analysis_attempted.insert(id.clone());
+        if !phrases {
+            state.analysis_attempted.insert(id.clone());
+        }
         drop(state);
         let is_deck = playing_id.as_deref() == Some(id.as_str());
         if is_deck && let Some(ui) = self.ui() {
             ui.global::<Deck>().set_analyzing(true);
         }
-        self.set_analysis_status(&format!("Analyzing {title}"));
+        let label = if phrases { "Analyzing phrases in" } else { "Analyzing" };
+        self.set_analysis_status(&format!("{label} {title}"));
         let this = self.clone();
         let finished_id = id.clone();
         let queued = self.0.analysis.submit(
-            move |backend| backend.run("analyzeTrack", json!({"id": id, "background": true})),
+            move |backend| {
+                if phrases {
+                    if backend.run("phraseBackgroundSettings", json!({}))?["enabled"] != true {
+                        return Ok(Value::Null);
+                    }
+                    let payload = json!({"id": id});
+                    if !backend.run("getPhraseMap", payload.clone())?["map"].is_null() {
+                        return Ok(Value::Null);
+                    }
+                    return backend.run("analyzePhraseMap", payload);
+                }
+                backend.run("analyzeTrack", json!({"id": id, "background": true}))
+            },
             move |result| {
                 if let Some(ui) = this.ui()
                     && ui.global::<Deck>().get_track_id() == finished_id.as_str()
                 {
                     ui.global::<Deck>().set_analyzing(false);
+                    if phrases && result.is_ok() {
+                        ui.global::<Deck>().invoke_reload_phrases();
+                    }
                 }
                 let mut state = this.state().borrow_mut();
                 state.analysis_running = false;
                 match result {
                     Err(error) => state.analysis_failures.push(AnalysisFailure {
                         id: finished_id.clone(),
-                        label: format!("{title} · {error:#}"),
+                        label: if phrases {
+                            format!("{title} · Phrases: {error:#}")
+                        } else {
+                            format!("{title} · {error:#}")
+                        },
                         reanalyze: Vec::new(),
                         missing_key: false,
+                        phrases,
                     }),
                     Ok(value) if value["keyError"].is_string() => {
                         state.analysis_failures.push(AnalysisFailure {
@@ -2063,6 +2117,7 @@ impl Controller {
                             label: format!("{title} · {}", string(&value, "keyError")),
                             reanalyze: vec!["key".into()],
                             missing_key: true,
+                            phrases: false,
                         });
                     }
                     _ => {}
@@ -2129,6 +2184,7 @@ impl Controller {
         let queued = self.0.analysis.submit(move |backend| {
             let mut failed = Vec::new();
             let mut unresolved = 0;
+            let mut preserved_grids = 0;
             for (id, name) in targets {
                 if running.cancel.load(Ordering::Relaxed) { break; }
                 let mut payload = json!({"id":id, "recordUndo":true});
@@ -2137,12 +2193,13 @@ impl Controller {
                 match backend.run("analyzeTrack", payload) {
                     Err(error) => failed.push(json!({"id": id, "label": format!("{name} · {error:#}")})),
                     Ok(result) if result["keyError"].is_string() => failed.push(json!({"id": id, "label": format!("{name} · {}", string(&result, "keyError"))})),
+                    Ok(result) if result["gridPreserved"] == true => preserved_grids += 1,
                     Ok(result) if !array(&result["unresolved"]).is_empty() => unresolved += 1,
                     _ => {}
                 }
                 running.done.fetch_add(1, Ordering::Relaxed);
             }
-            Ok(json!({"failed":failed,"unresolved":unresolved}))
+            Ok(json!({"failed":failed,"unresolved":unresolved,"preservedGrids":preserved_grids}))
         }, move |result| {
             let mut state = this.state().borrow_mut();
             state.manual_analysis = None;
@@ -2151,12 +2208,14 @@ impl Controller {
                 Ok(value) => {
                     let failed = array(&value["failed"]);
                     let unresolved = value["unresolved"].as_u64().unwrap_or_default();
+                    let preserved = value["preservedGrids"].as_u64().unwrap_or_default();
                     for item in failed {
                         state.analysis_failures.push(AnalysisFailure {
                             id: string(item, "id").to_owned(),
                             label: string(item, "label").to_owned(),
                             reanalyze: reanalyze_fields.clone(),
                             missing_key,
+                            phrases: false,
                         });
                     }
                     if state.analysis_failures.len() > 50 {
@@ -2164,7 +2223,11 @@ impl Controller {
                         state.analysis_failures.drain(..excess);
                     }
                     let verb = if progress.cancel.load(Ordering::Relaxed) && done < count { "Stopped" } else { "Finished" };
-                    (format!("{verb} · {done} of {count} processed · {} failed · {unresolved} unresolved", failed.len()), !failed.is_empty())
+                    let mut status = format!("{verb} · {done} of {count} processed · {} failed · {unresolved} unresolved", failed.len());
+                    if preserved > 0 {
+                        status.push_str(&format!(" · Saved grids kept {preserved}"));
+                    }
+                    (status, !failed.is_empty())
                 }
                 Err(failure) => (format!("{failure:#}"), true)
             };
@@ -2209,7 +2272,7 @@ impl Controller {
         let state = self.state().borrow();
         let view = ui.global::<Workspace>();
         view.set_activity_running(state.analysis_running || state.manual_analysis.is_some());
-        view.set_activity_pending(state.analysis_candidates.len() as i32);
+        view.set_activity_pending((state.analysis_candidates.len() + state.phrase_candidates.len()) as i32);
         view.set_activity_errors(state.analysis_failures.len() as i32);
         view.set_activity_failures(model(
             state
@@ -2230,6 +2293,10 @@ impl Controller {
             }
             state.analysis_failures.remove(len - 1 - rev_index)
         };
+        if failure.phrases {
+            self.retry_phrase(failure.id);
+            return;
+        }
         self.publish_activity();
         let mode = if failure.missing_key {
             "Missing keys only"
@@ -2246,6 +2313,17 @@ impl Controller {
         self.analyze_selection(vec![failure.id], mode);
     }
 
+    fn retry_phrase(&self, id: String) {
+        let mut state = self.state().borrow_mut();
+        let name = state.catalog.track(&id).map(title).unwrap_or("Track").to_owned();
+        if !state.phrase_candidates.iter().any(|(queued, _)| queued == &id) {
+            state.phrase_candidates.push_front((id, name));
+        }
+        state.analysis_paused = false;
+        drop(state);
+        self.publish_activity();
+    }
+
     pub fn retry_analysis(&self) {
         let failures = {
             let mut state = self.state().borrow_mut();
@@ -2257,7 +2335,14 @@ impl Controller {
         };
         self.set_analysis_status("");
         self.publish_activity();
-        let retry_ids: Vec<String> = failures.into_iter().map(|f| f.id).collect();
+        let mut retry_ids = Vec::new();
+        for failure in failures {
+            if failure.phrases {
+                self.retry_phrase(failure.id);
+            } else {
+                retry_ids.push(failure.id);
+            }
+        }
         if !retry_ids.is_empty() {
             self.analyze_selection(retry_ids, "");
         }

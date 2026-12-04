@@ -152,6 +152,8 @@ impl Playback {
         marker["time"] = json!(millis_within(position, duration));
         marker["bpm"] = json!(tempo.bpm);
         marker["beat"] = json!(1);
+        marker.as_object_mut().unwrap().remove("phaseSource");
+        marker["gridEdited"] = json!(true);
         if let Some(index) = tempo.index {
             grid[index] = marker;
         } else {
@@ -254,6 +256,33 @@ pub(super) fn publish(deck: &Deck<'_>, track: &Value, duration: f64) -> Vec<Beat
     let slotted_count = pads.iter().filter(|pad| pad.populated).count();
     deck.set_memory_count(cue_count.saturating_sub(slotted_count) as i32);
     let segments = segments(track, duration);
+    let grid = track["grid"].as_array();
+    let first = grid.and_then(|grid| grid.first()).unwrap_or(&Value::Null);
+    let mode = match first["gridMode"].as_str() {
+        Some("fixed") => (1, "Fixed"),
+        Some("flexible") => (2, "Flexible"),
+        _ => (0, "Auto"),
+    };
+    deck.set_grid_fit_mode(mode.0);
+    deck.set_grid_model(i32::from(first["gridQuality"] == "fast"));
+    deck.set_grid_refit_ready(first["gridMode"].is_string() && first["gridModel"] == "beat-this"
+        && !openlib::grid_is_protected(&track["grid"]));
+    let status = match grid.and_then(|grid| grid.first()) {
+        None => "No saved beatgrid".into(),
+        Some(_) if openlib::grid_is_protected(&track["grid"]) => "Saved beatgrid".into(),
+        Some(marker) if marker["gridReview"] == true || marker["phaseSource"] == "estimated" =>
+            "Estimated beatgrid · Check by ear".into(),
+        Some(marker) if marker["gridModel"] == "beat-this" => {
+            let quality = if marker["gridQuality"] == "fast" { "Fast" } else { "Full" };
+            if let Some(grid) = grid.filter(|grid| grid.len() > 1) {
+                format!("Beat This! {quality} · {} · {} tempo sections", mode.1, grid.len())
+            } else {
+                format!("Beat This! {quality} · {} · Steady tempo", mode.1)
+            }
+        }
+        Some(_) => "Saved beatgrid".into(),
+    };
+    deck.set_grid_status(status.into());
     deck.set_has_grid(!segments.is_empty());
     deck.set_segments(ModelRc::from(segments.as_slice()));
     deck.set_markers(ModelRc::from(markers.as_slice()));
@@ -376,24 +405,25 @@ pub(super) fn active_tempo(track: &Value, time: f64) -> Option<Tempo> {
 }
 
 pub(super) fn snap_time(track: &Value, time: f64, duration: f64) -> f64 {
-    let Some(tempo) = active_tempo(track, time) else {
-        return time;
-    };
-    let interval = 60.0 / tempo.bpm;
-    let first = ((tempo.segment_start - tempo.anchor) / interval - 1e-7).ceil();
-    let last = ((duration.min(tempo.next_anchor) - tempo.anchor) / interval + 1e-7).floor();
-    if first > last {
-        return time;
-    }
-    let snapped = tempo.anchor
-        + ((time - tempo.anchor) / interval)
-            .round()
-            .clamp(first, last)
-            * interval;
-    if tempo.next_anchor <= duration && (time - tempo.next_anchor).abs() < (time - snapped).abs() {
-        tempo.next_anchor
-    } else {
-        snapped
+    active_tempo(track, time).map_or(time, |tempo| tempo.snap_time(time, duration))
+}
+
+impl Tempo {
+    pub(super) fn snap_time(&self, time: f64, duration: f64) -> f64 {
+        let interval = 60.0 / self.bpm;
+        let first = ((self.segment_start - self.anchor) / interval - 1e-7).ceil();
+        let last = ((duration.min(self.next_anchor) - self.anchor) / interval + 1e-7).floor();
+        if first > last {
+            return time;
+        }
+        let snapped =
+            self.anchor + ((time - self.anchor) / interval).round().clamp(first, last) * interval;
+        if self.next_anchor <= duration && (time - self.next_anchor).abs() < (time - snapped).abs()
+        {
+            self.next_anchor
+        } else {
+            snapped
+        }
     }
 }
 

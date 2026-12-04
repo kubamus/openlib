@@ -6,13 +6,40 @@ export component PaneHandle inherits Rectangle {
     callback step(int);
     callback commit();
     callback reset();
-    width: 9px;
-    background: hit.pressed || hit.has-hover || arrows.has-focus ? Theme.accent.transparentize(0.58) : transparent;
+
+    private property <bool> active: hit.pressed || hit.has-hover || arrows.has-focus;
+
+    width: 8px;
+    background: transparent;
     accessible-role: slider;
     accessible-label: root.label;
     accessible-action-increment => { root.step(8); root.commit(); }
     accessible-action-decrement => { root.step(-8); root.commit(); }
     forward-focus: arrows;
+
+    // Centered vertical seam highlight on hover, drag, or keyboard focus
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 0px;
+        width: root.active ? 2px : 0px;
+        height: parent.height;
+        background: hit.pressed || arrows.has-focus ? Theme.accent :
+            hit.has-hover ? Theme.accent.transparentize(0.28) : transparent;
+        animate background { duration: 100ms; }
+    }
+
+    // Subtle centered grip pill so the resizable border is visible and intuitive
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.active ? 3px : 2px;
+        height: root.active ? 36px : 28px;
+        border-radius: 1.5px;
+        background: hit.pressed || arrows.has-focus ? Theme.accent :
+            hit.has-hover ? Theme.accent.transparentize(0.15) : Theme.line-hi.transparentize(0.35);
+        animate background { duration: 100ms; }
+        animate height { duration: 100ms; }
+    }
 
     arrows := FocusScope {
         key-pressed(event) => {
@@ -27,16 +54,31 @@ export component PaneHandle inherits Rectangle {
     }
 
     hit := TouchArea {
+        property <length> grab-offset: 0px;
+        property <bool> dragged: false;
         mouse-cursor: col-resize;
         moved => {
-            if (self.pressed) { root.drag(root.absolute-position.x + self.mouse-x); }
+            if (self.pressed) {
+                self.dragged = true;
+                root.drag(root.absolute-position.x + self.mouse-x - self.grab-offset);
+            }
         }
         pointer-event(event) => {
             if (event.button == PointerEventButton.left) {
-                if (event.kind == PointerEventKind.down) { arrows.focus(); }
-                if (event.kind == PointerEventKind.up) { root.commit(); }
+                if (event.kind == PointerEventKind.down) {
+                    self.grab-offset = self.mouse-x - root.width / 2;
+                    self.dragged = false;
+                } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                    if (self.dragged) {
+                        self.dragged = false;
+                        root.commit();
+                    }
+                }
             }
         }
-        double-clicked => { root.reset(); }
+        double-clicked => {
+            self.dragged = false;
+            root.reset();
+        }
     }
 }

@@ -16,7 +16,7 @@ use anyhow::{Context, Result, ensure};
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSWorkspace};
 use objc2_foundation::{NSArray, NSString, NSURL};
 use openlib::library::{AUDIO_EXTENSIONS, is_audio};
-use rfd::FileDialog;
+use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Model};
 
@@ -90,6 +90,117 @@ impl Form {
 }
 
 pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
+    let deck = ui.global::<Deck>();
+    let action = controller.clone();
+    deck.on_analyze_grid(move |id, quality, fit_mode, refit_only| {
+        let Some(ui) = action.ui() else { return };
+        let deck = ui.global::<Deck>();
+        if id.is_empty() || id != deck.get_track_id() || deck.get_auditioning()
+            || ui.global::<Workspace>().get_busy()
+        {
+            return;
+        }
+        let grid = action.state().borrow().catalog.track(id.as_str())
+            .map(|track| track["grid"].clone());
+        let Some(grid) = grid else { return };
+        let protected = openlib::grid_is_protected(&grid);
+        if protected && refit_only {
+            return;
+        }
+        if protected && MessageDialog::new()
+            .set_level(MessageLevel::Warning)
+            .set_title("Replace the saved beatgrid?")
+            .set_description("OpenLib will analyze this track again and replace its saved beatgrid. You can undo the replacement.")
+            .set_buttons(MessageButtons::YesNo)
+            .show() != MessageDialogResult::Yes
+        {
+            return;
+        }
+        let done = action.clone();
+        deck.set_grid_analysis_id(id.clone());
+        action.run_action("analyzeTrack", json!({
+            "id": id.as_str(),
+            "reanalyze": ["bpm", "grid"],
+            "replaceGrid": protected,
+            "expectedGrid": grid,
+            "beatModel": if quality == 1 { "small" } else { "full" },
+            "gridMode": match fit_mode { 1 => "fixed", 2 => "flexible", _ => "auto" },
+            "refitCached": refit_only,
+        }), move |result| {
+            if let Some(ui) = done.ui() {
+                ui.global::<Deck>().set_grid_analysis_id("".into());
+            }
+            match result {
+                Ok(value) => {
+                    if let Some(error) = value["gridError"].as_str() {
+                        done.notice(error, true);
+                    }
+                    done.refresh();
+                }
+                Err(error) => {
+                    if refit_only && let Some(ui) = done.ui() {
+                        let deck = ui.global::<Deck>();
+                        if deck.get_track_id() == id {
+                            deck.set_grid_refit_ready(false);
+                        }
+                    }
+                    done.notice(&format!("{error:#}"), true);
+                }
+            }
+        });
+        if !ui.global::<Workspace>().get_busy() {
+            deck.set_grid_analysis_id("".into());
+        }
+    });
+    let this = controller.clone();
+    deck.on_analyze_phrases(move |id| {
+        let Some(ui) = this.ui() else { return };
+        let deck = ui.global::<Deck>();
+        let workspace = ui.global::<Workspace>();
+        if id.is_empty()
+            || id != deck.get_track_id()
+            || deck.get_auditioning()
+            || workspace.get_busy()
+            || ui.global::<Workflows>().get_busy()
+            || !deck.get_phrase_analysis_id().is_empty()
+        {
+            return;
+        }
+        deck.set_phrase_analysis_id(id.clone());
+        let done = this.clone();
+        this.run_action(
+            "analyzePhraseMap",
+            json!({"id": id.as_str()}),
+            move |result| {
+                if let Some(ui) = done.ui() {
+                    let deck = ui.global::<Deck>();
+                    deck.set_phrase_analysis_id("".into());
+                    if deck.get_track_id() == id && result.is_ok() {
+                        deck.invoke_reload_phrases();
+                    }
+                }
+                if let Err(error) = result {
+                    done.notice(&format!("{error:#}"), true);
+                }
+            },
+        );
+        if !workspace.get_busy() {
+            deck.set_phrase_analysis_id("".into());
+        }
+    });
+    let this = controller.clone();
+    deck.on_open_phrases(move |suggestions| {
+        let Some(ui) = this.ui() else { return };
+        let deck = ui.global::<Deck>();
+        let id = deck.get_track_id();
+        if id.is_empty() || deck.get_auditioning() || ui.global::<Workflows>().get_busy() {
+            return;
+        }
+        this.save_metadata();
+        deck.set_preparation_open(false);
+        let page = if suggestions { "phrase-cues" } else { "phrases" };
+        ui.global::<Workflows>().invoke_show_for_track(page.into(), id);
+    });
     let deck = ui.global::<Deck>();
     let action = controller.clone();
     deck.on_edit_cue(move |id, index| {
@@ -249,6 +360,7 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
                                 | "tags-track"
                                 | "copy-track-path"
                                 | "load-deck"
+                                | "workflow:phrases"
                         ) && state.cursor.as_ref() != Some(*id)
                 })
                 .cloned()
@@ -540,6 +652,29 @@ impl Controller {
         let view = state.view.clone();
         drop(state);
         match command {
+            "toggle-phrase-background" => {
+                let this = self.clone();
+                self.work(
+                    |backend| {
+                        let current = backend.run("phraseBackgroundSettings", json!({}))?;
+                        backend.run("setPhraseBackgroundAnalysis", json!({"enabled":current["enabled"] != true}))
+                    },
+                    move |result| match result {
+                        Ok(state) => {
+                            this.notice(
+                                if state["enabled"] == true {
+                                    "Phrase analysis enabled for new imports."
+                                } else {
+                                    "Phrase analysis disabled for new imports."
+                                },
+                                false,
+                            );
+                            this.refresh();
+                        }
+                        Err(error) => this.notice(&format!("{error:#}"), true),
+                    },
+                );
+            }
             "select-all" => self.select_all(),
             "inspect-playing" => {
                 if let Some(ui) = self.ui() {

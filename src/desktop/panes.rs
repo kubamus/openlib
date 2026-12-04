@@ -38,8 +38,8 @@ pub(super) fn bind(ui: &MainWindow, directory: &Path, import_legacy: bool) {
     };
 
     let view = ui.global::<Workspace>();
-    view.set_sidebar_size(prefs.sidebar);
-    view.set_inspector_size(prefs.inspector);
+    view.set_sidebar_size(sanitize(prefs.sidebar));
+    view.set_inspector_size(sanitize(prefs.inspector));
     let weak = ui.as_weak();
     view.on_save_pane_sizes(move || {
         if let Some(ui) = weak.upgrade() {
@@ -47,12 +47,20 @@ pub(super) fn bind(ui: &MainWindow, directory: &Path, import_legacy: bool) {
             save(
                 &path,
                 &PaneSizes {
-                    sidebar: view.get_sidebar_size(),
-                    inspector: view.get_inspector_size(),
+                    sidebar: sanitize(view.get_sidebar_size()),
+                    inspector: sanitize(view.get_inspector_size()),
                 },
             );
         }
     });
+}
+
+fn sanitize(value: f32) -> f32 {
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        0.0
+    }
 }
 
 fn save(path: &Path, prefs: &PaneSizes) {

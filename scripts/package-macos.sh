@@ -7,6 +7,7 @@ if [ "$(uname -s)" != Darwin ]; then
 fi
 
 cd "$(dirname "$0")/.."
+sh scripts/setup-beat-this.sh
 export MACOSX_DEPLOYMENT_TARGET=14.0
 target_dir="${CARGO_TARGET_DIR:-target}"
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
@@ -22,6 +23,10 @@ cp assets/OpenLib.Info.plist "$bundle/Contents/Info.plist"
 cp ui/fonts/*-LICENSE.txt "$bundle/Contents/Resources/"
 mkdir -p "$bundle/Contents/Resources/key-analysis"
 cp scripts/setup-keymyna.sh scripts/keymyna.py "$bundle/Contents/Resources/key-analysis/"
+mkdir -p "$bundle/Contents/Resources/beat-this"
+cp assets/models/beat-this/beat_this.onnx assets/models/beat-this/beat_this_small.onnx \
+    assets/models/beat-this/mel_spectrogram.onnx assets/models/beat-this-LICENSE.txt \
+    assets/models/beat-this-NOTICE.txt "$bundle/Contents/Resources/beat-this/"
 cp assets/models/drone-v2-LICENSE.txt "$bundle/Contents/Resources/"
 printf '%s' 'APPL????' > "$bundle/Contents/PkgInfo"
 

@@ -266,6 +266,7 @@ impl Controller {
             }
             marker["time"] = json!(time);
             if grid {
+                marker.as_object_mut().unwrap().remove("phaseSource");
                 let bpm = metadata_change("bpm", form.value(1))?
                     .as_f64()
                     .context("Enter BPM for the grid marker.")?;
@@ -366,6 +367,9 @@ impl Controller {
                     .partial_cmp(&b["time"].as_f64())
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
+        }
+        if grid && let Some(marker) = markers.first_mut().and_then(Value::as_object_mut) {
+            marker.insert("gridEdited".into(), json!(true));
         }
         self.change(
             "updateTrack",
