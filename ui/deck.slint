@@ -395,6 +395,7 @@ component Waveform inherits Rectangle {
     in property <bool> show-grid: true;
     in property <float> span: 8;
     in property <float> left;
+    in property <float> position: Deck.position;
     in property <float> overview-start;
     in property <float> overview-span;
     callback panned(float);
@@ -402,7 +403,7 @@ component Waveform inherits Rectangle {
     callback zoomed(int, float);
     callback seeked(float);
     callback phrase-jumped(float);
-    private property <bool> dragging;
+    out property <bool> dragging;
     private property <bool> moved-during-scrub;
     private property <bool> drag-pans;
     private property <length> drag-origin;
@@ -415,7 +416,7 @@ component Waveform inherits Rectangle {
         !root.dragging ? root.left : !root.moved-during-scrub || !root.scrolls-during-drag ? root.drag-start :
         root.drag-pans ? root.pan-start() : root.preview - root.span / 2;
     private property <float> window-duration: root.detail ? root.span : max(Deck.duration, 0.001);
-    private property <float> playhead: !root.dragging || root.drag-pans ? Deck.position :
+    out property <float> playhead: !root.dragging || root.drag-pans ? root.position :
         root.scrolls-during-drag && !root.moved-during-scrub ? root.initial-position : root.preview;
     private property <length> plot-top: root.detail && Deck.phrase-ready ? arrangement.height : 0px;
     private property <length> plot-height: root.height - root.plot-top;
@@ -464,7 +465,7 @@ component Waveform inherits Rectangle {
     accessible-role: slider;
     accessible-label: root.detail ? "Detailed waveform playback position" :
         root.overview ? "Full track waveform playback position" : "Playback position";
-    accessible-value: root.precise ? Deck.precise-elapsed : Deck.elapsed;
+    accessible-value: root.precise ? root.playhead-time : Deck.elapsed;
     accessible-value-minimum: 0;
     accessible-value-maximum: Deck.duration;
     accessible-enabled: Deck.duration > 0;
@@ -530,9 +531,8 @@ component Waveform inherits Rectangle {
 
     // Overview outside-window dimming + live drag-tracked viewport box
     if root.overview && root.overview-span < Deck.duration : Rectangle {
-        private property <float> box-start: root.dragging ? root.preview - root.overview-span / 2 : root.overview-start;
-        private property <length> bx: clamp(self.box-start * root.width / root.window-duration, 0px, root.width);
-        private property <length> bw: clamp((self.box-start + root.overview-span) * root.width / root.window-duration, 0px, root.width) - self.bx;
+        private property <length> bx: clamp(root.overview-start * root.width / root.window-duration, 0px, root.width);
+        private property <length> bw: clamp((root.overview-start + root.overview-span) * root.width / root.window-duration, 0px, root.width) - self.bx;
         width: parent.width;
         height: parent.height;
         // Dim left outside window
@@ -643,7 +643,7 @@ component Waveform inherits Rectangle {
     }
 
     // Dashed snap indicator
-    if root.detail && Deck.snap && !root.dragging && abs(Deck.snapped-position - Deck.position) > 0.001 : Rectangle {
+    if root.detail && Deck.snap && !root.dragging && root.position == Deck.position && abs(Deck.snapped-position - Deck.position) > 0.001 : Rectangle {
         x: (Deck.snapped-position - root.window-start) * root.width / root.window-duration;
         visible: self.x >= 0px && self.x < root.width && abs(self.x - root.progress * root.width) >= 5px;
         width: 1px;
@@ -693,6 +693,9 @@ component Waveform inherits Rectangle {
         }
     }
 
+    out property <string> playhead-time: root.dragging || root.position != Deck.position ?
+        root.format-millis(root.playhead) : Deck.precise-elapsed;
+
     pure function format-millis(seconds: float) -> string {
         let ms = round(max(0, seconds) * 1000);
         let mins = floor(ms / 60000);
@@ -733,7 +736,7 @@ component Waveform inherits Rectangle {
                 root.dragging = true;
                 root.preview = root.track-time(self.mouse-x);
                 if (!root.drag-pans) { Deck.begin-scrub(root.detail); }
-                if (!root.overview && !root.detail) { Deck.preview-scrub(root.preview); }
+                if (!root.detail) { Deck.preview-scrub(root.preview); }
             } else if (root.dragging && event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
                 root.update-drag(self.mouse-x);
                 if (root.drag-pans && root.moved-during-scrub) {
@@ -753,7 +756,7 @@ component Waveform inherits Rectangle {
         moved => {
             if (root.dragging) {
                 root.update-drag(self.mouse-x);
-                if (!root.overview && !root.drag-pans && (!root.detail || root.moved-during-scrub)) {
+                if (!root.drag-pans && (!root.detail || root.moved-during-scrub)) {
                     Deck.preview-scrub(root.preview);
                 }
             }
@@ -978,7 +981,8 @@ component Preparation {
         && root.grid-fit != Deck.grid-fit-mode;
     private property <float> span: max(0.001, root.zoom-index == 0 ? Deck.duration : min(Deck.duration, root.spans[root.zoom-index]));
     private property <float> pan-left;
-    private property <float> left: root.span >= Deck.duration ? 0 : root.follow ? Deck.position - root.span / 2 : root.pan-left;
+    private property <float> left: root.span >= Deck.duration ? 0 :
+        root.follow || mini-waveform.dragging ? mini-waveform.playhead - root.span / 2 : root.pan-left;
     private property <string> track: Deck.track-id;
     private property <int> pinch-seq: Deck.pinch-nonce;
 
@@ -1005,6 +1009,11 @@ component Preparation {
         let next = clamp(root.left + distance, -root.span / 2, Deck.duration - root.span / 2);
         root.follow = false;
         root.pan-left = next;
+    }
+
+    function jump-to-phrase(time: float) {
+        root.pan-left = time - root.span / 2;
+        Deck.seek-seconds(time);
     }
 
     function zoom(index: int, anchor: float, detach: bool) {
@@ -1043,7 +1052,7 @@ component Preparation {
                 PreparationTab { index: 3; label: "Timeline"; }
                 Rectangle { horizontal-stretch: 1; }
                 Text {
-                    text: Deck.precise-elapsed;
+                    text: plot.playhead-time;
                     font-family: Theme.font-mono;
                     font-size: 12px;
                     font-weight: 600;
@@ -1082,14 +1091,16 @@ component Preparation {
                     show-grid: root.show-grid;
                     span: root.span;
                     left: root.left;
+                    position: mini-waveform.playhead;
                     panned(distance) => { root.pan(distance); }
                     pan-finished(start) => { root.pan-left = start; }
                     zoomed(direction, fraction) => { root.zoom(clamp(root.zoom-index + direction, 0, 6), fraction, true); }
-                    phrase-jumped(time) => { root.pan-left = time - root.span / 2; Deck.seek-seconds(time); }
+                    phrase-jumped(time) => { root.jump-to-phrase(time); }
                 }
-                HorizontalLayout {
+                GridLayout {
                     spacing: 3px;
                     IconButton {
+                        row: 0; col: 0;
                         icon: "chevron-left";
                         icon-size: 12px;
                         width: 24px;
@@ -1100,7 +1111,8 @@ component Preparation {
                         enabled: root.span < Deck.duration && root.left > -root.span / 2;
                         clicked => { root.pan(-root.span * 0.75); }
                     }
-                    Waveform {
+                    mini-waveform := Waveform {
+                        row: 0; col: 1;
                         height: 27px;
                         horizontal-stretch: 1;
                         precise: true;
@@ -1110,6 +1122,7 @@ component Preparation {
                         seeked(time) => { root.pan-left = time - root.span / 2; }
                     }
                     IconButton {
+                        row: 0; col: 2;
                         icon: "chevron-right";
                         icon-size: 12px;
                         width: 24px;
@@ -1119,6 +1132,12 @@ component Preparation {
                         description: "Pan waveform forward";
                         enabled: root.span < Deck.duration && root.left < Deck.duration - root.span / 2;
                         clicked => { root.pan(root.span * 0.75); }
+                    }
+                    if Deck.phrase-ready && root.span < Deck.duration : PhraseStrip {
+                        row: 1; col: 1;
+                        compact: true;
+                        position: mini-waveform.playhead;
+                        jumped(time) => { root.jump-to-phrase(time); }
                     }
                 }
             }
