@@ -106,6 +106,7 @@ enum Update {
     },
 }
 
+#[derive(PartialEq)]
 struct Waveform {
     bins: Arc<[WaveBin]>,
     resolution: f32,
@@ -1189,10 +1190,10 @@ impl Playback {
         match update {
             Update::Detail { window, render } => {
                 let mut state = self.0.state.borrow_mut();
-                if state.detail_pending != Some(window) {
-                    return;
+                let pending = state.detail_pending == Some(window);
+                if pending {
+                    state.detail_pending = None;
                 }
-                state.detail_pending = None;
                 let Some(player) = &state.player else { return };
                 let (left, span, show_grid) = state.detail_window;
                 let desired = DetailWindow::around(
@@ -1202,9 +1203,18 @@ impl Playback {
                     state.detail_revision,
                     show_grid,
                 );
-                if !window.covers(desired, false) {
-                    drop(state);
-                    self.refresh_detail_image();
+                let complete = window.covers(desired, false);
+                let previous_coverage = state
+                    .detail_rendered
+                    .map_or(0.0, |previous| previous.coverage(desired));
+                // A drag can move ahead of the renderer. Use an intermediate
+                // image if it shows more of the current view while the next
+                // request is being rendered.
+                if !(pending && complete || window.coverage(desired) > previous_coverage + 1e-6) {
+                    if pending {
+                        drop(state);
+                        self.refresh_detail_image();
+                    }
                     return;
                 }
                 state.detail_rendered = Some(window);
@@ -1216,6 +1226,9 @@ impl Playback {
                     deck.set_detail_image(Image::from_rgba8(render.pixels));
                     deck.set_detail_grid_labels(ModelRc::new(VecModel::from(render.grid_labels)));
                     deck.set_detail_ruler_ticks(ModelRc::new(VecModel::from(render.ruler_ticks)));
+                }
+                if pending && !complete {
+                    self.refresh_detail_image();
                 }
             }
             Update::Phrases { request, map } => {
@@ -1249,7 +1262,7 @@ impl Playback {
                         state.track["waveformVersion"] = details["waveformVersion"].clone();
                     }
                 }
-                state.waveform_changed = state.waveform.is_some() || waveform.is_some();
+                state.waveform_changed = state.waveform != waveform;
                 state.waveform = waveform;
                 drop(state);
                 if let Some(ui) = self.0.ui.upgrade() {

@@ -269,6 +269,7 @@ component TrackArt inherits Rectangle {
 component PhraseStrip inherits Rectangle {
     in property <float> start;
     in property <float> span: max(Deck.duration, 0.001);
+    in property <float> position: Deck.position;
     in property <bool> compact;
     callback jumped(float);
 
@@ -283,7 +284,7 @@ component PhraseStrip inherits Rectangle {
 
     for section in Deck.phrase-sections : Rectangle {
         visible: section.end > root.start && section.start < root.start + root.span;
-        private property <bool> current: Deck.position >= section.start && Deck.position < section.end;
+        private property <bool> current: root.position >= section.start && root.position < section.end;
         x: max(0, (section.start - root.start) / root.span) * root.width;
         width: max(0px, min(1, (section.end - root.start) / root.span) * root.width - self.x - 1px);
         y: 1px;
@@ -352,8 +353,8 @@ component PhraseStrip inherits Rectangle {
         border-radius: 2px;
         background: Theme.accent;
     }
-    if Deck.position >= root.start && Deck.position < root.start + root.span : Rectangle {
-        x: (Deck.position - root.start) / root.span * root.width;
+    if root.position >= root.start && root.position < root.start + root.span : Rectangle {
+        x: (root.position - root.start) / root.span * root.width;
         width: 1px;
         background: #ffffffb0;
     }
@@ -397,22 +398,31 @@ component Waveform inherits Rectangle {
     in property <float> overview-start;
     in property <float> overview-span;
     callback panned(float);
+    callback pan-finished(float);
     callback zoomed(int, float);
     callback seeked(float);
+    callback phrase-jumped(float);
     private property <bool> dragging;
     private property <bool> moved-during-scrub;
+    private property <bool> drag-pans;
     private property <length> drag-origin;
     private property <float> drag-start;
+    private property <float> drag-distance;
     private property <float> initial-position;
     private property <float> preview;
+    private property <bool> scrolls-during-drag: root.detail && root.span < Deck.duration;
     private property <float> window-start: !root.detail ? 0 :
-        !root.dragging ? root.left :
-        root.follow && root.moved-during-scrub && root.span < Deck.duration ? root.preview - root.span / 2 : root.drag-start;
+        !root.dragging ? root.left : !root.moved-during-scrub || !root.scrolls-during-drag ? root.drag-start :
+        root.drag-pans ? root.pan-start() : root.preview - root.span / 2;
     private property <float> window-duration: root.detail ? root.span : max(Deck.duration, 0.001);
+    private property <float> playhead: !root.dragging || root.drag-pans ? Deck.position :
+        root.scrolls-during-drag && !root.moved-during-scrub ? root.initial-position : root.preview;
+    private property <length> plot-top: root.detail && Deck.phrase-ready ? arrangement.height : 0px;
+    private property <length> plot-height: root.height - root.plot-top;
     out property <float> displayed-start: root.window-start;
-    private property <float> progress: clamp(((root.dragging ? root.preview : Deck.position) - root.window-start) / root.window-duration, 0, 1);
-    private property <bool> playhead-visible: (root.dragging ? root.preview : Deck.position) >= root.window-start &&
-        (root.dragging ? root.preview : Deck.position) <= root.window-start + root.window-duration;
+    private property <float> progress: clamp((root.playhead - root.window-start) / root.window-duration, 0, 1);
+    private property <bool> playhead-visible: root.playhead >= root.window-start &&
+        root.playhead <= root.window-start + root.window-duration;
     private property <float> wheel-distance;
     private property <string> track: Deck.track-id;
     changed track => { root.dragging = false; }
@@ -422,10 +432,20 @@ component Waveform inherits Rectangle {
 
     public function focus-waveform() { keys.focus(); }
 
+    pure function pan-start() -> float {
+        return clamp(root.drag-start + root.drag-distance, -root.span / 2, Deck.duration - root.span / 2);
+    }
+
+    function update-drag(x: length) {
+        root.drag-distance = (root.drag-origin - x) / max(root.width, 1px) * root.window-duration;
+        if (abs(x - root.drag-origin) >= 3px) { root.moved-during-scrub = true; }
+        if (!root.drag-pans) { root.preview = root.track-time(x); }
+    }
+
     function track-time(x: length) -> float {
-        let fraction = clamp(x / root.width, 0, 1);
-        let relative = root.detail && root.follow && root.span < Deck.duration && root.moved-during-scrub;
-        return clamp(relative ? root.initial-position + (root.drag-origin - x) / root.width * root.span :
+        let fraction = clamp(x / max(root.width, 1px), 0, 1);
+        let relative = root.scrolls-during-drag && !root.drag-pans && root.moved-during-scrub;
+        return clamp(relative ? root.initial-position + root.drag-distance :
             root.drag-start + fraction * root.window-duration, 0, Deck.duration);
     }
 
@@ -433,7 +453,7 @@ component Waveform inherits Rectangle {
         return (Deck.detail-image-start + fraction * Deck.detail-image-span - root.window-start)
             * root.width / root.window-duration;
     }
-    height: 62px;
+    height: (root.detail ? 110px : 62px) + root.plot-top;
     min-width: 82px;
     clip: true;
     border-radius: 3px;
@@ -453,7 +473,7 @@ component Waveform inherits Rectangle {
 
     // Center line
     Rectangle {
-        y: parent.height / 2;
+        y: root.plot-top + root.plot-height / 2;
         height: 1px;
         background: Theme.line.transparentize(0.45);
     }
@@ -461,6 +481,8 @@ component Waveform inherits Rectangle {
     // Cue/loop shaded regions
     for cue in Deck.markers : Rectangle {
         x: (cue.start * Deck.duration - root.window-start) * root.width / root.window-duration;
+        y: root.plot-top;
+        height: root.plot-height;
         width: max(1px, (cue.end - cue.start) * Deck.duration * root.width / root.window-duration);
         background: cue.color.transparentize(0.82);
     }
@@ -492,13 +514,16 @@ component Waveform inherits Rectangle {
     // viewport without waiting for the renderer.
     if root.detail && Deck.detail-image.width > 0 : Image {
         x: root.detail-x(0);
+        y: root.plot-top;
         width: Deck.detail-image-span * root.width / root.window-duration;
-        height: parent.height;
+        height: root.plot-height;
         source: Deck.detail-image;
         image-fit: fill;
     }
     if root.detail && Deck.detail-image.width > 0 : Rectangle {
         x: root.progress * root.width;
+        y: root.plot-top;
+        height: root.plot-height;
         width: root.width - self.x;
         background: #10101233;
     }
@@ -528,7 +553,7 @@ component Waveform inherits Rectangle {
     // Detail beatgrid bar/beat numbers & top bar header
     if root.detail : Rectangle {
         height: 18px;
-        y: 0px;
+        y: root.plot-top;
         background: #00000078;
         for tick in Deck.detail-grid-labels : Text {
             x: root.detail-x(tick.fraction) + 3px;
@@ -561,12 +586,23 @@ component Waveform inherits Rectangle {
         }
     }
 
+    if root.detail && Deck.phrase-ready : Rectangle {
+        y: root.plot-top + 18px;
+        height: max(0px, root.plot-height - 33px);
+        for phrase in Deck.phrases : Rectangle {
+            x: (phrase.start - root.window-start) * root.width / root.window-duration;
+            visible: self.x >= 0px && self.x < root.width;
+            width: 1px;
+            background: #79b9ac80;
+        }
+    }
+
     // Cue markers with numbered 12x12 badges in compact mode and 16x14 badges in detail mode
     for cue in Deck.markers : Rectangle {
         x: (cue.start * Deck.duration - root.window-start) * root.width / root.window-duration;
-        y: 1px;
+        y: root.plot-top + 1px;
         width: 1px;
-        height: root.height - 2px;
+        height: root.plot-height - 2px;
         background: cue.color;
         if !root.detail : Rectangle {
             x: 0px;
@@ -611,8 +647,8 @@ component Waveform inherits Rectangle {
         x: (Deck.snapped-position - root.window-start) * root.width / root.window-duration;
         visible: self.x >= 0px && self.x < root.width && abs(self.x - root.progress * root.width) >= 5px;
         width: 1px;
-        height: root.height - 34px;
-        y: 18px;
+        height: root.plot-height - 34px;
+        y: root.plot-top + 18px;
         for dash in 14 : Rectangle {
             x: 0px;
             y: dash * 7px;
@@ -625,14 +661,14 @@ component Waveform inherits Rectangle {
     // Playhead bar + top triangle pointer cleanly below bar ruler in Detail mode
     if Deck.duration > 0 && root.playhead-visible : Rectangle {
         x: clamp(root.progress * root.width - 1px, 1px, root.width - 2px);
-        y: root.detail ? 18px : 0px;
-        height: root.detail ? max(0px, root.height - 33px) : root.height;
+        y: root.detail ? root.plot-top + 18px : 0px;
+        height: root.detail ? max(0px, root.plot-height - 33px) : root.height;
         width: 2px;
         background: Theme.fg;
     }
     if root.detail && Deck.duration > 0 && root.playhead-visible : Path {
         x: clamp(root.progress * root.width - 5px, 0px, root.width - 10px);
-        y: 18px;
+        y: root.plot-top + 18px;
         width: 10px;
         height: 6px;
         fill: Theme.fg;
@@ -640,11 +676,11 @@ component Waveform inherits Rectangle {
     }
 
     // Millisecond hover time preview
-    if pointer.has-hover && Deck.duration > 0 : Rectangle {
+    if pointer.has-hover && !root.dragging && pointer.mouse-y >= root.plot-top && Deck.duration > 0 : Rectangle {
         width: hover-time.preferred-width + 12px;
         height: 17px;
         x: clamp(pointer.mouse-x - self.width / 2, 1px, root.width - self.width - 1px);
-        y: root.detail ? 22px : 1px;
+        y: root.detail ? root.plot-top + 22px : 1px;
         border-radius: 3px;
         background: #181817ee;
         border-width: 1px;
@@ -691,27 +727,34 @@ component Waveform inherits Rectangle {
                 root.drag-origin = self.mouse-x;
                 root.drag-start = root.detail ? root.left : 0;
                 root.initial-position = Deck.position;
+                root.drag-distance = 0;
+                root.drag-pans = root.scrolls-during-drag && !root.follow;
                 root.moved-during-scrub = false;
                 root.dragging = true;
                 root.preview = root.track-time(self.mouse-x);
-                Deck.begin-scrub(root.detail);
+                if (!root.drag-pans) { Deck.begin-scrub(root.detail); }
                 if (!root.overview && !root.detail) { Deck.preview-scrub(root.preview); }
             } else if (root.dragging && event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
-                let target = root.track-time(self.mouse-x);
-                Deck.finish-scrub(target, false);
+                root.update-drag(self.mouse-x);
+                if (root.drag-pans && root.moved-during-scrub) {
+                    root.pan-finished(root.pan-start());
+                } else {
+                    let target = root.track-time(self.mouse-x);
+                    if (root.drag-pans) { Deck.seek-seconds(target); }
+                    else { Deck.finish-scrub(target, false); }
+                    root.seeked(target);
+                }
                 root.dragging = false;
-                root.seeked(target);
             } else if (root.dragging && event.kind == PointerEventKind.cancel) {
-                Deck.finish-scrub(root.initial-position, true);
+                if (!root.drag-pans) { Deck.finish-scrub(root.initial-position, true); }
                 root.dragging = false;
             }
         }
         moved => {
             if (root.dragging) {
-                if (abs(self.mouse-x - root.drag-origin) >= 3px) { root.moved-during-scrub = true; }
-                if (!root.detail || root.moved-during-scrub) {
-                    root.preview = root.track-time(self.mouse-x);
-                    if (!root.overview) { Deck.preview-scrub(root.preview); }
+                root.update-drag(self.mouse-x);
+                if (!root.overview && !root.drag-pans && (!root.detail || root.moved-during-scrub)) {
+                    Deck.preview-scrub(root.preview);
                 }
             }
         }
@@ -732,6 +775,14 @@ component Waveform inherits Rectangle {
             }
             return reject;
         }
+    }
+    arrangement := PhraseStrip {
+        visible: root.detail && Deck.phrase-ready;
+        y: 0px;
+        start: root.window-start;
+        span: root.window-duration;
+        position: root.playhead;
+        jumped(time) => { root.phrase-jumped(time); }
     }
     if Deck.needs-analysis && Deck.track-id != "" && !Deck.auditioning : ActionButton {
         label: Deck.analyzing ? "Analyzing waveform…" : "Analyze waveform";
@@ -1024,13 +1075,7 @@ component Preparation {
 
             VerticalLayout {
                 spacing: 2px;
-                if Deck.phrase-ready : PhraseStrip {
-                    start: plot.displayed-start;
-                    span: root.span;
-                    jumped(time) => { root.pan-left = time - root.span / 2; Deck.seek-seconds(time); }
-                }
                 plot := Waveform {
-                    height: 110px;
                     precise: true;
                     detail: true;
                     follow: root.follow;
@@ -1038,7 +1083,9 @@ component Preparation {
                     span: root.span;
                     left: root.left;
                     panned(distance) => { root.pan(distance); }
+                    pan-finished(start) => { root.pan-left = start; }
                     zoomed(direction, fraction) => { root.zoom(clamp(root.zoom-index + direction, 0, 6), fraction, true); }
+                    phrase-jumped(time) => { root.pan-left = time - root.span / 2; Deck.seek-seconds(time); }
                 }
                 HorizontalLayout {
                     spacing: 3px;
@@ -1058,7 +1105,7 @@ component Preparation {
                         horizontal-stretch: 1;
                         precise: true;
                         overview: true;
-                        overview-start: root.left;
+                        overview-start: plot.displayed-start;
                         overview-span: root.span;
                         seeked(time) => { root.pan-left = time - root.span / 2; }
                     }
