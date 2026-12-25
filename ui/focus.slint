@@ -1,0 +1,139 @@
+// The keyboard's place, for what Slint does not do by itself. See src/desktop/focus.rs.
+export global Focus {
+    // Focus rings show while the keyboard is in use, and go with the next click.
+    in-out property <bool> by-keys;
+    // What a dialog or menu gives the keyboard back to when it closes.
+    callback remember();
+    callback restore() -> bool;
+    // Nothing is open, so nothing is left to give it back to.
+    callback forget();
+    // As Tab, or ⇧Tab when false. Not from inside a focus callback.
+    callback step(bool);
+    // Once the event is over: on from the edge of a dialog to its first control. A dialog that is
+    // created with the keyboard on it never sees that change.
+    callback land();
+    in property <bool> landing;
+    // Once the event is over: when what had the keyboard is gone, finds it a place.
+    callback settle();
+    // Bumped to bring the keyboard back into the open dialog.
+    in-out property <int> seek;
+
+    // F6. A region that is entered takes the keyboard when `entering` changes.
+    in-out property <int> entering;
+    in-out property <int> region;
+    // Set by a control that is a better place in its region than the first one.
+    in-out property <int> claimed;
+    // The middle of what has the keyboard, in the window.
+    callback locate();
+    in property <length> at-x;
+    in property <length> at-y;
+    // From a region, forward or not, and which regions there are.
+    pure callback next-region(int, bool, [bool]) -> int;
+
+    // Whether the keyboard is in a text field, wherever that is.
+    callback typing() -> bool;
+    // The same for bindings, such as the menu's. It follows within a moment.
+    in property <bool> in-text;
+
+    // For `accessible-delegate-focus`: which of the rows in view the cursor is on. They are the
+    // only ones that exist, so -1 when it is not among them.
+    public pure function row-in-view(cursor: int, content-y: length, visible: length, row: length) -> int {
+        let first = max(0, floor(-content-y / row));
+        return cursor < first || cursor >= ceil((visible - content-y) / row) ? -1 : cursor - first;
+    }
+
+    // ⇧F10 or ⌃Return, the keyboard's right click.
+    public pure function asks-menu(text: string, shift: bool, ctrl: bool) -> bool {
+        return (text == Key.F10 && shift) || (text == Key.Return && ctrl);
+    }
+}
+
+// Keeps Tab inside a dialog. `loose` only moves the keyboard in when it opens.
+export component FocusTrap inherits Rectangle {
+    in property <bool> open: true;
+    in property <bool> loose;
+    private property <int> seek: Focus.seek;
+    changed seek => { if (root.open && !root.loose) { root.start(); } }
+
+    public function enter() {
+        Focus.remember();
+        root.start();
+    }
+    function start() {
+        first.focus();
+        Focus.land();
+    }
+    // The other fence never notices: it has lost the keyboard again before it looks.
+    function wrap(forward: bool) {
+        if (forward) { first.focus(); } else { last.focus(); }
+        Focus.step(forward);
+    }
+
+    first := FocusScope {
+        width: 0px; height: 0px;
+        focus-on-click: false;
+        focus-on-tab-navigation: root.open && !root.loose;
+        changed has-focus => { if (self.has-focus && !Focus.landing) { root.wrap(false); } }
+        key-pressed(event) => { return fence.pressed(event.text, event.modifiers.shift); }
+    }
+    @children
+    last := FocusScope {
+        width: 0px; height: 0px;
+        focus-on-click: false;
+        focus-on-tab-navigation: root.open && !root.loose;
+        changed has-focus => { if (self.has-focus) { root.wrap(true); } }
+        key-pressed(event) => { return fence.pressed(event.text, event.modifiers.shift); }
+    }
+    // The keyboard only rests on a fence while the dialog has nothing to use.
+    fence := Rectangle {
+        width: 0px; height: 0px;
+        public function pressed(text: string, shift: bool) -> EventResult {
+            if (text != Key.Tab && text != Key.Backtab) { return EventResult.reject; }
+            root.wrap(text == Key.Tab && !shift);
+            return EventResult.accept;
+        }
+    }
+}
+
+// Where F6 enters a region: on to its first control.
+export component FocusEntry inherits FocusScope {
+    in property <int> region;
+    width: 0px; height: 0px;
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    private property <int> entering: Focus.entering;
+    changed entering => {
+        if (Focus.region == self.region && Focus.claimed != self.entering) {
+            self.focus();
+            Focus.step(true);
+        }
+    }
+}
+
+// One stop for a set of choices: the arrows change the choice. Put it last in an element with
+// a role and `accessible-delegate-focus`, so VoiceOver finds it from every choice.
+export component ChoiceKeys inherits FocusScope {
+    in property <int> count;
+    in property <int> current;
+    callback chosen(int);
+    out property <bool> ring: self.has-focus && Focus.by-keys;
+    width: 0px; height: 0px;
+    key-pressed(event) => {
+        let next = event.text == Key.LeftArrow || event.text == Key.UpArrow ? root.current - 1 :
+            event.text == Key.RightArrow || event.text == Key.DownArrow ? root.current + 1 :
+            event.text == Key.Home ? 0 : event.text == Key.End ? root.count - 1 :
+            event.text == " " || event.text == Key.Return ? root.current : -2;
+        if (next == -2 || event.modifiers.alt || event.modifiers.control || event.modifiers.meta) { return reject; }
+        if (next >= 0 && next < root.count && next != root.current) { root.chosen(next); }
+        return accept;
+    }
+}
+
+// Says something without showing it. It speaks when its text changes, and when it appears.
+export component Announcer inherits Text {
+    width: 1px; height: 1px;
+    color: transparent;
+    font-size: 1px;
+    overflow: clip;
+    accessible-live-region: polite;
+}

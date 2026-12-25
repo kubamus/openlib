@@ -27,9 +27,9 @@ use anyhow::Result;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use openlib::{Backend, DetailWave};
 use serde_json::{Value, json};
-use slint::{ComponentHandle, DataTransfer, Image, ModelRc, Timer, TimerMode, VecModel, Weak};
+use slint::{ComponentHandle, DataTransfer, Image, Model, ModelRc, Timer, TimerMode, VecModel, Weak};
 
-use super::{BeatSegment, Deck, MainWindow, QueueTrack, Theme, WaveBin, tint};
+use super::{BeatSegment, Deck, MainWindow, QueueTrack, Theme, WaveBin, tint, workspace::refill};
 use media_keys::MediaKeys;
 use native::NativePlayer;
 use precision::{Preferences, Scrub, Settings};
@@ -536,6 +536,22 @@ impl Playback {
         });
         let playback = self.downgrade();
         deck.on_seek_seconds(move |seconds| playback.with(|this| this.seek(seconds)));
+        let playback = self.downgrade();
+        let weak = self.0.ui.clone();
+        deck.on_section_start(move |forward| {
+            let (Some(playback), Some(ui)) = (playback.0.upgrade().map(Playback), weak.upgrade()) else {
+                return -1.0;
+            };
+            let deck = ui.global::<Deck>();
+            // The same stretches as the strip under the waveform.
+            let starts: Vec<f32> = if deck.get_phrase_ready() {
+                deck.get_phrase_sections().iter().map(|section| section.start).collect()
+            } else {
+                let duration = deck.get_duration();
+                deck.get_markers().iter().map(|cue| cue.start * duration).collect()
+            };
+            cues::section_start(&starts, playback.position() as f32, forward).unwrap_or(-1.0)
+        });
         let playback = self.downgrade();
         deck.on_seek_exact(move |text| playback.with(|this| this.seek_exact(text.as_str())));
         let playback = self.downgrade();
@@ -1850,8 +1866,8 @@ impl Playback {
                     artist: track.artist.clone().into(),
                 })
                 .collect::<Vec<_>>();
-            ui.global::<Deck>()
-                .set_queue(ModelRc::from(queue.as_slice()));
+            let deck = ui.global::<Deck>();
+            deck.set_queue(refill(deck.get_queue(), queue));
         }
         self.publish_availability();
     }

@@ -4,15 +4,20 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, DataTransfer};
 
 use super::{
-    Deck, MainWindow, Workspace,
+    Deck, Focus, MainWindow, Workspace,
     workspace::{Controller, array, manual, string},
 };
 
-struct TrackDrag(String);
+/// A track, which brings the rest of the selection along when it is part of it. A track from
+/// outside the table goes alone.
+struct TrackDrag {
+    id: String,
+    alone: bool,
+}
 
 fn resolved_ids(controller: &Controller, drag: &TrackDrag) -> Vec<String> {
     let state = controller.state().borrow();
-    if state.selected.contains(&drag.0) {
+    if !drag.alone && state.selected.contains(&drag.id) {
         state
             .visible
             .iter()
@@ -20,16 +25,25 @@ fn resolved_ids(controller: &Controller, drag: &TrackDrag) -> Vec<String> {
             .cloned()
             .collect()
     } else {
-        vec![drag.0.clone()]
+        vec![drag.id.clone()]
     }
+}
+
+pub(super) fn is_track_drag(data: &DataTransfer) -> bool {
+    track_drag(data).is_some()
+}
+
+/// The tracks being dragged, in the order of the table.
+pub(super) fn dragged_ids(controller: &Controller, data: &DataTransfer) -> Option<Vec<String>> {
+    Some(resolved_ids(controller, &*track_drag(data)?))
 }
 
 pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
     let workspace = ui.global::<Workspace>();
     // Store only the dragged track ID so selection toggles never trigger O(visible * selected) cloning.
-    workspace.on_transfer_for_track(move |id, _| {
+    workspace.on_transfer_for_track(move |id, revision| {
         let mut data = DataTransfer::default();
-        data.set_user_data(Rc::new(TrackDrag(id.to_string())));
+        data.set_user_data(Rc::new(TrackDrag { id: id.to_string(), alone: revision < 0 }));
         data
     });
     workspace.on_can_drop_on_playlist(|data| track_drag(&data).is_some() || data.has_file_paths());
@@ -199,6 +213,21 @@ pub(super) fn install_file_drop(ui: &MainWindow, controller: &Controller) -> Rc<
             && let Some(ui) = weak.upgrade()
         {
             align_window_buttons(&ui);
+        }
+        if let Some(ui) = weak.upgrade() {
+            match event {
+                // Before the key, so that it reaches something.
+                WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                    super::focus::rescue(&ui);
+                }
+                WindowEvent::MouseInput { state, .. } if state.is_pressed() => {
+                    ui.global::<Focus>().set_by_keys(false);
+                }
+                WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } => {
+                    ui.global::<Focus>().invoke_settle();
+                }
+                _ => {}
+            }
         }
         match event {
             WindowEvent::PinchGesture { delta, phase, .. } => {

@@ -1,6 +1,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "tokens.slint";
 import { VectorIcon } from "icons.slint";
+import { Focus } from "focus.slint";
 
 // Single-line text input with an optional leading icon and a clear button.
 export component TextField inherits Rectangle {
@@ -15,6 +16,12 @@ export component TextField inherits Rectangle {
     callback cleared();
 
     public function select-all() { input.select-all(); }
+    // The button goes with the text, so the keyboard moves on first.
+    function clear-by-keys() {
+        input.focus();
+        root.text = "";
+        root.cleared();
+    }
 
     min-width: 60px;
     min-height: 30px;
@@ -99,10 +106,18 @@ export component TextField inherits Rectangle {
         width: 20px; height: 20px;
         border-radius: 10px;
         background: clear.has-hover ? Theme.press : transparent;
+        border-width: clear-focus.has-focus && Focus.by-keys ? 2px : 0px;
+        border-color: Theme.focus;
         accessible-role: button;
         accessible-label: "Clear";
-        accessible-action-default => { root.text = ""; root.cleared(); }
+        accessible-action-default => { root.clear-by-keys(); }
         VectorIcon { name: "close"; size: 10px; tint: Theme.muted; }
+        clear-focus := FocusScope {
+            key-pressed(event) => {
+                if (event.text == " " || event.text == Key.Return) { root.clear-by-keys(); return accept; }
+                return reject;
+            }
+        }
         clear := TouchArea { clicked => { root.text = ""; root.cleared(); } }
     }
 }
@@ -120,7 +135,6 @@ export component Select inherits Rectangle {
     in property <bool> fit;
     in property <length> fit-limit: 170px;
     private property <string> label: root.caption != "" && root.shown <= 0 ? root.caption : root.model[root.shown];
-    private property <bool> by-mouse;
     out property <bool> has-focus: focus.has-focus || root.open;
     callback chosen(int, string);
 
@@ -151,7 +165,7 @@ export component Select inherits Rectangle {
     horizontal-stretch: root.fit ? 0 : 1;
     vertical-stretch: 0;
     border-radius: Theme.radius;
-    border-width: focus.has-focus && !root.open && !root.by-mouse ? 2px : 0px;
+    border-width: focus.has-focus && !root.open && Focus.by-keys ? 2px : 0px;
     border-color: Theme.focus;
     background: hit.pressed ? Theme.press : root.active ? Theme.press : hit.has-hover ? Theme.surface-hi : Theme.surface;
     animate background { duration: Theme.quick; easing: ease; }
@@ -163,6 +177,7 @@ export component Select inherits Rectangle {
     accessible-expanded: root.open;
     accessible-value: root.model[root.shown];
     accessible-action-expand => { root.expand(); }
+    accessible-action-default => { root.expand(); }
 
     HorizontalLayout {
         padding-left: 12px; padding-right: 12px; spacing: 7px;
@@ -181,7 +196,6 @@ export component Select inherits Rectangle {
     }
     focus := FocusScope {
         enabled: root.enabled;
-        changed has-focus => { if (!self.has-focus && !root.open) { root.by-mouse = false; } }
         key-pressed(event) => {
             if (event.text == " " || event.text == Key.Return || event.text == Key.DownArrow || event.text == Key.UpArrow) {
                 root.expand();
@@ -190,7 +204,7 @@ export component Select inherits Rectangle {
             return reject;
         }
     }
-    hit := TouchArea { enabled: root.enabled; clicked => { root.by-mouse = true; focus.focus(); root.expand(); } }
+    hit := TouchArea { enabled: root.enabled; clicked => { focus.focus(); root.expand(); } }
 
     popup := PopupWindow {
         x: 0px;
@@ -200,10 +214,23 @@ export component Select inherits Rectangle {
         close-policy: close-on-click-outside;
         forward-focus: keys;
         keys := FocusScope {
+            accessible-role: list;
+            accessible-label: root.accessible-label;
+            accessible-item-count: root.model.length;
+            // Only the rows in view exist.
+            accessible-delegate-focus: root.candidate - max(0, floor(-options.content-y / 28px));
+            function go(to: int) {
+                root.candidate = clamp(to, 0, root.model.length - 1);
+                if (root.candidate * 28px < -options.content-y) { options.content-y = -root.candidate * 28px; }
+                else if ((root.candidate + 1) * 28px > options.visible-height - options.content-y) { options.content-y = options.visible-height - (root.candidate + 1) * 28px; }
+            }
             focus-changed-event => { root.open = self.has-focus; }
             key-pressed(event) => {
-                if (event.text == Key.DownArrow) { root.candidate = min(root.candidate + 1, root.model.length - 1); return accept; }
-                if (event.text == Key.UpArrow) { root.candidate = max(root.candidate - 1, 0); return accept; }
+                if (event.text == Key.DownArrow) { self.go(root.candidate + 1); return accept; }
+                if (event.text == Key.UpArrow) { self.go(root.candidate - 1); return accept; }
+                if (event.text == Key.Home) { self.go(0); return accept; }
+                if (event.text == Key.End) { self.go(root.model.length - 1); return accept; }
+                if (event.text == Key.Tab || event.text == Key.Backtab) { return accept; }
                 if (event.text == Key.Return || event.text == " ") { root.pick(root.candidate); return accept; }
                 if (event.text == Key.Escape) { popup.close(); return accept; }
                 return reject;
@@ -214,7 +241,8 @@ export component Select inherits Rectangle {
                 border-color: Theme.line-hi;
                 border-radius: Theme.radius-card;
                 clip: true;
-                ListView {
+                options := ListView {
+                    accessible-role: none;
                     x: 5px; y: 5px;
                     width: parent.width - 10px;
                     height: parent.height - 10px;
@@ -225,7 +253,10 @@ export component Select inherits Rectangle {
                         background: index == root.candidate ? Theme.press : transparent;
                         accessible-role: list-item;
                         accessible-label: option;
+                        accessible-item-index: index;
+                        accessible-item-selectable: true;
                         accessible-item-selected: index == root.shown;
+                        accessible-action-default => { root.pick(index); }
                         Text {
                             x: 9px;
                             width: parent.width - 34px;
@@ -235,6 +266,7 @@ export component Select inherits Rectangle {
                             font-size: 12.5px;
                             vertical-alignment: center;
                             overflow: elide;
+                            accessible-role: none;
                         }
                         if index == root.shown : VectorIcon {
                             x: parent.width - 21px;

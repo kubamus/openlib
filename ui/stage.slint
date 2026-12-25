@@ -2,6 +2,7 @@ import { ActionButton, IconButton, TipBody, StyledSlider, Theme, CoverArt } from
 import { Workspace } from "workspace-data.slint";
 import { Deck, TrackDropZone, DeckSection } from "deck.slint";
 import { Waveform } from "waveform.slint";
+import { Focus, FocusEntry, Announcer } from "focus.slint";
 
 export enum StageSize { full, medium, compact }
 
@@ -15,10 +16,10 @@ component NowPlaying inherits Rectangle {
     in property <string> facts;
     private property <bool> loaded: Deck.track-id != "";
     private property <bool> inspectable: root.loaded && !Deck.auditioning;
-    private property <bool> by-mouse;
     height: root.title-height + root.gap + 18px;
     accessible-role: button;
-    accessible-label: "Show loaded track in the library";
+    accessible-label: !root.loaded ? "Nothing loaded" :
+        (Deck.auditioning ? "Preview, " : "") + Deck.title + ", " + Deck.artist + (root.inspectable ? ", show in the library" : "");
     accessible-enabled: root.inspectable;
     accessible-action-default => { if (root.inspectable) { Workspace.command("inspect-playing"); } }
     forward-focus: focus;
@@ -32,6 +33,7 @@ component NowPlaying inherits Rectangle {
         letter-spacing: root.tracking;
         vertical-alignment: center;
         overflow: elide;
+        accessible-role: none;
     }
     Text {
         y: root.title-height + root.gap;
@@ -43,15 +45,15 @@ component NowPlaying inherits Rectangle {
         font-size: root.artist-size;
         vertical-alignment: center;
         overflow: elide;
-        accessible-live-region: Deck.error ? assertive : off;
+        accessible-role: none;
     }
-    if focus.has-focus && !root.by-mouse : Rectangle {
+    if Deck.error && root.loaded : Announcer { text: Deck.message; accessible-live-region: assertive; }
+    if focus.has-focus && Focus.by-keys : Rectangle {
         x: -8px; y: -4px; width: parent.width + 16px; height: parent.height + 8px;
         border-radius: Theme.radius; border-width: 2px; border-color: Theme.focus;
     }
     focus := FocusScope {
         enabled: root.inspectable;
-        changed has-focus => { if (!self.has-focus) { root.by-mouse = false; } }
         key-pressed(event) => {
             if (event.text == " " || event.text == Key.Return) { Workspace.command("inspect-playing"); return accept; }
             return reject;
@@ -62,7 +64,7 @@ component NowPlaying inherits Rectangle {
         width: min(parent.width, title-text.preferred-width);
         enabled: root.inspectable;
         mouse-cursor: pointer;
-        clicked => { root.by-mouse = true; Workspace.command("inspect-playing"); }
+        clicked => { Workspace.command("inspect-playing"); }
         if root.inspectable : Tooltip { TipBody { text: "Show in the library  ⌘J"; } }
     }
 }
@@ -182,6 +184,8 @@ component Metric inherits Rectangle {
     in property <string> caption;
     in property <brush> tone: Theme.fg;
     in property <length> span: 100px;
+    // Read as one: "126.0 BPM", "1:04 of 5:12".
+    in property <string> reading: (root.value == "" ? "Unknown" : root.value) + " " + root.caption;
     width: root.span + (root.small ? 0px : 20px);
     Text {
         x: root.small ? 6px : 41px; y: (parent.height - 52px) / 2;
@@ -191,6 +195,7 @@ component Metric inherits Rectangle {
         font-size: root.small ? 22px : 30px;
         font-weight: 650;
         letter-spacing: root.small ? -0.5px : -0.9px;
+        accessible-label: root.reading;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -198,6 +203,7 @@ component Metric inherits Rectangle {
         x: root.small ? 6px : 41px; y: (parent.height - 52px) / 2 + 34px;
         width: parent.width - self.x; height: 18px;
         text: root.caption;
+        accessible-role: none;
         color: Theme.mark-text;
         font-size: 12px;
         vertical-alignment: center;
@@ -210,10 +216,11 @@ component PrepareButton inherits StageButton {
     callback prepare();
     icon: "prepare";
     label: root.brief ? "" : "Cues & grid";
-    description: Deck.preparation-open ? "Close track preparation" : "Prepare cues, beatgrid, and phrases";
-    tooltip: self.description;
+    description: "Prepare cues, beatgrid, and phrases";
+    tooltip: Deck.preparation-open ? "Close track preparation" : self.description;
     enabled: Deck.track-id != "" && !Deck.auditioning;
     selected: Deck.preparation-open; keyed: true;
+    checkable: true;
     clicked => { root.prepare(); }
 }
 
@@ -302,7 +309,7 @@ export component Stage inherits Rectangle {
 
     height: root.full ? 252px : root.compact ? 64px : 204px;
     clip: true;
-    accessible-role: groupbox;
+    accessible-role: region;
     accessible-label: "Loaded track";
 
     TouchArea {
@@ -312,13 +319,13 @@ export component Stage inherits Rectangle {
         double-clicked => { Workspace.toggle-maximize(); }
     }
     target := TrackDropZone {}
+    FocusEntry { region: 1; }
 
     CoverArt {
         x: Theme.gutter; y: root.compact ? 12px : 20px;
         width: root.art; height: root.art;
         cover: Deck.cover;
         has-cover: Deck.cover.width > 0;
-        accessible-role: none;
     }
 
     if root.full : NowPlaying {
@@ -367,7 +374,7 @@ export component Stage inherits Rectangle {
         if !root.compact : Transport {}
         if !root.compact : HorizontalLayout {
             if root.roomy : Metric { value: Deck.tempo; caption: "BPM"; span: 104px; }
-            if root.roomy : Metric { value: Deck.key-label; caption: Deck.key-name != "" ? Deck.key-name : "Key"; tone: Theme.key-ink; }
+            if root.roomy : Metric { value: Deck.key-label; reading: "Key " + (self.value == "" ? "unknown" : self.value + ", " + Deck.key-name); caption: Deck.key-name != "" ? Deck.key-name : "Key"; tone: Theme.key-ink; }
             Metric { small: root.width < 720px; span: self.small ? 62px : 100px; value: Deck.elapsed; caption: "of " + Deck.length; }
         }
     }
@@ -384,9 +391,10 @@ export component Stage inherits Rectangle {
         y: 12px; height: 40px;
         width: self.preferred-width;
         spacing: 12px;
-        if root.compact && root.loaded && root.width >= 900px : Text { text: Deck.tempo; color: Theme.fg; font-size: 14px; font-weight: 600; vertical-alignment: center; }
-        if root.compact && root.loaded && root.width >= 900px : Text { text: Deck.key-label; color: Theme.key-ink; font-size: 14px; font-weight: 650; vertical-alignment: center; }
+        if root.compact && root.loaded && root.width >= 900px : Text { accessible-label: Deck.tempo + " BPM"; text: Deck.tempo; color: Theme.fg; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+        if root.compact && root.loaded && root.width >= 900px : Text { accessible-label: "Key " + Deck.key-label; text: Deck.key-label; color: Theme.key-ink; font-size: 14px; font-weight: 650; vertical-alignment: center; }
         if root.compact && root.loaded : Text {
+            accessible-label: Deck.elapsed + " of " + Deck.length;
             text: Deck.elapsed + (root.width >= 760px ? " / " + Deck.length : "");
             color: Theme.stage-text; font-size: 12px; font-weight: 500; vertical-alignment: center;
         }

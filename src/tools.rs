@@ -14,6 +14,7 @@ pub const ACTIONS: &[&str] = &[
     "mixableTracks",
     "matchSetList",
     "saveMatchedPlaylist",
+    "matchTracklist",
 ];
 const RECIPE_FIELDS: &[&str] = &[
     "title", "artist", "album", "genre", "comment", "label", "remixer",
@@ -28,6 +29,19 @@ static WHEEL: LazyLock<Regex> =
 static NOTE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^([A-G])\s*(#|b|♯|♭|flat|sharp)?\s*(m|min|minor|maj|major)?$").unwrap());
 static REQUEST_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*\d+[.)]\s*").unwrap());
+/// What pasted tracklists put before a track: "1.", cue times, "w/" and separators.
+static TRACKLIST_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)^(?:\s+|\d{1,3}\s*[.)](?:\s+|$)",
+        r"|[\[(]?(?:\d{1,2}:)?\d{1,3}:\d{2}(?:[\])]|\b)|w/\s+|[-–—|•*]\s+)",
+    ))
+    .unwrap()
+});
+/// A number without a dot, as in "03 Artist - Title" or "7 - Artist - Title". Names start
+/// this way too ("03 Greedo", "311 - Amber"), so it only counts in a numbered list.
+static BARE_NUMBER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:0\d\s+|\d{1,3}\s+[-–—]\s+)(.*\s[-–—]\s.*)$").unwrap());
+const MAX_REQUESTS: usize = 300;
 
 fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
@@ -475,8 +489,8 @@ impl SearchText {
     }
 }
 
-fn request_lines(text: &str) -> Result<Vec<String>> {
-    const MAX_REQUESTS: usize = 300;
+/// The requests, and whether they came from the columns of a CSV.
+fn request_lines(text: &str) -> Result<(Vec<String>, bool)> {
     let plain_lines = || {
         let lines: Vec<_> = text
             .split([
@@ -492,7 +506,7 @@ fn request_lines(text: &str) -> Result<Vec<String>> {
             lines.len() <= MAX_REQUESTS,
             "Match up to 300 requests at a time."
         );
-        Ok(lines)
+        Ok((lines, false))
     };
     let mut reader = csv::ReaderBuilder::new()
         .flexible(true)
@@ -525,7 +539,7 @@ fn request_lines(text: &str) -> Result<Vec<String>> {
             );
         }
     }
-    Ok(requests)
+    Ok((requests, true))
 }
 
 fn match_set_list(tracks: &[Value], payload: &Value) -> Result<Value> {
@@ -534,9 +548,92 @@ fn match_set_list(tracks: &[Value], payload: &Value) -> Result<Value> {
         text.chars().count() <= 100_000,
         "The set list is too large."
     );
-    let lines = request_lines(&text)?;
+    Ok(match_lines(tracks, request_lines(&text)?.0))
+}
+
+/// The entry names of an M3U playlist: the EXTINF title, or else the file name.
+fn m3u_lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut named = false;
+    for line in text.lines().map(str::trim) {
+        if let Some(info) = line.strip_prefix("#EXTINF:") {
+            if let Some((_, name)) = info.split_once(',') {
+                named = !name.trim().is_empty();
+                if named {
+                    lines.push(name.trim());
+                }
+            }
+        } else if !line.is_empty() && !line.starts_with('#') {
+            if !named {
+                let file = line.rsplit(['/', '\\']).next().unwrap_or(line);
+                lines.push(file.rsplit_once('.').map_or(file, |(stem, _)| stem));
+            }
+            named = false;
+        }
+    }
+    lines
+}
+
+/// Like `matchSetList`, for a whole tracklist in playing order. Each result also keeps the
+/// `line` as given; `query` is what is left after the tracklist decoration.
+fn match_tracklist(tracks: &[Value], payload: &Value) -> Result<Value> {
+    let text = payload["text"].as_str().context("Paste a tracklist.")?;
+    ensure!(
+        text.chars().count() <= 100_000,
+        "The set list is too large."
+    );
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    if text.starts_with("#EXTM3U") || text.starts_with("#EXTINF:") {
+        let lines = m3u_lines(text);
+        ensure!(
+            lines.len() <= MAX_REQUESTS,
+            "Match up to 300 requests at a time."
+        );
+        let lines: Vec<_> = lines.into_iter().map(str::to_owned).collect();
+        return Ok(with_lines(match_lines(tracks, lines.clone()), lines));
+    }
+    let (lines, structured) = request_lines(text)?;
+    if structured {
+        return Ok(with_lines(match_lines(tracks, lines.clone()), lines));
+    }
+    let strip = |line: &str| {
+        let mut query = line;
+        while let Some(prefix) = TRACKLIST_PREFIX.find(query) {
+            query = &query[prefix.end()..];
+        }
+        query.trim().to_owned()
+    };
+    let (lines, mut queries): (Vec<_>, Vec<_>) = lines
+        .into_iter()
+        .filter_map(|line| {
+            let query = strip(&line);
+            (!query.is_empty()).then_some((line, query))
+        })
+        .unzip();
+    let numbered = queries
+        .iter()
+        .filter(|query| BARE_NUMBER.is_match(query))
+        .count();
+    if numbered > 1 && numbered * 2 >= queries.len() {
+        for query in &mut queries {
+            if let Some(parts) = BARE_NUMBER.captures(query) {
+                *query = strip(&parts[1]);
+            }
+        }
+    }
+    Ok(with_lines(match_lines(tracks, queries), lines))
+}
+
+fn with_lines(mut results: Value, lines: Vec<String>) -> Value {
+    for (result, line) in results.as_array_mut().into_iter().flatten().zip(lines) {
+        result["line"] = json!(line);
+    }
+    results
+}
+
+fn match_lines(tracks: &[Value], lines: Vec<String>) -> Value {
     if lines.is_empty() {
-        return Ok(json!([]));
+        return json!([]);
     }
     let mut catalog = Vec::new();
     let mut index: HashMap<_, Vec<usize>> = HashMap::new();
@@ -586,7 +683,7 @@ fn match_set_list(tracks: &[Value], payload: &Value) -> Result<Value> {
         let alternatives: Vec<_> = options.iter().skip(1).take(3).map(|(track, score)| json!({"track": track, "confidence": round(*score)})).collect();
         json!({"query": line, "track": options.first().map(|&(track, _)| track), "confidence": options.first().map(|&(_, score)| round(score)), "alternatives": alternatives})
     }).collect();
-    Ok(Value::Array(results))
+    Value::Array(results)
 }
 
 pub fn dispatch(library: &Library, action: &str, payload: &Value) -> Result<Value> {
@@ -604,7 +701,7 @@ pub fn dispatch(library: &Library, action: &str, payload: &Value) -> Result<Valu
             "createPlaylist",
             &json!({"name": payload["name"], "trackIds": payload["trackIds"]}),
         ),
-        "previewRecipe" | "mixableTracks" | "matchSetList" => {
+        "previewRecipe" | "mixableTracks" | "matchSetList" | "matchTracklist" => {
             let tracks = library.lightweight_tracks()?;
             if action == "previewRecipe" {
                 return recipe_preview(&tracks, payload);
@@ -620,10 +717,10 @@ pub fn dispatch(library: &Library, action: &str, payload: &Value) -> Result<Valu
                     )
                 })
                 .collect();
-            if action == "mixableTracks" {
-                mixable_tracks(&summary, payload)
-            } else {
-                match_set_list(&summary, payload)
+            match action {
+                "mixableTracks" => mixable_tracks(&summary, payload),
+                "matchTracklist" => match_tracklist(&summary, payload),
+                _ => match_set_list(&summary, payload),
             }
         }
         _ => bail!("Unknown library tool: {action}"),
@@ -659,14 +756,78 @@ mod tests {
         assert_eq!(matches[1]["confidence"].as_f64(), Some(1.));
         assert!(matches[2]["track"].is_null());
         assert_eq!(
-            request_lines("Artist,Title\r\n\"Dusk, Harbor\",\"Slow\r\nDance\"\r\n")?,
+            request_lines("Artist,Title\r\n\"Dusk, Harbor\",\"Slow\r\nDance\"\r\n")?.0,
             vec!["Dusk, Harbor - Slow\r\nDance"]
         );
         assert_eq!(
-            request_lines(&format!("Artist,Title\n{}", "A,B\n".repeat(300)))?.len(),
+            request_lines(&format!("Artist,Title\n{}", "A,B\n".repeat(300)))?
+                .0
+                .len(),
             300
         );
         assert!(request_lines(&format!("Artist,Title\n{}", "A,B\n".repeat(301))).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn strips_tracklist_decoration() -> Result<()> {
+        let queries = |text: &str| -> Result<Vec<String>> {
+            Ok(match_tracklist(&[], &json!({ "text": text }))?
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["query"].as_str().unwrap().to_owned())
+                .collect())
+        };
+        assert_eq!(
+            queries(
+                "1. Dusk - One\n02) [00:05:10] Dusk - Two\n12:34 Dusk - Three\n\
+                 [01:02:33] w/ Dusk - Four\n  w/ Dusk - Five\n(1:02) - Dusk - Six\n\n04.\n12:34\n"
+            )?,
+            ["One", "Two", "Three", "Four", "Five", "Six"]
+            .map(|title| format!("Dusk - {title}"))
+        );
+        assert_eq!(
+            queries("01 Dusk - One\n02 [05:10] Dusk - Two\n3 - Dusk - Three\nw/ Dusk - Four")?,
+            ["One", "Two", "Three", "Four"].map(|title| format!("Dusk - {title}"))
+        );
+        // Files with fields of their own are taken as they are.
+        assert_eq!(
+            queries("Artist,Title\n03 Greedo,Substance\n04 Limited,W/O You")?,
+            ["03 Greedo - Substance", "04 Limited - W/O You"]
+        );
+        assert_eq!(
+            queries("#EXTM3U\n#EXTINF:1,12:51 - The Strokes\na.mp3")?,
+            ["12:51 - The Strokes"]
+        );
+        // Numbers that are part of a name stay.
+        for name in [
+            "69 - Desire",
+            "311 - Amber",
+            "03 Greedo - Substance",
+            "w/o You - Live",
+            "12:51pm - Dusk",
+        ] {
+            assert_eq!(queries(name)?, [name]);
+            assert_eq!(queries(&format!("{name}\nDusk - One\nDusk - Two"))?[0], name);
+        }
+        assert_eq!(
+            queries("2 Unlimited - Get Ready\n808 State - Pacific\n1.5 Step - Go")?,
+            [
+                "2 Unlimited - Get Ready",
+                "808 State - Pacific",
+                "1.5 Step - Go"
+            ]
+        );
+        assert_eq!(
+            queries(
+                "\u{feff}#EXTM3U\r\n#EXTINF:301,Dusk - One\r\n/music/a.mp3\r\n\
+                 C:\\Music\\Dusk - Two.flac\r\n"
+            )?,
+            ["Dusk - One", "Dusk - Two"]
+        );
+        assert!(match_tracklist(&[], &json!({"text": 5})).is_err());
+        assert!(match_tracklist(&[], &json!({"text": "a\n".repeat(301)})).is_err());
         Ok(())
     }
 

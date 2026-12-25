@@ -2,6 +2,8 @@ mod analyze;
 mod bulk;
 mod commands;
 mod icons;
+#[cfg(debug_assertions)]
+mod keys;
 mod menus;
 mod markers;
 #[cfg(debug_assertions)]
@@ -9,6 +11,9 @@ mod playback;
 mod playlists;
 #[cfg(debug_assertions)]
 mod scale;
+#[cfg(debug_assertions)]
+mod set_steps;
+mod sets;
 #[cfg(debug_assertions)]
 mod smoke;
 
@@ -38,7 +43,7 @@ use super::{
     Workflows, Workspace,
     table::format_specs,
     workspace::{
-        Controller, Filters, array, choice_field, fold, manual, metadata_change, model, shown,
+        Controller, Filters, array, choice_field, fold, manual, metadata_change, model, refill, shown,
         string, text_field, title,
     },
 };
@@ -73,6 +78,10 @@ enum FormKind {
     Report,
     Shortcuts,
     ManageTags,
+    /// The tracks the new set starts with.
+    NewSet(Option<Vec<String>>),
+    /// The set's id, and its details when the form opened.
+    SetDetails(String, Value),
 }
 
 #[derive(Clone)]
@@ -278,7 +287,7 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
             spec.set_open(false);
             spec.set_loading(false);
             spec.set_image(slint::Image::default());
-            ui.invoke_focus_table();
+            ui.invoke_return_focus();
         }
     });
     let workspace = ui.global::<Workspace>();
@@ -512,7 +521,7 @@ impl Controller {
             }
             self.state().borrow_mut().form = None;
             ui.global::<Workspace>().set_form_title("".into());
-            ui.invoke_focus_table();
+            ui.invoke_return_focus();
         }
     }
 
@@ -582,7 +591,6 @@ impl Controller {
         if let Some(ui) = self.ui() {
             let view = ui.global::<Workspace>();
             view.set_inspector_open(false);
-            view.set_inspector_text_focused(false);
         }
     }
 
@@ -602,7 +610,7 @@ impl Controller {
     }
 
     /// The only way the right panel changes, so what it opens is always visible:
-    /// "mixes", "details", "queue", "dismiss" (back to its resting state) or "hide".
+    /// "mixes", "details", "queue", "set", "dismiss" (back to its resting state) or "hide".
     pub(super) fn show_panel(&self, panel: &str) {
         if !self.leave_tools() {
             return;
@@ -619,6 +627,8 @@ impl Controller {
             deck.invoke_toggle_queue();
         }
         view.set_mixes_open(panel == "mixes");
+        let sets = ui.global::<super::Sets>();
+        sets.set_shown(panel == "set" && !sets.get_open_id().is_empty());
         match panel {
             "details" => {
                 view.set_inspector_open(true);
@@ -654,6 +664,9 @@ impl Controller {
         ) && let Some(ui) = self.ui()
         {
             ui.global::<Workspace>().set_shelf("".into());
+        }
+        if self.set_builder_command(command, &ids, playlist.as_ref())? {
+            return Ok(());
         }
         match command {
             "shelf:prepare" | "shelf:cleanup" | "shelf:transfer" => {
@@ -1301,7 +1314,8 @@ impl Controller {
                     ));
                 }
                 this.form_error("");
-                ui.global::<Workspace>().set_managed_tags(model(rows));
+                let view = ui.global::<Workspace>();
+                view.set_managed_tags(refill(view.get_managed_tags(), rows));
             }
             Err(error) => this.notice(&format!("{error:#}"), true),
         });
@@ -1410,6 +1424,7 @@ impl Controller {
             }
             FormKind::Analyze(ids) => self.submit_analysis(&form, ids),
             FormKind::Compare(choices) => self.submit_comparison(&form, choices)?,
+            FormKind::NewSet(_) | FormKind::SetDetails(..) => self.submit_set_form(&form)?,
             FormKind::Commands(_) | FormKind::Report | FormKind::Shortcuts | FormKind::ManageTags => {
                 self.dismiss_form()
             }

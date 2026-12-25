@@ -1,5 +1,6 @@
 import { Theme } from "tokens.slint";
 import { VectorIcon } from "icons.slint";
+import { Focus, ChoiceKeys } from "focus.slint";
 export { Theme } from "tokens.slint";
 export { VectorIcon } from "icons.slint";
 export { TextField, Select } from "fields.slint";
@@ -12,7 +13,7 @@ export component TipBody inherits Rectangle {
     border-radius: Theme.radius-nav;
     HorizontalLayout {
         padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
-        Text { text: root.text; color: Theme.fg; font-size: 12px; vertical-alignment: center; }
+        Text { text: root.text; color: Theme.fg; font-size: 12px; vertical-alignment: center; accessible-role: none; }
     }
 }
 
@@ -69,6 +70,11 @@ export component ActionButton inherits Rectangle {
     in property <bool> selected;
     in property <bool> quiet;
     in property <bool> enabled: true;
+    // A button that switches something, and whether it is on.
+    in property <bool> checkable;
+    in property <bool> checked: root.selected;
+    // Off for a control the keyboard has another way to, so Tab passes it.
+    in property <bool> tab-stop: true;
     in property <bool> align-start;
     in property <length> icon-size: 14px;
     // Selected in the colour of the loaded track's key instead of plain white.
@@ -81,8 +87,7 @@ export component ActionButton inherits Rectangle {
     callback right-clicked(length, length);
     out property <bool> hovered: hit.has-hover;
     out property <bool> pressed: hit.pressed;
-    private property <bool> clicked-by-mouse;
-    private property <bool> keyboard-focus: focus.has-focus && !root.clicked-by-mouse;
+    out property <bool> keyboard-focus: focus.has-focus && Focus.by-keys;
     private property <brush> ink: root.danger ? Theme.danger :
         root.primary ? Theme.ink :
         root.selected && root.keyed ? Theme.key-text :
@@ -91,6 +96,8 @@ export component ActionButton inherits Rectangle {
     accessible-role: button;
     accessible-label: root.description;
     accessible-enabled: root.enabled;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checkable && root.checked;
     accessible-action-default => { if (root.enabled) { root.clicked(); } }
     min-width: row.preferred-width;
     horizontal-stretch: 0;
@@ -134,14 +141,14 @@ export component ActionButton inherits Rectangle {
             font-weight: 600;
             vertical-alignment: center;
             overflow: elide;
+            accessible-role: none;
         }
     }
 
     focus := FocusScope {
         enabled: root.enabled;
-        changed has-focus => { if (!self.has-focus) { root.clicked-by-mouse = false; } }
+        focus-on-tab-navigation: root.tab-stop;
         key-pressed(event) => {
-            root.clicked-by-mouse = false;
             if (event.text == " " || event.text == Key.Return) { root.clicked(); return accept; }
             return reject;
         }
@@ -149,7 +156,7 @@ export component ActionButton inherits Rectangle {
 
     hit := TouchArea {
         enabled: root.enabled;
-        clicked => { root.clicked-by-mouse = true; root.clicked(); }
+        clicked => { root.clicked(); }
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
                 root.right-clicked(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
@@ -177,6 +184,8 @@ export component Sheet inherits Rectangle {
 
 // Two to four mutually exclusive views of the same thing.
 export component Segments inherits Rectangle {
+    // What the choice is about, for VoiceOver.
+    in property <string> label;
     in property <[string]> labels;
     in property <int> current;
     callback chosen(int);
@@ -184,6 +193,11 @@ export component Segments inherits Rectangle {
     vertical-stretch: 0;
     border-radius: Theme.radius;
     background: Theme.surface;
+    accessible-role: tab-list;
+    accessible-label: root.label;
+    accessible-item-count: root.labels.length;
+    accessible-delegate-focus: root.current;
+    forward-focus: keys;
     // Equal shares, whatever the labels. A layout would add the spare width to each label's own.
     private property <length> share: (root.width - 2px) / max(1, root.labels.length);
     Rectangle {
@@ -191,17 +205,16 @@ export component Segments inherits Rectangle {
             x: 2px + index * root.share; y: 2px;
             width: root.share - 2px; height: parent.height - 4px;
             border-radius: Theme.radius-art;
-            border-width: focus.has-focus && !self.by-mouse ? 2px : 0px;
+            border-width: keys.ring && index == root.current ? 2px : 0px;
             border-color: Theme.focus;
-            private property <bool> by-mouse;
             background: index == root.current ? Theme.press : hit.has-hover ? Theme.hover : transparent;
             animate background { duration: Theme.quick; easing: ease; }
             accessible-role: tab;
             accessible-label: label;
             accessible-item-index: index;
+            accessible-item-selectable: true;
             accessible-item-selected: index == root.current;
             accessible-action-default => { root.chosen(index); }
-            forward-focus: focus;
             caption := Text {
                 width: 100%; height: 100%;
                 text: label;
@@ -210,17 +223,15 @@ export component Segments inherits Rectangle {
                 font-weight: 600;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+                accessible-role: none;
             }
-            focus := FocusScope {
-                key-pressed(event) => {
-                    if (event.text == " " || event.text == Key.Return) { root.chosen(index); return accept; }
-                    if (event.text == Key.LeftArrow && root.current > 0) { root.chosen(root.current - 1); return accept; }
-                    if (event.text == Key.RightArrow && root.current + 1 < root.labels.length) { root.chosen(root.current + 1); return accept; }
-                    return reject;
-                }
-            }
-            hit := TouchArea { clicked => { parent.by-mouse = true; root.chosen(index); } }
+            hit := TouchArea { clicked => { root.chosen(index); } }
         }
+    }
+    keys := ChoiceKeys {
+        count: root.labels.length;
+        current: root.current;
+        chosen(index) => { root.chosen(index); }
     }
 }
 
@@ -242,15 +253,13 @@ export component StyledSlider inherits Rectangle {
     accessible-value-maximum: root.maximum;
     accessible-value-step: root.step;
     accessible-value: round(root.fraction * 100) + "%";
-    accessible-action-increment => {
-        let next = clamp(root.value + root.step * 5, root.minimum, root.maximum);
-        root.value = next;
-        root.changed-value(next);
-    }
-    accessible-action-decrement => {
-        let next = clamp(root.value - root.step * 5, root.minimum, root.maximum);
-        root.value = next;
-        root.changed-value(next);
+    accessible-action-increment => { root.set(root.value + root.step * 5); }
+    accessible-action-decrement => { root.set(root.value - root.step * 5); }
+    accessible-action-set-value(value) => { if (value.is-float()) { root.set(value.to-float()); } }
+
+    function set(value: float) {
+        root.value = clamp(value, root.minimum, root.maximum);
+        root.changed-value(root.value);
     }
 
     function update-from(x: length) {
@@ -289,20 +298,17 @@ export component StyledSlider inherits Rectangle {
         background: Theme.accent;
     }
 
+    if keys.has-focus && Focus.by-keys : Rectangle {
+        x: -5px; width: parent.width + 10px;
+        border-radius: Theme.radius-nav; border-width: 2px; border-color: Theme.focus;
+    }
+
     keys := FocusScope {
         key-pressed(event) => {
-            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) {
-                let next = clamp(root.value - root.step * 5, root.minimum, root.maximum);
-                root.value = next;
-                root.changed-value(next);
-                return accept;
-            }
-            if (event.text == Key.RightArrow || event.text == Key.UpArrow) {
-                let next = clamp(root.value + root.step * 5, root.minimum, root.maximum);
-                root.value = next;
-                root.changed-value(next);
-                return accept;
-            }
+            // With a modifier the arrows belong to the deck.
+            if (event.modifiers.alt || event.modifiers.control || event.modifiers.meta) { return reject; }
+            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) { root.set(root.value - root.step * 5); return accept; }
+            if (event.text == Key.RightArrow || event.text == Key.UpArrow) { root.set(root.value + root.step * 5); return accept; }
             return reject;
         }
     }
@@ -340,8 +346,7 @@ export component StyledCheckBox inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
     callback toggled();
-    private property <bool> keyboard-focus: focus.has-focus && !root.clicked-by-mouse;
-    private property <bool> clicked-by-mouse;
+    private property <bool> keyboard-focus: focus.has-focus && Focus.by-keys;
 
     public function flip() {
         if (!root.enabled) { return; }
@@ -394,14 +399,13 @@ export component StyledCheckBox inherits Rectangle {
             font-size: 13px;
             vertical-alignment: center;
             overflow: elide;
+            accessible-role: none;
         }
     }
 
     focus := FocusScope {
         enabled: root.enabled;
-        changed has-focus => { if (!self.has-focus) { root.clicked-by-mouse = false; } }
         key-pressed(event) => {
-            root.clicked-by-mouse = false;
             if (event.text == " " || event.text == Key.Return) { root.flip(); return accept; }
             return reject;
         }
@@ -409,7 +413,7 @@ export component StyledCheckBox inherits Rectangle {
 
     hit := TouchArea {
         enabled: root.enabled;
-        clicked => { root.clicked-by-mouse = true; root.flip(); }
+        clicked => { root.flip(); }
     }
 }
 
@@ -439,6 +443,8 @@ export component KeyBadge inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
+        // Whatever the badge belongs to says the key.
+        accessible-role: none;
     }
 }
 
@@ -448,27 +454,27 @@ export component CoverArt inherits Rectangle {
     border-radius: Theme.radius-art;
     clip: true;
     background: Theme.well;
-    if root.has-cover : Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
+    if root.has-cover : Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; accessible-role: none; }
     if !root.has-cover : VinylSleeve { width: 100%; height: 100%; }
 }
 
-// One entry of an underlined tab row.
+// One entry of an underlined tab row. The row has the ChoiceKeys.
 export component UnderlineTab inherits Rectangle {
     in property <string> label;
     in property <bool> active;
     in property <int> index;
     in property <length> text-size: 13px;
     in property <string> description: root.label;
+    in property <bool> ring;
     callback chosen();
-    private property <bool> by-mouse;
     width: caption.preferred-width;
     horizontal-stretch: 0;
     accessible-role: tab;
     accessible-label: root.description;
     accessible-item-index: root.index;
+    accessible-item-selectable: true;
     accessible-item-selected: root.active;
     accessible-action-default => { root.chosen(); }
-    forward-focus: focus;
     caption := Text {
         width: 100%; height: 100%;
         text: root.label;
@@ -476,18 +482,12 @@ export component UnderlineTab inherits Rectangle {
         font-size: root.text-size;
         font-weight: 600;
         vertical-alignment: center;
+        accessible-role: none;
     }
     if root.active : Rectangle { y: parent.height - 2px; height: 2px; background: Theme.key-line; }
-    if focus.has-focus && !root.by-mouse : Rectangle {
+    if root.active && root.ring : Rectangle {
         x: -6px; y: (parent.height - 24px) / 2; width: parent.width + 12px; height: 24px;
         border-radius: Theme.radius-nav; border-width: 2px; border-color: Theme.focus;
     }
-    focus := FocusScope {
-        changed has-focus => { if (!self.has-focus) { root.by-mouse = false; } }
-        key-pressed(event) => {
-            if (event.text == " " || event.text == Key.Return) { root.chosen(); return accept; }
-            return reject;
-        }
-    }
-    hit := TouchArea { x: -7px; width: parent.width + 14px; clicked => { root.by-mouse = true; root.chosen(); } }
+    hit := TouchArea { x: -7px; width: parent.width + 14px; clicked => { root.chosen(); } }
 }

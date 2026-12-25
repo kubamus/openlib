@@ -1,11 +1,13 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, VectorIcon } from "theme.slint";
 import { Workspace, MenuOption } from "workspace-data.slint";
+import { Focus } from "focus.slint";
 
 component MenuRow inherits Rectangle {
     in property <MenuOption> option;
     in property <bool> first;
     in property <bool> lit;
+    in property <bool> expanded;
     callback hovered(length);
     callback chosen(length);
     private property <length> gap: root.first || !root.option.section ? 0px : root.option.heading == "" ? 9px : 6px;
@@ -20,6 +22,7 @@ component MenuRow inherits Rectangle {
         text: root.option.heading;
         color: Theme.faint; font-size: 11.5px; font-weight: 600;
         vertical-alignment: center; overflow: elide;
+        accessible-role: none;
     }
     body := Rectangle {
         y: root.lead; height: 28px;
@@ -27,9 +30,10 @@ component MenuRow inherits Rectangle {
         opacity: root.option.disabled ? 0.38 : 1;
         background: !root.lit || root.option.disabled ? transparent : root.option.danger ? #ff6e6426 : Theme.press;
         accessible-role: button;
-        accessible-label: root.option.label;
+        accessible-label: root.option.label + (root.option.shortcut == "" ? "" : ", " + root.option.shortcut);
         accessible-enabled: !root.option.disabled;
         accessible-expandable: root.option.opens;
+        accessible-expanded: root.option.opens && root.expanded;
         accessible-action-default => { root.chosen(root.top); }
         VectorIcon {
             x: 10px; y: 7px; size: 14px;
@@ -41,6 +45,7 @@ component MenuRow inherits Rectangle {
             text: root.option.label;
             color: root.ink; font-size: 13px; font-weight: 500;
             vertical-alignment: center; overflow: elide;
+            accessible-role: none;
         }
         note := Text {
             visible: root.option.shortcut != "";
@@ -48,6 +53,7 @@ component MenuRow inherits Rectangle {
             text: root.option.shortcut;
             color: Theme.faint; font-size: 12px;
             vertical-alignment: center;
+            accessible-role: none;
         }
         if root.option.opens : VectorIcon {
             x: parent.width - 21px; y: 8px; size: 12px;
@@ -65,6 +71,7 @@ component MenuCard inherits Rectangle {
     in property <[MenuOption]> options;
     in property <string> title;
     in property <int> active;
+    in property <bool> expanded;
     callback hovered(int, length);
     callback chosen(int, length);
     height: min(rows.preferred-height, root.room);
@@ -92,12 +99,14 @@ component MenuCard inherits Rectangle {
                     text: root.title;
                     color: Theme.muted; font-size: 12px; font-weight: 600;
                     vertical-alignment: center; overflow: elide;
+                    accessible-role: none;
                 }
             }
             for option[index] in root.options : MenuRow {
                 option: option;
                 first: index == 0;
                 lit: index == root.active;
+                expanded: root.expanded;
                 hovered(top) => { root.hovered(index, top); }
                 chosen(top) => { root.chosen(index, top); }
                 changed lit => { if (self.lit) { root.hovered(-1, self.top); } }
@@ -110,7 +119,7 @@ component MenuCard inherits Rectangle {
 export component AppMenu inherits Rectangle {
     in property <length> viewport-width;
     in property <length> viewport-height;
-    private property <int> active: Workspace.menu-at-pointer ? -1 : 0;
+    private property <int> active: -1;
     private property <int> sub-active: -1;
     private property <bool> sub-open;
     private property <bool> in-sub;
@@ -123,8 +132,15 @@ export component AppMenu inherits Rectangle {
     background: transparent;
     accessible-role: groupbox;
     accessible-label: Workspace.menu-title;
+    // The rows of the submenu follow those of the menu.
+    accessible-delegate-focus: root.in-sub ? Workspace.menu-items.length + root.sub-active : root.active;
 
-    init => { keys.focus(); }
+    init => {
+        // Under the pointer nothing is chosen until it moves.
+        if (!Workspace.menu-at-pointer || Focus.by-keys) { root.active = Workspace.menu-step(false, -1, 1); }
+        Focus.remember();
+        keys.focus();
+    }
 
     function open-sub(top: length) {
         root.sub-top = top;
@@ -164,13 +180,14 @@ export component AppMenu inherits Rectangle {
                 if (root.in-sub) { root.close-sub(); } else { Workspace.close-menu(); }
                 return accept;
             }
-            if (event.text == Key.DownArrow || event.text == Key.UpArrow) {
-                let step = event.text == Key.UpArrow ? -1 : 1;
+            let edge = event.text == Key.Home || event.text == Key.End;
+            if (event.text == Key.DownArrow || event.text == Key.UpArrow || edge) {
+                let step = event.text == Key.UpArrow || event.text == Key.End ? -1 : 1;
                 if (root.in-sub) {
-                    root.sub-active = Workspace.menu-step(true, root.sub-active, step);
+                    root.sub-active = Workspace.menu-step(true, edge ? -1 : root.sub-active, step);
                 } else {
                     root.close-sub();
-                    root.active = Workspace.menu-step(false, root.active, step);
+                    root.active = Workspace.menu-step(false, edge ? -1 : root.active, step);
                 }
                 return accept;
             }
@@ -201,6 +218,7 @@ export component AppMenu inherits Rectangle {
             // Under a button, the button already says what the menu is for.
             title: Workspace.menu-at-pointer ? Workspace.menu-title : "";
             active: root.active;
+            expanded: root.sub-open;
             hovered(index, top) => {
                 root.active-top = top;
                 if (index < 0) { return; }

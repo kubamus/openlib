@@ -1,0 +1,687 @@
+import { ListView } from "std-widgets.slint";
+import { ActionButton, IconButton, Theme, VectorIcon, KeyBadge, CoverArt, TextField, TipBody } from "theme.slint";
+import { Workspace } from "workspace-data.slint";
+import { TableLayout } from "table-layout.slint";
+import { Focus, FocusEntry, Announcer } from "focus.slint";
+
+export struct SetRow {
+    id: string,
+    name: string,
+    detail: string,
+    length: string,
+}
+
+// A slot, or a track on the Maybe shelf.
+export struct SetSlot {
+    id: string,
+    track-id: string,
+    // 0 a track, 1 nothing yet, 2 a track the library no longer has.
+    kind: int,
+    title: string,
+    detail: string,
+    bpm: string,
+    key: string,
+    cover: image,
+    has-cover: bool,
+    // How the slot before it goes into this one: 0 not known, 1 smooth, 2 workable, 3 weak.
+    join: string,
+    rating: int,
+    target: bool,
+    // The whole row in words, with its number and the way into it.
+    spoken: string,
+}
+
+// The set builder. The logic is in src/desktop/sets.rs.
+export global Sets {
+    in property <[SetRow]> rows;
+    in property <int> total;
+    in-out property <string> query;
+    callback search(string);
+    callback row-command(string, string);
+
+    // The open set. Without one `open-id` is empty.
+    in-out property <string> open-id;
+    in-out property <bool> shown;
+    in property <string> name;
+    in property <string> length;
+    in property <string> unknown-length;
+    in property <[SetSlot]> slots;
+    in property <[SetSlot]> maybe;
+    in property <int> weak;
+    in-out property <int> marked: -1;
+    in property <string> weak-note;
+    // Where the next track goes, as in "to slot 3". Follows "Add".
+    in property <string> add-hint;
+    in property <string> undo;
+    in property <string> redo;
+    in-out property <int> cursor;
+    in-out property <int> maybe-cursor;
+    in-out property <bool> maybe-open;
+    callback command(string);
+    callback slot-command(string, string);
+    callback maybe-command(string, string);
+    callback add(string);
+    callback next-weak();
+    callback viewport(int);
+    // Whether ⌘Z means the set, given that it shows and that the keyboard is in it.
+    callback takes-undo(bool, bool) -> bool;
+    callback step(bool, bool);
+
+    pure callback drag-slot(string) -> data-transfer;
+    pure callback drag-maybe(string) -> data-transfer;
+    // Over a slot: -1 no, 0 before it, 1 on it, 2 after it.
+    callback drop-zone(int, float, data-transfer) -> int;
+    callback drop-on-slot(int, float, data-transfer);
+    callback can-drop-at-end(data-transfer) -> bool;
+    callback drop-at-end(data-transfer);
+    callback can-drop-on-maybe(data-transfer) -> bool;
+    callback drop-on-maybe(data-transfer);
+}
+
+component SlotRow inherits Rectangle {
+    in property <SetSlot> slot;
+    in property <int> index;
+    // The keyboard is on this row.
+    in property <bool> current;
+    callback reached();
+    private property <int> zone;
+    private property <bool> pointed: hover.has-hover || play.hovered || more.hovered || remove.hovered;
+    private property <bool> active: root.pointed || root.current;
+    private property <string> called: root.slot.title == "" ? "slot \{root.index + 1}" : root.slot.title;
+    height: 66px;
+    accessible-role: list-item;
+    accessible-label: root.slot.spoken;
+    accessible-item-index: root.index;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.slot.target;
+    accessible-action-default => { Sets.slot-command(root.slot.id, "target"); }
+    function menu(x: length, y: length) {
+        Sets.cursor = root.index;
+        Workspace.open-context-menu("slot", root.slot.id, root.index, x, y);
+    }
+    // VoiceOver puts the keyboard on a row; it belongs to the list.
+    FocusScope {
+        width: 0px; height: 0px;
+        focus-on-tab-navigation: false;
+        changed has-focus => { if (self.has-focus) { root.reached(); } }
+    }
+
+    // The way in from the slot before. A weak one has a mark and is set in white and bold.
+    if root.index > 0 : Rectangle {
+        height: 20px; y: 0px;
+        if root.index == Sets.marked : Rectangle {
+            x: 60px; width: parent.width - 70px;
+            border-radius: Theme.radius-nav;
+            background: Theme.press;
+        }
+        if root.slot.rating == 3 : VectorIcon { x: 66px; y: 4px; size: 12px; name: "alert"; tint: Theme.fg; }
+        Text {
+            x: 84px; width: parent.width - self.x - 14px; height: 100%;
+            accessible-role: none;
+            text: root.slot.join;
+            color: root.slot.rating == 3 ? Theme.fg : root.slot.rating == 2 ? Theme.muted : Theme.faint;
+            font-size: 12px; font-weight: root.slot.rating == 3 ? 650 : 450;
+            vertical-alignment: center; overflow: elide;
+        }
+    }
+    body := Rectangle {
+        y: 20px; height: 46px;
+        Rectangle {
+            x: 6px; width: parent.width - 12px;
+            border-radius: Theme.radius;
+            background: target.has-drag && root.zone == 1 ? Theme.key-fill : root.slot.target ? Theme.selection : root.pointed ? Theme.hover : transparent;
+            border-width: root.current ? 2px : root.slot.target ? 1px : 0px;
+            border-color: root.current ? Theme.focus : Theme.line-hi;
+        }
+        DragArea {
+            allow-move: true;
+            data: Sets.drag-slot(root.slot.id);
+            hover := TouchArea {
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                        root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
+                }
+                clicked => { root.reached(); Sets.slot-command(root.slot.id, "target"); }
+                double-clicked => { Sets.slot-command(root.slot.id, "play"); }
+            }
+        }
+        VectorIcon { visible: root.pointed; name: "grip"; size: 14px; tint: Theme.muted; x: 16px; y: 16px; }
+        Text {
+            visible: !root.pointed;
+            x: 8px; width: 30px; height: 100%;
+            accessible-role: none; text: root.index + 1;
+            color: root.slot.target ? Theme.fg : Theme.faint;
+            font-size: 12px; font-weight: root.slot.target ? 650 : 450;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+        if root.slot.kind == 0 : CoverArt { x: 42px; y: 6px; width: 34px; height: 34px; cover: root.slot.cover; has-cover: root.slot.has-cover; }
+        // A gap: an outline where the cover will be.
+        if root.slot.kind != 0 : Rectangle {
+            x: 42px; y: 6px; width: 34px; height: 34px;
+            border-radius: Theme.radius-art; border-width: 1px; border-color: Theme.line-hi;
+            VectorIcon { x: 10px; y: 10px; name: root.slot.kind == 1 ? "plus" : "alert"; size: 14px; tint: Theme.muted; }
+        }
+        Text {
+            x: 84px; y: root.slot.detail == "" ? 14px : 6px; width: parent.width - self.x - 74px; height: 18px;
+            accessible-role: none; text: root.slot.title;
+            color: root.slot.kind == 0 ? Theme.fg : Theme.muted;
+            font-size: 13.5px; font-weight: root.slot.kind == 1 ? 500 : 600; vertical-alignment: center; overflow: elide;
+        }
+        Text {
+            x: 84px; y: 24px; width: parent.width - self.x - 74px; height: 16px;
+            accessible-role: none; text: root.slot.detail; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
+        }
+        if !root.active && root.slot.kind == 0 : Text {
+            x: parent.width - 70px; y: 3px; width: 56px; height: 18px;
+            accessible-role: none; text: root.slot.bpm; color: Theme.fg; font-size: 13px; font-weight: 600;
+            horizontal-alignment: right; vertical-alignment: center;
+        }
+        if !root.active && root.slot.key != "" && root.slot.key != "—" : KeyBadge {
+            x: parent.width - self.width - 14px; y: 24px; width: 34px; height: 18px;
+            key: root.slot.key; tint: TableLayout.key-color(root.slot.key);
+        }
+        // Transparent instead of hidden, so assistive technology always finds them.
+        play := IconButton {
+            visible: root.slot.kind == 0;
+            x: 44px; y: 8px; width: 30px; height: 30px; horizontal-padding: 0px;
+            opacity: root.active ? 1 : 0;
+            icon: "play"; icon-size: 14px;
+            background: Theme.art-scrim;
+            tab-stop: false;
+            description: "Play " + root.called;
+            clicked => { Sets.slot-command(root.slot.id, "play"); }
+            right-clicked(x, y) => { root.menu(x, y); }
+        }
+        more := IconButton {
+            x: parent.width - 66px; y: 8px; width: 28px; height: 30px; horizontal-padding: 0px;
+            opacity: root.active ? 1 : 0;
+            icon: "more"; icon-size: 14px; quiet: true; tab-stop: false;
+            description: "Actions for " + root.called; tooltip: "More";
+            clicked => { root.menu(self.absolute-position.x, self.absolute-position.y + self.height + 2px); }
+            right-clicked(x, y) => { root.menu(x, y); }
+        }
+        remove := IconButton {
+            x: parent.width - 38px; y: 8px; width: 28px; height: 30px; horizontal-padding: 0px;
+            opacity: root.active ? 1 : 0;
+            icon: "close"; icon-size: 13px; quiet: true; tab-stop: false;
+            description: "Remove " + root.called + " from the set"; tooltip: "Remove slot";
+            clicked => { Sets.slot-command(root.slot.id, "remove"); }
+            right-clicked(x, y) => { root.menu(x, y); }
+        }
+    }
+    // Between two slots, whichever of them the pointer is over.
+    if target.has-drag && root.zone != 1 : Rectangle {
+        x: 12px; width: parent.width - 24px;
+        y: root.zone == 0 ? 0px : 64px; height: 2px;
+        background: Theme.accent;
+    }
+    target := DropArea {
+        can-drop(event) => {
+            root.zone = Sets.drop-zone(root.index, event.position.y / 1px, event.data);
+            return root.zone >= 0 ? DragAction.move : DragAction.none;
+        }
+        dropped(event) => {
+            Sets.drop-on-slot(root.index, event.position.y / 1px, event.data);
+            return DragAction.move;
+        }
+    }
+}
+
+component SlotList inherits Rectangle {
+    background: end.has-drag ? Theme.hover : transparent;
+    forward-focus: keys;
+    // Under and around the slots: after the last one.
+    end := DropArea {
+        can-drop(event) => { return Sets.can-drop-at-end(event.data) ? DragAction.move : DragAction.none; }
+        dropped(event) => { Sets.drop-at-end(event.data); return DragAction.move; }
+    }
+    if end.has-drag && Sets.slots.length > 0 : Rectangle {
+        x: 12px; width: parent.width - 24px; height: 2px;
+        y: min(parent.height - 2px, rows.content-y + Sets.slots.length * 66px + 6px);
+        background: Theme.accent;
+    }
+    if Sets.slots.length == 0 : VerticalLayout {
+        padding: 18px; padding-top: 20px;
+        spacing: 4px;
+        alignment: start;
+        Text { text: "Nothing in this set yet"; color: Theme.fg; font-size: 13.5px; font-weight: 600; }
+        Text {
+            text: "Drag tracks here, or point at a track in the table and choose its plus. An empty slot keeps a place for something you have yet to find.";
+            color: Theme.muted; font-size: 12.5px; wrap: word-wrap;
+        }
+        HorizontalLayout {
+            padding-top: 10px; alignment: start;
+            ActionButton { icon: "plus"; label: "Add an empty slot"; clicked => { Sets.command("add-empty"); } }
+        }
+    }
+    // One stop. The keys work on the slot at the cursor.
+    keys := FocusScope {
+        enabled: Sets.slots.length > 0;
+        private property <int> last: Sets.slots.length - 1;
+        private property <int> cursor: Sets.cursor;
+        private property <int> first: max(0, floor(-rows.content-y / 66px));
+        // The list only grows at its next layout, and scrolls no further than it is tall.
+        private property <bool> too-short;
+        private property <length> tall: rows.content-height;
+        changed cursor => { self.too-short = rows.content-height < Sets.slots.length * 66px; self.reveal(); }
+        changed tall => { if (self.too-short) { self.too-short = false; self.reveal(); } }
+        changed has-focus => { if (self.has-focus && Focus.by-keys) { self.reveal(); } }
+        changed first => { Sets.viewport(self.first); }
+        accessible-role: AccessibleRole.list;
+        accessible-label: "Slots of " + Sets.name;
+        accessible-item-count: Sets.slots.length;
+        accessible-delegate-focus: Focus.row-in-view(Sets.cursor, rows.content-y, rows.visible-height, 66px);
+        function reveal() {
+            if (Sets.cursor * 66px < -rows.content-y) { rows.content-y = -Sets.cursor * 66px; }
+            else if ((Sets.cursor + 1) * 66px > rows.visible-height - rows.content-y) { rows.content-y = min(0px, rows.visible-height - (Sets.cursor + 1) * 66px); }
+        }
+        function go(to: int) {
+            Sets.cursor = clamp(to, 0, max(0, self.last));
+            self.reveal();
+        }
+        function act(action: string) {
+            self.reveal();
+            Sets.slot-command(Sets.slots[Sets.cursor].id, action);
+        }
+        key-pressed(event) => {
+            if (Focus.asks-menu(event.text, event.modifiers.shift, event.modifiers.meta)) {
+                self.reveal();
+                Workspace.open-context-menu("slot", Sets.slots[Sets.cursor].id, Sets.cursor, self.absolute-position.x + 84px,
+                    self.absolute-position.y + rows.content-y + (Sets.cursor + 1) * 66px - 4px);
+                return accept;
+            }
+            if (event.modifiers.control || event.modifiers.meta) { return reject; }
+            if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                let up = event.text == Key.UpArrow;
+                // The cursor goes along once the slot has moved.
+                if (event.modifiers.alt) { self.act(up ? "up" : "down"); } else { self.go(Sets.cursor + (up ? -1 : 1)); }
+                return accept;
+            }
+            if (event.modifiers.alt) { return reject; }
+            if (event.text == Key.Home || event.text == Key.End) { self.go(event.text == Key.Home ? 0 : self.last); return accept; }
+            if (event.text == Key.Return) { if (!event.repeat) { self.act("target"); } return accept; }
+            if (event.text == Key.Backspace || event.text == Key.Delete) { self.act("remove"); return accept; }
+            if ((event.text == "m" || event.text == "M") && !event.repeat) { self.act("maybe"); return accept; }
+            return reject;
+        }
+        rows := ListView {
+            accessible-role: none;
+            for slot[index] in Sets.slots : SlotRow {
+                slot: slot; index: index;
+                current: index == Sets.cursor && keys.has-focus && Focus.by-keys;
+                reached => { Sets.cursor = index; keys.focus(); }
+            }
+        }
+    }
+}
+
+component MaybeRow inherits Rectangle {
+    in property <SetSlot> slot;
+    in property <int> index;
+    in property <bool> current;
+    callback reached();
+    private property <bool> pointed: hover.has-hover || back.hovered || remove.hovered;
+    private property <bool> active: root.pointed || root.current;
+    height: 46px;
+    accessible-role: list-item;
+    accessible-label: root.slot.spoken;
+    accessible-item-index: root.index;
+    accessible-action-default => { Sets.maybe-command(root.slot.track-id, "back"); }
+    function menu(x: length, y: length) {
+        Sets.maybe-cursor = root.index;
+        Workspace.open-context-menu("maybe", root.slot.track-id, root.index, x, y);
+    }
+    Rectangle {
+        x: 6px; width: parent.width - 12px;
+        border-radius: Theme.radius;
+        background: root.pointed ? Theme.hover : transparent;
+        border-width: root.current ? 2px : 0px; border-color: Theme.focus;
+    }
+    FocusScope {
+        width: 0px; height: 0px;
+        focus-on-tab-navigation: false;
+        changed has-focus => { if (self.has-focus) { root.reached(); } }
+    }
+    DragArea {
+        allow-move: true;
+        data: Sets.drag-maybe(root.slot.track-id);
+        hover := TouchArea {
+            clicked => { root.reached(); }
+            double-clicked => { Sets.maybe-command(root.slot.track-id, "play"); }
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+    }
+    VectorIcon { visible: root.pointed; name: "grip"; size: 14px; tint: Theme.muted; x: 16px; y: 16px; }
+    CoverArt { x: 42px; y: 6px; width: 34px; height: 34px; cover: root.slot.cover; has-cover: root.slot.has-cover; }
+    Text {
+        x: 84px; y: root.slot.detail == "" ? 14px : 6px; width: parent.width - self.x - 74px; height: 18px;
+        accessible-role: none; text: root.slot.title; color: root.slot.kind == 0 ? Theme.fg : Theme.muted;
+        font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
+    }
+    Text {
+        x: 84px; y: 24px; width: parent.width - self.x - 74px; height: 16px;
+        accessible-role: none; text: root.slot.detail; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
+    }
+    if !root.active && root.slot.kind == 0 : Text {
+        x: parent.width - 70px; y: 3px; width: 56px; height: 18px;
+        accessible-role: none; text: root.slot.bpm; color: Theme.fg; font-size: 13px; font-weight: 600;
+        horizontal-alignment: right; vertical-alignment: center;
+    }
+    if !root.active && root.slot.key != "" && root.slot.key != "—" : KeyBadge {
+        x: parent.width - self.width - 14px; y: 24px; width: 34px; height: 18px;
+        key: root.slot.key; tint: TableLayout.key-color(root.slot.key);
+    }
+    back := IconButton {
+        x: parent.width - 66px; y: 8px; width: 28px; height: 30px; horizontal-padding: 0px;
+        opacity: root.active ? 1 : 0;
+        icon: "arrow-up"; icon-size: 13px; quiet: true; tab-stop: false;
+        description: "Put " + root.slot.title + " back in the set"; tooltip: "Put back in the set";
+        clicked => { Sets.maybe-command(root.slot.track-id, "back"); }
+        right-clicked(x, y) => { root.menu(x, y); }
+    }
+    remove := IconButton {
+        x: parent.width - 38px; y: 8px; width: 28px; height: 30px; horizontal-padding: 0px;
+        opacity: root.active ? 1 : 0;
+        icon: "close"; icon-size: 13px; quiet: true; tab-stop: false;
+        description: "Remove " + root.slot.title + " from Maybe"; tooltip: "Remove from Maybe";
+        clicked => { Sets.maybe-command(root.slot.track-id, "remove"); }
+        right-clicked(x, y) => { root.menu(x, y); }
+    }
+}
+
+// Tracks that may still find a place. The bar never moves, so there is always somewhere to drop one.
+component MaybeShelf inherits Rectangle {
+    in property <length> room;
+    private property <int> count: Sets.maybe.length;
+    private property <bool> open: Sets.maybe-open && root.count > 0;
+    private property <string> label: root.count == 0 ? "Maybe" : root.count == 1 ? "Maybe, 1 track" : "Maybe, \{root.count} tracks";
+    height: 38px + (root.open ? min(root.count * 46px + 6px, max(98px, root.room)) : 0px);
+    background: drop.has-drag ? Theme.key-fill : Theme.surface;
+    clip: true;
+    drop := DropArea {
+        can-drop(event) => { return Sets.can-drop-on-maybe(event.data) ? DragAction.move : DragAction.none; }
+        dropped(event) => { Sets.drop-on-maybe(event.data); return DragAction.move; }
+    }
+    head := Rectangle {
+        y: 0px; height: 38px;
+        accessible-role: button;
+        accessible-label: root.label;
+        accessible-description: root.count == 0 ? "Tracks you are not sure about wait here" : "";
+        accessible-enabled: root.count > 0;
+        accessible-expandable: true;
+        accessible-expanded: root.open;
+        accessible-action-default => { self.flip(); }
+        accessible-action-expand => { self.flip(); }
+        function flip() { if (root.count > 0) { Sets.maybe-open = !Sets.maybe-open; } }
+        if head-focus.has-focus && Focus.by-keys : Rectangle {
+            x: 6px; y: 4px; width: parent.width - 12px; height: parent.height - 8px;
+            border-radius: Theme.radius; border-width: 2px; border-color: Theme.focus;
+        }
+        head-focus := FocusScope {
+            enabled: root.count > 0;
+            key-pressed(event) => {
+                if (event.text == " " || event.text == Key.Return) { head.flip(); return accept; }
+                return reject;
+            }
+        }
+        head-hit := TouchArea { enabled: root.count > 0; clicked => { head.flip(); } }
+        Text {
+            x: 18px; height: 100%; width: root.count == 0 ? 50px : parent.width - 60px;
+            accessible-role: none; text: root.label;
+            color: root.count == 0 ? Theme.muted : Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center;
+        }
+        if root.count == 0 : Text {
+            x: 70px; height: 100%; width: parent.width - 84px;
+            accessible-role: none; text: "Drop tracks you are not sure about";
+            color: Theme.faint; font-size: 12px; vertical-alignment: center; overflow: elide;
+        }
+        if root.count > 0 : VectorIcon { x: parent.width - 30px; y: 13px; size: 12px; name: root.open ? "chevron-down" : "chevron-right"; tint: Theme.muted; }
+    }
+    if root.open : keys := FocusScope {
+        y: 38px; height: root.height - 38px;
+        private property <int> last: root.count - 1;
+        changed last => { Sets.maybe-cursor = clamp(Sets.maybe-cursor, 0, max(0, self.last)); }
+        changed has-focus => { if (self.has-focus && Focus.by-keys) { self.reveal(); } }
+        accessible-role: AccessibleRole.list;
+        accessible-label: "Maybe";
+        accessible-item-count: root.count;
+        accessible-delegate-focus: Focus.row-in-view(Sets.maybe-cursor, rows.content-y, rows.visible-height, 46px);
+        function go(to: int) {
+            Sets.maybe-cursor = clamp(to, 0, self.last);
+            self.reveal();
+        }
+        function reveal() {
+            if (Sets.maybe-cursor * 46px < -rows.content-y) { rows.content-y = -Sets.maybe-cursor * 46px; }
+            else if ((Sets.maybe-cursor + 1) * 46px > rows.visible-height - rows.content-y) { rows.content-y = rows.visible-height - (Sets.maybe-cursor + 1) * 46px; }
+        }
+        function act(action: string) {
+            self.reveal();
+            Sets.maybe-command(Sets.maybe[Sets.maybe-cursor].track-id, action);
+        }
+        key-pressed(event) => {
+            if (Focus.asks-menu(event.text, event.modifiers.shift, event.modifiers.meta)) {
+                self.reveal();
+                Workspace.open-context-menu("maybe", Sets.maybe[Sets.maybe-cursor].track-id, Sets.maybe-cursor, self.absolute-position.x + 84px,
+                    self.absolute-position.y + rows.content-y + (Sets.maybe-cursor + 1) * 46px - 4px);
+                return accept;
+            }
+            if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) { return reject; }
+            if (event.text == Key.UpArrow || event.text == Key.DownArrow) { self.go(Sets.maybe-cursor + (event.text == Key.UpArrow ? -1 : 1)); return accept; }
+            if (event.text == Key.Home || event.text == Key.End) { self.go(event.text == Key.Home ? 0 : self.last); return accept; }
+            if (event.text == Key.Return || event.text == "m" || event.text == "M") { if (!event.repeat) { self.act("back"); } return accept; }
+            if (event.text == Key.Backspace || event.text == Key.Delete) { self.act("remove"); return accept; }
+            return reject;
+        }
+        rows := ListView {
+            accessible-role: none;
+            for slot[index] in Sets.maybe : MaybeRow {
+                slot: slot; index: index;
+                current: index == Sets.maybe-cursor && keys.has-focus && Focus.by-keys;
+                reached => { Sets.maybe-cursor = index; keys.focus(); }
+            }
+        }
+    }
+}
+
+// The open set, in the side panel.
+export component SetPanel inherits Rectangle {
+    Text {
+        x: 18px; y: 4px; width: parent.width - 18px - 112px; height: 28px;
+        text: Sets.name; color: Theme.fg; font-size: 15px; font-weight: 650;
+        vertical-alignment: center; overflow: elide;
+        accessible-role: text; accessible-label: "Set, " + Sets.name;
+    }
+    HorizontalLayout {
+        x: parent.width - self.width - 12px; y: 4px;
+        width: self.preferred-width; height: 30px;
+        IconButton {
+            icon: "undo"; icon-size: 15px; width: 30px; horizontal-padding: 0px; quiet: true;
+            enabled: Sets.undo != "";
+            description: Sets.undo == "" ? "Undo" : "Undo " + Sets.undo;
+            tooltip: Sets.undo == "" ? "" : "Undo " + Sets.undo;
+            clicked => { Sets.command("undo"); }
+        }
+        IconButton {
+            icon: "redo"; icon-size: 15px; width: 30px; horizontal-padding: 0px; quiet: true;
+            enabled: Sets.redo != "";
+            description: Sets.redo == "" ? "Redo" : "Redo " + Sets.redo;
+            tooltip: Sets.redo == "" ? "" : "Redo " + Sets.redo;
+            clicked => { Sets.command("redo"); }
+        }
+        set-more := IconButton {
+            icon: "more"; icon-size: 15px; width: 30px; horizontal-padding: 0px; quiet: true;
+            description: "Set actions"; tooltip: "Set actions";
+            clicked => { Workspace.open-context-menu("open-set", "", 0, set-more.absolute-position.x, set-more.absolute-position.y + set-more.height + 4px); }
+        }
+    }
+    Text {
+        x: 18px; y: 32px; width: parent.width - 36px; height: 20px;
+        text: Sets.length + (Sets.unknown-length == "" ? "" : " · " + Sets.unknown-length);
+        color: Theme.muted; font-size: 12.5px; vertical-alignment: center; overflow: elide;
+    }
+    // The line keeps its place when the last weak transition is gone.
+    if Sets.weak == 0 && Sets.slots.length > 1 : Text {
+        x: 18px; y: 54px; width: parent.width - 36px; height: 26px;
+        text: "No weak transitions"; color: Theme.faint; font-size: 12.5px; vertical-alignment: center;
+    }
+    if Sets.weak > 0 : ActionButton {
+        x: 10px; y: 54px; width: self.preferred-width; height: 26px;
+        min-height: 26px; max-height: 26px;
+        icon: "alert"; icon-size: 13px; quiet: true; horizontal-padding: 8px;
+        icon-tint: Theme.fg;
+        label: Sets.weak == 1 ? "1 weak transition" : "\{Sets.weak} weak transitions";
+        description: self.label + ", go to the next";
+        tooltip: "Go to the next one";
+        clicked => { Sets.next-weak(); }
+    }
+    if Sets.weak-note != "" : Announcer { text: Sets.weak-note; }
+    SlotList { y: 82px; height: parent.height - self.y - shelf.height; }
+    shelf := MaybeShelf { y: parent.height - self.height; room: root.height * 0.4; }
+}
+
+component PageRow inherits Rectangle {
+    in property <SetRow> set;
+    in property <int> index;
+    in property <bool> current;
+    callback reached();
+    private property <bool> pointed: hit.has-hover || more.hovered;
+    height: 56px;
+    accessible-role: list-item;
+    accessible-label: root.set.name + ", " + root.set.detail + (root.set.length == "" ? "" : ", " + root.set.length) + (root.set.id == Sets.open-id ? ", open" : "");
+    accessible-item-index: root.index;
+    accessible-action-default => { Sets.row-command(root.set.id, "open"); }
+    border-radius: Theme.radius-card;
+    background: hit.pressed ? Theme.press : root.pointed ? Theme.surface : transparent;
+    border-width: root.current ? 2px : 0px; border-color: Theme.focus;
+    function menu(x: length, y: length) {
+        root.reached();
+        Workspace.open-context-menu("set", root.set.id, root.index, x, y);
+    }
+    FocusScope {
+        width: 0px; height: 0px;
+        focus-on-tab-navigation: false;
+        changed has-focus => { if (self.has-focus) { root.reached(); } }
+    }
+    hit := TouchArea {
+        clicked => { Sets.row-command(root.set.id, "open"); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+    VectorIcon { x: 14px; y: 19px; name: "setlist"; size: 18px; tint: Theme.muted; }
+    Text {
+        x: 46px; y: 10px; width: parent.width - self.x - length-text.width - 66px; height: 18px;
+        accessible-role: none; text: root.set.name; color: Theme.fg; font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
+    }
+    Text {
+        x: 46px; y: 29px; width: parent.width - self.x - length-text.width - 66px; height: 16px;
+        accessible-role: none; text: root.set.detail; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; overflow: elide;
+    }
+    length-text := Text {
+        x: parent.width - self.width - 50px; width: self.preferred-width; height: 100%;
+        accessible-role: none; text: root.set.length; color: Theme.muted; font-size: 12.5px; vertical-alignment: center;
+    }
+    more := IconButton {
+        x: parent.width - 42px; y: 13px; width: 30px; height: 30px; horizontal-padding: 0px;
+        opacity: root.pointed || root.current ? 1 : 0;
+        icon: "more"; icon-size: 15px; quiet: true; tab-stop: false;
+        description: "Actions for " + root.set.name; tooltip: "More";
+        clicked => { root.menu(self.absolute-position.x, self.absolute-position.y + self.height + 2px); }
+        right-clicked(x, y) => { root.menu(x, y); }
+    }
+}
+
+export component SetsPage inherits Rectangle {
+    background: Theme.base;
+    private property <length> gutter: max(24px, (root.width - 760px) / 2);
+    private property <length> column: root.width - 2 * root.gutter;
+
+    if Sets.total > 0 : Rectangle {
+        x: root.gutter; y: 20px; width: root.column; height: 30px;
+        find := TextField {
+            x: 0px; width: min(280px, parent.width - buttons.width - 12px);
+            icon: "search"; clearable: true;
+            accessible-label: "Search sets";
+            placeholder-text: "Search sets";
+            text <=> Sets.query;
+            edited(value) => { Sets.search(value); }
+            cleared => { Sets.search(""); }
+        }
+        buttons := HorizontalLayout {
+            x: parent.width - self.width; width: self.preferred-width;
+            spacing: 6px;
+            ActionButton { label: "From a tracklist…"; enabled: !Workspace.busy; clicked => { Workspace.command("workflow:tracklist"); } }
+            ActionButton { icon: "plus"; label: "New set"; primary: true; enabled: !Workspace.busy; clicked => { Workspace.command("new-set"); } }
+        }
+    }
+    if Sets.rows.length > 0 : keys := FocusScope {
+        x: root.gutter; y: 66px; width: root.column; height: max(0px, root.height - 66px - 16px);
+        private property <int> cursor;
+        private property <int> last: Sets.rows.length - 1;
+        changed last => { self.cursor = clamp(self.cursor, 0, max(0, self.last)); }
+        changed has-focus => { if (self.has-focus && Focus.by-keys) { self.reveal(); } }
+        accessible-role: AccessibleRole.list;
+        accessible-label: "Sets";
+        accessible-item-count: Sets.rows.length;
+        accessible-delegate-focus: Focus.row-in-view(self.cursor, rows.content-y, rows.visible-height, 56px);
+        function go(to: int) {
+            self.cursor = clamp(to, 0, self.last);
+            self.reveal();
+        }
+        function reveal() {
+            if (self.cursor * 56px < -rows.content-y) { rows.content-y = -self.cursor * 56px; }
+            else if ((self.cursor + 1) * 56px > rows.visible-height - rows.content-y) { rows.content-y = rows.visible-height - (self.cursor + 1) * 56px; }
+        }
+        key-pressed(event) => {
+            if (Focus.asks-menu(event.text, event.modifiers.shift, event.modifiers.meta)) {
+                self.reveal();
+                Workspace.open-context-menu("set", Sets.rows[self.cursor].id, self.cursor, self.absolute-position.x + 46px,
+                    self.absolute-position.y + rows.content-y + (self.cursor + 1) * 56px - 4px);
+                return accept;
+            }
+            if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) { return reject; }
+            if (event.text == Key.UpArrow || event.text == Key.DownArrow) { self.go(self.cursor + (event.text == Key.UpArrow ? -1 : 1)); return accept; }
+            if (event.text == Key.Home || event.text == Key.End) { self.go(event.text == Key.Home ? 0 : self.last); return accept; }
+            if (event.text == Key.Return) { self.reveal(); Sets.row-command(Sets.rows[self.cursor].id, "open"); return accept; }
+            return reject;
+        }
+        Rectangle {
+            height: min(parent.height, Sets.rows.length * 56px); y: 0px;
+            background: Theme.panel; border-radius: Theme.radius-card;
+        }
+        rows := ListView {
+            accessible-role: none;
+            for set[index] in Sets.rows : PageRow {
+                set: set; index: index;
+                current: index == keys.cursor && keys.has-focus && Focus.by-keys;
+                reached => { keys.go(index); keys.focus(); }
+            }
+        }
+    }
+    if Sets.rows.length == 0 : VerticalLayout {
+        x: root.gutter; width: root.column;
+        alignment: center;
+        spacing: 8px;
+        Text {
+            text: Sets.total > 0 ? "No set with that name" : "Plan a set before you play it";
+            color: Theme.fg; font-size: 18px; font-weight: 650; horizontal-alignment: center;
+        }
+        Text {
+            text: Sets.total > 0 ? "Try another word, or clear the search." :
+                "A set is a list of slots to fill from your library. It shows how each track goes into the next and how long it all runs, and you can save it as a playlist when it is ready.";
+            color: Theme.muted; font-size: 13px; horizontal-alignment: center; wrap: word-wrap;
+        }
+        if Sets.total == 0 : HorizontalLayout {
+            alignment: center; spacing: 8px; padding-top: 14px;
+            ActionButton { label: "New set"; primary: true; enabled: Workspace.ready && !Workspace.busy; clicked => { Workspace.command("new-set"); } }
+            ActionButton { label: "From a tracklist…"; enabled: Workspace.ready && !Workspace.busy; clicked => { Workspace.command("workflow:tracklist"); } }
+        }
+    }
+}

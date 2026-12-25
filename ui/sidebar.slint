@@ -2,6 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme, IconButton, VectorIcon } from "theme.slint";
 import { Workspace, NavigationRow } from "workspace-data.slint";
 import { Workflows } from "workflows.slint";
+import { Focus, FocusEntry } from "focus.slint";
 
 // One line of the sidebar: words, not a button. Where you are is bright, the rest is quiet.
 // A mark in front appears only where it says something the name does not.
@@ -15,34 +16,56 @@ component SidebarRow inherits Rectangle {
     in property <length> indent;
     in property <length> text-size: 13.5px;
     in property <int> text-weight: 500;
+    // The arrows stop at the ends of the sidebar.
+    in property <bool> first;
+    in property <bool> last;
+    in property <bool> folder;
+    in property <bool> expanded;
     callback clicked;
     callback right-clicked(length, length);
+    callback expand;
     height: 30px;
-    private property <bool> by-mouse;
     private property <bool> lit: root.active || root.targeted || hit.has-hover;
     forward-focus: focus;
     accessible-role: button;
-    accessible-label: root.label + (root.note == "" ? "" : ", " + root.note);
+    accessible-label: root.label + (root.note == "" ? "" : ", " + root.note) + (root.active ? ", current" : "");
+    accessible-expandable: root.folder;
+    accessible-expanded: root.folder && root.expanded;
     accessible-action-default => { root.clicked(); }
+    accessible-action-expand => { root.expand(); }
+
+    // F6 comes back to where you are.
+    private property <int> entering: Focus.entering;
+    changed entering => { if (Focus.region == 0 && root.active) { Focus.claimed = root.entering; focus.focus(); } }
 
     // Only for the keyboard and for tracks being dropped.
     Rectangle {
         x: 10px; width: parent.width - 20px;
         border-radius: Theme.radius;
-        border-width: focus.has-focus && !root.by-mouse ? 2px : 0px;
+        border-width: focus.has-focus && Focus.by-keys ? 2px : 0px;
         border-color: Theme.focus;
         background: root.targeted ? Theme.key-fill : transparent;
     }
     focus := FocusScope {
         x: 0px; width: 100%;
-        changed has-focus => { if (!self.has-focus) { root.by-mouse = false; } }
         key-pressed(event) => {
+            if (Focus.asks-menu(event.text, event.modifiers.shift, event.modifiers.meta)) {
+                root.right-clicked(self.absolute-position.x + 20px + root.indent, self.absolute-position.y + root.height - 2px);
+                return accept;
+            }
+            if (event.modifiers.alt || event.modifiers.control || event.modifiers.meta) { return reject; }
+            if (event.text == Key.DownArrow) { if (!root.last) { Focus.step(true); } return accept; }
+            if (event.text == Key.UpArrow) { if (!root.first) { Focus.step(false); } return accept; }
+            if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                if (root.folder && root.expanded == (event.text == Key.LeftArrow)) { root.expand(); }
+                return accept;
+            }
             if (event.text == " " || event.text == Key.Return) { root.clicked(); return accept; }
             return reject;
         }
     }
     hit := TouchArea {
-        clicked => { root.by-mouse = true; root.clicked(); }
+        clicked => { root.clicked(); }
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
                 root.right-clicked(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
@@ -70,6 +93,7 @@ component SidebarRow inherits Rectangle {
             letter-spacing: root.text-size > 16px ? -0.3px : 0px;
             vertical-alignment: center;
             overflow: elide;
+            accessible-role: none;
         }
         if root.note != "" : Text {
             text: root.note;
@@ -77,6 +101,7 @@ component SidebarRow inherits Rectangle {
             font-size: 12px;
             font-weight: root.alert ? 650 : 500;
             vertical-alignment: center;
+            accessible-role: none;
         }
     }
 }
@@ -84,6 +109,7 @@ component SidebarRow inherits Rectangle {
 component CollectionRow inherits Rectangle {
     in property <NavigationRow> item;
     in property <bool> heading;
+    in property <bool> first;
     height: root.heading ? 34px : 30px;
     function menu(x: length, y: length) {
         if (root.item.kind != "") { Workspace.open-context-menu("playlist", root.item.id, 0, x, y); }
@@ -98,9 +124,13 @@ component CollectionRow inherits Rectangle {
         indent: min(root.item.depth, 4) * 14px;
         text-size: root.heading ? 18px : 13.5px;
         text-weight: root.heading ? 600 : 500;
-        active: root.item.selected && !Workflows.open && Workspace.shelf == "";
+        active: !Workflows.open && (root.item.id == "sets" ? Workspace.shelf == "sets" : root.item.selected && Workspace.shelf == "");
         targeted: playlist-drop.has-drag || Workspace.file-drop-target == root.item.id;
+        first: root.first;
+        folder: root.item.kind == "folder";
+        expanded: root.item.expanded;
         clicked => { Workspace.navigate(root.item.id); }
+        expand => { Workspace.expand(root.item.id); }
         right-clicked(x, y) => { root.menu(x, y); }
     }
     if root.item.kind == "folder" : IconButton {
@@ -111,6 +141,7 @@ component CollectionRow inherits Rectangle {
         icon: root.item.expanded ? "chevron-down" : "chevron-right";
         icon-size: 10px;
         quiet: true;
+        tab-stop: false;
         description: (root.item.expanded ? "Collapse " : "Expand ") + root.item.name;
         clicked => { Workspace.expand(root.item.id); }
         right-clicked(x, y) => { root.menu(x, y); }
@@ -139,6 +170,8 @@ export component Sidebar inherits Rectangle {
     clip: true;
     in property <bool> can-leave;
     in property <bool> can-go-forward;
+    accessible-role: navigation;
+    accessible-label: "Sidebar";
     callback hide();
     callback leave();
 
@@ -198,6 +231,7 @@ export component Sidebar inherits Rectangle {
                 clicked => { root.hide(); }
             }
         }
+        FocusEntry { region: 0; }
         scroll := ScrollView {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: always-off;
@@ -206,7 +240,7 @@ export component Sidebar inherits Rectangle {
                 width: scroll.visible-width;
                 padding-top: 10px; padding-bottom: 12px;
                 alignment: start;
-                for entry in Workspace.navigation : CollectionRow { item: entry; heading: true; }
+                for entry[index] in Workspace.navigation : CollectionRow { item: entry; heading: true; first: index == 0; }
 
                 if Workspace.favorites.length > 0 : SectionLabel { text: "Favorites"; }
                 favorite-rows := VerticalLayout {
@@ -219,6 +253,7 @@ export component Sidebar inherits Rectangle {
                     IconButton {
                         icon: "plus"; icon-size: 14px;
                         description: "New playlist";
+                        tab-stop: false;
                         tooltip: "New playlist  ⌘N";
                         quiet: true;
                         width: 24px; min-height: 24px; preferred-height: 24px; max-height: 24px;
@@ -258,6 +293,7 @@ export component Sidebar inherits Rectangle {
             SidebarRow {
                 height: 26px;
                 text-size: 13px;
+                last: true;
                 label: "Go to anything";
                 note: "⌘K";
                 clicked => { Workspace.command("commands"); }

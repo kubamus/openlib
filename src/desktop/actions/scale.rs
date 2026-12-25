@@ -20,7 +20,7 @@ use slint::{
 };
 
 use super::{Controller, MainWindow, Workspace};
-use crate::desktop::TableLayout;
+use crate::desktop::{Sets, TableLayout};
 
 const TRACKS: usize = 10_000;
 /// Distinct audio files with artwork. The other tracks are clones of them.
@@ -35,6 +35,8 @@ const SETTLE_LIMIT: Duration = Duration::from_secs(10);
 const WALK_VIEWS: usize = 70;
 const WALK_START: usize = 1000;
 const WALK_STRIDE: usize = 40;
+/// As many as a set can hold, less one to add.
+const SLOTS: usize = 999;
 // Where the controls sit in a window of that size.
 const HEADER_Y: f32 = 130.0;
 const ROW_Y: f32 = 265.0;
@@ -248,6 +250,12 @@ enum Step {
     Released(usize),
     Memory(usize),
     Screenshot,
+    /// Creates a set of this many slots.
+    MakeSet(usize),
+    /// Does something to the open set, then waits until the library has answered and it is
+    /// drawn. Counts the longest time the UI thread was busy.
+    Set(&'static str, fn(&Controller, &MainWindow)),
+    SetDone(&'static str, u64),
 }
 
 #[derive(Default)]
@@ -268,6 +276,8 @@ struct Measures {
     /// Time until the view was complete.
     settles: Vec<(&'static str, Duration)>,
     actions: Vec<(&'static str, Duration)>,
+    /// The longest gap between heartbeats in each step with the long set.
+    set: Vec<(&'static str, Duration)>,
     memory: [u64; 3],
 }
 
@@ -280,6 +290,8 @@ struct Run {
     since: Instant,
     /// The frame count and start of an action awaiting its frame.
     awaiting: Option<(&'static str, u64, Instant)>,
+    long_set: Rc<RefCell<Option<serde_json::Value>>>,
+    busy: Duration,
 }
 
 fn script() -> VecDeque<Step> {
@@ -310,6 +322,18 @@ fn script() -> VecDeque<Step> {
     }
     add(Step::Send(Press(Key::Home, false), Other));
     add(Step::Settle("Home"));
+
+    // The wheel leaves the cursor where it was. The keyboard brings its row back into view.
+    add(Step::Send(WheelTo(500), Other));
+    add(Step::Settle("away from the cursor"));
+    add(Step::At(500, 500));
+    add(Step::Expect("scrolling keeps the cursor", |view| {
+        view.get_cursor_index() == 0
+    }));
+    add(Step::Send(Command('f'), Other));
+    add(Step::Send(Press(Key::Escape, false), Other));
+    add(Step::Settle("back at the cursor"));
+    add(Step::At(0, 0));
 
     // Viewing more artwork than the cache holds forces it to let some go.
     for view in 0..WALK_VIEWS {
@@ -405,6 +429,34 @@ fn script() -> VecDeque<Step> {
     add(Step::Expect("the header box clears", |view| {
         view.get_selection_count() == 0
     }));
+    add(Step::Screenshot);
+
+    add(Step::MakeSet(SLOTS));
+    add(Step::Set("open", |_, _| {}));
+    add(Step::Set("add", |controller, _| {
+        controller.add_to_set(vec!["t05000".into()]);
+    }));
+    add(Step::Set("remove the first slot", |_, ui| {
+        let sets = ui.global::<Sets>();
+        if let Some(slot) = sets.get_slots().row_data(0) {
+            sets.invoke_slot_command(slot.id, "remove".into());
+        }
+    }));
+    add(Step::Set("covers", |controller, _| {
+        let all = (0..SLOTS).map(|index| format!("t{index:05}")).collect();
+        controller.update_set_covers(&all);
+    }));
+    add(Step::Scrolling(true));
+    for _ in 0..120 {
+        add(Step::Set("wheel", |_, ui| {
+            let _ = ui.window().dispatch_event_with_result(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(WINDOW.0 - 150.0, WINDOW.1 * 0.7),
+                delta_x: 0.0,
+                delta_y: -400.0,
+            });
+        }));
+    }
+    add(Step::Scrolling(false));
     add(Step::Screenshot);
     steps
 }
@@ -697,6 +749,44 @@ impl Run {
             }
             Step::Memory(pass) => self.measures.memory[pass] = resident_bytes()?,
             Step::Screenshot => screenshot(&ui)?,
+            Step::MakeSet(slots) => {
+                let ids: Vec<_> = (0..slots).map(|index| format!("t{index:05}")).collect();
+                let made = self.long_set.clone();
+                self.controller.run_action(
+                    "createSet",
+                    json!({"name": "Long", "trackIds": ids}),
+                    move |set| *made.borrow_mut() = set.ok(),
+                );
+            }
+            Step::Set(name, act) => {
+                if name == "open" {
+                    let Some(set) = self.long_set.borrow_mut().take() else {
+                        ensure!(self.since.elapsed() < SETTLE_LIMIT, "The long set was not made.");
+                        return Ok(false);
+                    };
+                    let started = Instant::now();
+                    self.controller.show_set(set);
+                    self.measures.set.push((name, started.elapsed()));
+                } else {
+                    let started = Instant::now();
+                    act(&self.controller, &ui);
+                    self.measures.set.push((name, started.elapsed()));
+                }
+                self.steps.pop_front();
+                self.steps.push_front(Step::SetDone(name, self.frames.count.get()));
+                ui.window().request_redraw();
+                self.busy = Duration::ZERO;
+                self.since = Instant::now();
+                return Ok(false);
+            }
+            Step::SetDone(name, frame) => {
+                let done = self.controller.sets().idle() && self.frames.count.get() > frame;
+                if !done || self.since.elapsed() < Duration::from_millis(if name == "wheel" { 0 } else { 250 }) {
+                    ensure!(self.since.elapsed() < SETTLE_LIMIT, "The long set never settled: {name}.");
+                    return Ok(false);
+                }
+                self.measures.set.push((name, self.busy));
+            }
         }
         self.steps.pop_front();
         Ok(false)
@@ -790,6 +880,14 @@ fn report(measures: &Measures, frames: &[Duration]) -> Vec<&'static str> {
         p95(&walk),
         worst(walk.iter().copied())
     );
+    // Once each for a change; every turn of the wheel counts.
+    for name in ["open", "add", "remove the first slot", "covers", "wheel"] {
+        let times = measures.set.iter().filter(|(of, _)| *of == name);
+        println!(
+            "set of {SLOTS} slots, {name}: UI thread busy for {:.1} ms at most",
+            worst(times.map(|(_, time)| *time))
+        );
+    }
     println!(
         "actions (ms): {}",
         list(&mut measures.actions.iter().map(|a| (a.0, a.1)))
@@ -849,6 +947,8 @@ pub(in crate::desktop) fn run_scale(
         measures: Measures::default(),
         since: Instant::now(),
         awaiting: None,
+        long_set: Rc::default(),
+        busy: Duration::ZERO,
     }));
     let outcome = Rc::new(RefCell::new(None));
 
@@ -859,7 +959,12 @@ pub(in crate::desktop) fn run_scale(
     let scrolling = frames.clone();
     heartbeat.start(TimerMode::Repeated, Duration::from_millis(4), move || {
         let now = Instant::now();
-        let last = beat.replace(scrolling.scrolling.get().then_some(now));
+        let last = beat.replace(Some(now));
+        if let Some(last) = last
+            && let Ok(mut run) = watched.try_borrow_mut()
+        {
+            run.busy = run.busy.max(now - last);
+        }
         if let (Some(last), true) = (last, scrolling.scrolling.get())
             && let Ok(mut run) = watched.try_borrow_mut()
         {

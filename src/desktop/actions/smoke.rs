@@ -1,3 +1,5 @@
+use super::keys::Keys;
+use super::set_steps::SetSteps;
 use super::{Controller, Deck, MainWindow, SpectrogramState, Workflows, Workspace};
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
@@ -22,7 +24,10 @@ pub(in crate::desktop) fn run_smoke(
         ui.window().set_size(slint::LogicalSize::new(width, 720.0));
     }
     let result = Rc::new(RefCell::new(None));
-    let timer = Timer::default();
+    let timer = Rc::new(Timer::default());
+    let pace = Rc::downgrade(&timer);
+    let keys = RefCell::new(Keys::new());
+    let set_steps = RefCell::new(SetSteps::new(controller.clone(), ui, backend.clone()));
     let weak = ui.as_weak();
     let phase = Cell::new(0);
     let started = Instant::now();
@@ -38,7 +43,7 @@ pub(in crate::desktop) fn run_smoke(
         }
         let run = || -> Result<bool> {
             ensure!(
-                started.elapsed() < Duration::from_secs(60),
+                started.elapsed() < Duration::from_secs(120),
                 "Native smoke test timed out at step {}.",
                 phase.get()
             );
@@ -612,8 +617,17 @@ pub(in crate::desktop) fn run_smoke(
                         "Confirmation did not add exactly one new hot cue."
                     );
                     workflows.invoke_close();
-                    return Ok(true);
+                    if let Some(timer) = pace.upgrade() {
+                        timer.set_interval(Duration::from_millis(20));
+                    }
+                    phase.set(24);
                 }
+                24 => {
+                    if keys.borrow_mut().tick(&ui)? {
+                        phase.set(25);
+                    }
+                }
+                25 => return set_steps.borrow_mut().tick(),
                 _ => {}
             }
             Ok(false)

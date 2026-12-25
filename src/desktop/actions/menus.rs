@@ -19,6 +19,10 @@ pub(in crate::desktop) enum MenuTarget {
     Mix(String),
     Queue(i32),
     Pad(i32),
+    Set(String),
+    Slot(String),
+    /// A track on the Maybe shelf of the open set.
+    Maybe(String),
 }
 
 /// What decides the contents of the track menu.
@@ -31,11 +35,13 @@ struct TrackMenu<'a> {
     missing: bool,
     manual: bool,
     view: &'a str,
+    /// A set is open, so tracks can be added to it.
+    set_open: bool,
     /// Behind the selection bar's button instead of at the pointer.
     bar: bool,
 }
 
-fn item(label: &str, action: &str) -> MenuOption {
+pub(super) fn item(label: &str, action: &str) -> MenuOption {
     MenuOption {
         label: label.into(),
         action: action.into(),
@@ -58,11 +64,11 @@ fn shortcut(action: &str) -> &'static str {
     }
 }
 
-fn section(option: MenuOption) -> MenuOption {
+pub(super) fn section(option: MenuOption) -> MenuOption {
     MenuOption { section: true, ..option }
 }
 
-fn enabled(option: MenuOption, enabled: bool) -> MenuOption {
+pub(super) fn enabled(option: MenuOption, enabled: bool) -> MenuOption {
     MenuOption { disabled: !enabled, ..option }
 }
 
@@ -84,6 +90,10 @@ fn track_menu(menu: TrackMenu<'_>) -> (Vec<MenuOption>, Vec<MenuOption>) {
     items.push(enabled(item("Play next", "play-next"), found));
     items.push(enabled(item("Add to queue", "queue"), found));
     items.push(section(item("Add to playlist…", "add-to-playlist")));
+    if menu.set_open {
+        items.push(MenuOption { shortcut: "A".into(), ..item("Add to the open set", "add-to-set") });
+    }
+    items.push(item("Create set…", "create-set"));
     items.push(item("Tags…", "tag-selection"));
     items.push(if one {
         item("Details", "inspect")
@@ -169,7 +179,7 @@ pub(super) fn bind(workspace: &Workspace<'_>, controller: &Controller) {
         this.state().borrow_mut().menu_target = MenuTarget::default();
         if let Some(ui) = this.ui() {
             ui.global::<Workspace>().set_menu_open(false);
-            ui.invoke_focus_table();
+            ui.invoke_return_focus();
         }
     });
     let this = controller.clone();
@@ -238,7 +248,7 @@ impl Controller {
         let view = ui.global::<Workspace>();
         let target = std::mem::take(&mut self.state().borrow_mut().menu_target);
         view.set_menu_open(false);
-        ui.invoke_focus_table();
+        ui.invoke_return_focus();
         let deck = ui.global::<Deck>();
         let action = row.action.as_str();
         match target {
@@ -258,6 +268,9 @@ impl Controller {
                 "down" => deck.invoke_move_queued(index, 1),
                 _ => deck.invoke_remove_queued(index),
             },
+            MenuTarget::Set(id) => self.set_command(&id, action),
+            MenuTarget::Slot(id) => self.slot_command(&id, action),
+            MenuTarget::Maybe(id) => self.maybe_command(&id, action),
             MenuTarget::Pad(slot) => match action {
                 "edit" => {
                     if let Some(pad) = deck.get_pads().iter().find(|pad| pad.slot == slot) {
@@ -290,6 +303,7 @@ impl Controller {
             missing: tracks.all(|track| track["missing"] == true),
             manual: state.current_playlist().is_some_and(manual),
             view: &state.view,
+            set_open: self.sets().open_id().is_some(),
             bar,
         });
         (heading, menu)
@@ -337,7 +351,7 @@ impl Controller {
             "mix" => {
                 let state = self.state().borrow();
                 let track = state.catalog.track(id).context("Track no longer exists.")?;
-                let items = vec![
+                let mut items = vec![
                     item("Play", "play"),
                     item("Play next", "play-next"),
                     item("Add to queue", "queue"),
@@ -345,6 +359,9 @@ impl Controller {
                     section(item("Add to playlist…", "add-to-playlist")),
                     item("Show in library", "show"),
                 ];
+                if self.sets().open_id().is_some() {
+                    items.insert(5, item("Add to the open set", "add-to-set"));
+                }
                 (title(track).to_owned(), (items, Vec::new()), MenuTarget::Mix(id.into()))
             }
             "queue" => {
@@ -373,7 +390,10 @@ impl Controller {
                 ];
                 (format!("Hot cue {}", index + 1), (items, Vec::new()), MenuTarget::Pad(index))
             }
-            _ => return Ok(()),
+            _ => match self.set_menu(kind, id) {
+                Some((heading, items, target)) => (heading, (items, Vec::new()), target),
+                None => return Ok(()),
+            },
         };
         self.show_menu(&heading, items, target, Some((x, y)));
         Ok(())
@@ -440,6 +460,9 @@ impl Controller {
                         item("Remove selected tracks", "playlist-remove"),
                     ]);
                 }
+                if list.is_some_and(|list| list["isFolder"] != true) {
+                    items.push(section(item("Create set…", "set-from-playlist")));
+                }
                 items.extend([
                     section(item("Compare or merge…", "compare")),
                     item("Export playlist…", "workflow:export"),
@@ -470,6 +493,7 @@ fn playlist_menu(folder: bool, manual: bool, favorite: bool) -> Vec<MenuOption> 
         }
         let compare = item("Compare or merge…", "compare");
         items.push(if manual { compare } else { section(compare) });
+        items.push(item("Create set…", "set-from-playlist"));
         items.push(without_shortcut(item("Export…", "workflow:export")));
     }
     items.push(section(item(
@@ -494,12 +518,15 @@ mod tests {
     #[test]
     fn one_track_gets_the_whole_menu() {
         let (items, files) = track_menu(TrackMenu { count: 1, view: "library", ..Default::default() });
-        assert_eq!(items.len(), 13);
+        assert_eq!(items.len(), 14);
         assert_eq!(items[0].label, "Play");
         assert_eq!(items.iter().filter(|item| item.section).count(), 3);
         assert!(items.iter().chain(&files).all(|item| !item.icon.is_empty() && !item.disabled));
         assert!(find(&items, "file-menu").opens && find(&items, "delete-tracks").danger);
         assert!(!actions(&files).contains(&"relink"));
+        assert!(!actions(&items).contains(&"add-to-set"));
+        let (items, _) = track_menu(TrackMenu { count: 1, set_open: true, ..Default::default() });
+        assert_eq!(find(&items, "add-to-set").shortcut, "A");
 
         let (items, _) = track_menu(TrackMenu { count: 1, playing: true, ..Default::default() });
         assert_eq!(items[0].action, "pause");

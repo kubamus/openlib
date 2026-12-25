@@ -2,6 +2,8 @@ import { Theme } from "theme.slint";
 
 export component PaneHandle inherits Rectangle {
     in property <string> label;
+    // Of the pane it resizes.
+    in property <length> size;
     callback drag(length);
     callback step(int);
     callback commit();
@@ -13,6 +15,7 @@ export component PaneHandle inherits Rectangle {
     background: transparent;
     accessible-role: slider;
     accessible-label: root.label;
+    accessible-value: round(root.size / 1px) + " points";
     accessible-action-increment => { root.step(8); root.commit(); }
     accessible-action-decrement => { root.step(-8); root.commit(); }
     forward-focus: arrows;
@@ -30,6 +33,7 @@ export component PaneHandle inherits Rectangle {
 
     arrows := FocusScope {
         key-pressed(event) => {
+            if (event.modifiers.alt || event.modifiers.control || event.modifiers.meta) { return reject; }
             if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
                 root.step((event.text == Key.LeftArrow ? -1 : 1) * (event.modifiers.shift ? 24 : 8));
                 root.commit();

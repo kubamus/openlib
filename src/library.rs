@@ -3,6 +3,7 @@ mod beat_cache;
 mod edits;
 mod imports;
 mod phrases;
+mod sets;
 mod values;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -124,6 +125,7 @@ impl Library {
         db.pragma_update(None, "journal_mode", "WAL")?;
         library.transaction(true, |db| {
             db.execute_batch(SCHEMA)?;
+            db.execute_batch(sets::SCHEMA)?;
             migrate_energy(db)?;
             Ok(())
         })?;
@@ -450,6 +452,7 @@ impl Library {
             action if phrases::ACTIONS.contains(&action) => {
                 phrases::dispatch(self, action, payload, crate::audio::phrases::ALGORITHM)
             }
+            action if sets::ACTIONS.contains(&action) => sets::dispatch(self, action, payload),
             "importFiles" => self.import_files(payload, None),
             "importLibraryData" => self.import_library(payload),
             "importTagsJson" | "previewTagsJson" => {
@@ -911,6 +914,11 @@ fn track_bands(db: &Connection, payload: &Value) -> Result<Value> {
     Ok(Value::Object(result))
 }
 
+/// Grows with every edit that can be undone, so a caller can tell that there was one.
+fn undo_step(db: &Connection) -> Result<i64> {
+    Ok(db.query_row("SELECT COALESCE(MAX(id), 0) FROM history", [], |row| row.get(0))?)
+}
+
 fn state(db: &Connection, include_overview: bool) -> Result<Value> {
     let tracks = load_tracks(db, None, include_overview)?;
     let mut playlists = rows(db, Playlists)?;
@@ -921,6 +929,7 @@ fn state(db: &Connection, include_overview: bool) -> Result<Value> {
         ("tracks".into(), Value::Array(tracks)),
         ("playlists".into(), Value::Array(playlists)),
         ("canUndo".into(), Value::Bool(can_undo)),
+        ("undoStep".into(), json!(undo_step(db)?)),
     ])))
 }
 

@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Sheet, VectorIcon } from "theme.slint";
 import { Workspace } from "workspace-data.slint";
+import { Focus, Announcer } from "focus.slint";
 
 // ⌘K. No motion: this opens from the keyboard dozens of times a day.
 export component CommandPalette inherits Sheet {
@@ -34,8 +35,6 @@ export component CommandPalette inherits Sheet {
     }
 
     height: root.list-height + 68px;
-    accessible-role: groupbox;
-    accessible-label: "Commands and playlists";
     TouchArea {}
 
     VectorIcon { x: 20px; y: 21px; name: "search"; size: 16px; tint: Theme.muted; }
@@ -48,6 +47,7 @@ export component CommandPalette inherits Sheet {
     }
     FocusScope {
         x: 48px; y: 8px; width: parent.width - 68px; height: 42px;
+        focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
             if (event.text == Key.DownArrow) { root.step(1); return accept; }
             if (event.text == Key.UpArrow) { root.step(-1); return accept; }
@@ -94,15 +94,17 @@ export component CommandPalette inherits Sheet {
                 text: item.heading;
                 color: Theme.faint; font-size: 12px; font-weight: 600;
                 vertical-alignment: center; overflow: elide;
+                accessible-role: none;
             }
             Rectangle {
                 y: parent.above; height: root.row-height;
                 border-radius: Theme.radius;
                 background: parent.lit ? Theme.key-fill : transparent;
                 accessible-role: list-item;
-                accessible-label: item.label + (item.hint == "" ? "" : ", " + item.hint);
+                accessible-label: item.label + (item.shortcut == "" ? "" : ", " + item.shortcut) + (item.hint == "" ? "" : ", " + item.hint);
                 accessible-item-index: index;
                 accessible-item-count: root.count;
+                accessible-item-selectable: true;
                 accessible-item-selected: parent.lit;
                 accessible-action-default => { Workspace.choose-command(index); }
                 HorizontalLayout {
@@ -117,15 +119,18 @@ export component CommandPalette inherits Sheet {
                         text: item.label;
                         color: Theme.fg; font-size: 13.5px; font-weight: 550;
                         vertical-alignment: center; overflow: elide;
+                        accessible-role: none;
                     }
                     if item.category != "" : Text {
                         text: item.category;
                         color: index == root.active ? Theme.muted : Theme.faint; font-size: 12px;
+                        accessible-role: none;
                         vertical-alignment: center;
                     }
                     if item.shortcut != "" : Text {
                         text: item.shortcut;
                         color: index == root.active ? Theme.key-text : Theme.muted; font-size: 12.5px;
+                        accessible-role: none;
                         vertical-alignment: center;
                     }
                 }
@@ -149,6 +154,12 @@ export component CommandPalette inherits Sheet {
         x: 20px; y: 56px; width: parent.width - 40px; height: root.row-height;
         text: "Nothing matches “" + Workspace.command-query + "”";
         color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide;
+        accessible-role: none;
+    }
+    // The keyboard stays in the field, so the row it would choose is said instead.
+    if Workspace.command-mode && Workspace.form-title != "" : Announcer {
+        text: root.count == 0 ? "Nothing matches " + Workspace.command-query :
+            Workspace.command-items[root.active].label + ", " + (root.active + 1) + " of " + root.count;
     }
 }
 
@@ -166,27 +177,49 @@ component ShortcutColumn inherits VerticalLayout {
             Text { height: 24px; text: section.title; color: Theme.faint; font-size: 12px; font-weight: 600; vertical-alignment: center; }
             for row in section.rows : HorizontalLayout {
                 height: 24px; spacing: 10px;
-                Text { horizontal-stretch: 1; min-width: 0px; text: row.label; color: Theme.fg; font-size: 13px; vertical-alignment: center; overflow: elide; }
-                Text { text: row.keys; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; horizontal-alignment: right; }
+                Text { horizontal-stretch: 1; min-width: 0px; text: row.label; accessible-label: row.label + ": " + row.keys; color: Theme.fg; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                Text { accessible-role: none; text: row.keys; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; horizontal-alignment: right; }
             }
         }
     }
 }
 
-export component ShortcutList inherits ScrollView {
-    private property <bool> wide: self.width >= 560px;
-    content-width: self.visible-width;
-    horizontal-scrollbar-policy: always-off;
-    preferred-height: root.wide ? both.preferred-height : first.preferred-height + second.preferred-height;
-    content-height: self.preferred-height;
-    both := HorizontalLayout {
-        visible: root.wide;
-        x: 0px; y: 0px;
-        width: root.visible-width - 14px;
-        spacing: 40px;
-        ShortcutColumn { column: 0; }
-        ShortcutColumn { column: 1; }
+export component ShortcutList inherits FocusScope {
+    // A stop only while there is more than fits.
+    focus-on-click: false;
+    focus-on-tab-navigation: list.content-height > list.visible-height;
+    preferred-height: list.preferred-height;
+    vertical-stretch: 1;
+    accessible-role: groupbox;
+    accessible-label: "Shortcuts";
+    key-pressed(event) => {
+        let by = event.text == Key.DownArrow ? 24px : event.text == Key.UpArrow ? -24px :
+            event.text == Key.PageDown ? list.visible-height - 24px : event.text == Key.PageUp ? 24px - list.visible-height :
+            event.text == Key.End ? list.content-height : event.text == Key.Home ? -list.content-height : 0px;
+        if (by == 0px) { return reject; }
+        list.content-y = clamp(list.content-y - by, min(0px, list.visible-height - list.content-height), 0px);
+        return accept;
     }
-    first := ShortcutColumn { visible: !root.wide; x: 0px; y: 0px; width: root.visible-width - 14px; column: 0; }
-    second := ShortcutColumn { visible: !root.wide; x: 0px; y: first.preferred-height; width: root.visible-width - 14px; column: 1; }
+    list := ScrollView {
+        width: 100%; height: 100%;
+        private property <bool> wide: self.width >= 560px;
+        content-width: self.visible-width;
+        horizontal-scrollbar-policy: always-off;
+        preferred-height: self.wide ? both.preferred-height : first.preferred-height + second.preferred-height;
+        content-height: self.preferred-height;
+        both := HorizontalLayout {
+            visible: list.wide;
+            x: 0px; y: 0px;
+            width: list.visible-width - 14px;
+            spacing: 40px;
+            ShortcutColumn { column: 0; }
+            ShortcutColumn { column: 1; }
+        }
+        first := ShortcutColumn { visible: !list.wide; x: 0px; y: 0px; width: list.visible-width - 14px; column: 0; }
+        second := ShortcutColumn { visible: !list.wide; x: 0px; y: first.preferred-height; width: list.visible-width - 14px; column: 1; }
+    }
+    if root.has-focus && Focus.by-keys : Rectangle {
+        x: -8px; y: -4px; width: parent.width + 16px; height: parent.height + 8px;
+        border-radius: Theme.radius; border-width: 2px; border-color: Theme.focus;
+    }
 }

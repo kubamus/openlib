@@ -15,7 +15,7 @@ use slint::{ComponentHandle, DataTransfer};
 use super::{
     ColumnOption, MainWindow, TableLayout, TrackColumn, TrackRow, Workspace, legacy_storage, tint,
     wave_image::{Look, Style},
-    workspace::{Controller, fold, model, shown, string, tags},
+    workspace::{Controller, fold, refill, shown, string, tags},
 };
 
 #[derive(Clone, Copy)]
@@ -204,7 +204,7 @@ impl Table {
             })
             .collect::<Vec<_>>();
         view.set_total_width(ROW_CHROME + columns.iter().map(|column| column.width).sum::<f32>());
-        view.set_columns(model(columns));
+        view.set_columns(refill(view.get_columns(), columns));
         view.set_artist_inline(!layout.visible.contains("artist"));
         view.set_row_height(if layout.density == "compact" {
             29.0
@@ -218,7 +218,8 @@ impl Table {
         let draft = self.draft.borrow();
         let Some(prefs) = draft.as_ref() else { return };
         view.set_compact(prefs.density == "compact");
-        view.set_options(model(
+        view.set_options(refill(
+            view.get_options(),
             prefs
                 .order
                 .iter()
@@ -761,7 +762,7 @@ fn close_editor(controller: &Controller) {
     controller.table().draft.take();
     if let Some(ui) = controller.ui() {
         ui.global::<TableLayout>().set_editor_open(false);
-        ui.invoke_focus_table();
+        ui.invoke_return_focus();
     }
 }
 

@@ -3,18 +3,18 @@ import { Theme, ActionButton, IconButton, Segments, TextField, Select, StyledChe
 import { InspectorTags, FormTags, TagManager } from "tag-grid.slint";
 import { Workspace, EditorField } from "workspace-data.slint";
 import { CommandPalette, ShortcutList } from "command-palette.slint";
+import { Focus, FocusTrap } from "focus.slint";
 
 component Field inherits VerticalLayout {
     in property <EditorField> field;
     callback edited(string);
     callback submitted();
-    callback focus-changed(bool);
     min-width: 0px;
     preferred-width: 0px;
     spacing: 4px;
     height: root.field.toggle ? (root.field.placeholder != "" ? 40px : 28px) : root.field.label == "Comment" ? 90px : 50px;
 
-    if !root.field.toggle : Text { text: root.field.label; color: Theme.muted; font-size: 12px; font-weight: 500; overflow: elide; }
+    if !root.field.toggle : Text { accessible-role: none; text: root.field.label; color: Theme.muted; font-size: 12px; font-weight: 500; overflow: elide; }
     // A choice with a note about what it affects gets a row of its own.
     if root.field.toggle && root.field.placeholder != "" : Rectangle {
         border-radius: Theme.radius;
@@ -47,7 +47,6 @@ component Field inherits VerticalLayout {
         changed source => { if (self.text != self.source) { self.text = self.source; } }
         min-width: 0px;
         height: 66px;
-        changed has-focus => { root.focus-changed(self.has-focus); }
         edited(value) => { root.edited(value); }
     }
     if !root.field.toggle && root.field.options.length == 0 && root.field.label != "Comment" : TextField {
@@ -59,7 +58,6 @@ component Field inherits VerticalLayout {
         placeholder-text: root.field.placeholder;
         min-width: 0px;
         height: 28px;
-        changed has-focus => { root.focus-changed(self.has-focus); }
         edited(value) => { root.edited(value); }
         accepted => { root.submitted(); }
     }
@@ -77,13 +75,6 @@ export component Inspector inherits Rectangle {
     background: Theme.panel;
     property <bool> preparation <=> Workspace.inspector-preparation;
     property <bool> changed-track: Workspace.inspector-id != "";
-    private property <int> focused-inputs;
-    changed preparation => { root.focused-inputs = 0; Workspace.inspector-text-focused = false; }
-    changed changed-track => { if (!root.changed-track) { root.focused-inputs = 0; Workspace.inspector-text-focused = false; } }
-    function note-focus(focused: bool) {
-        root.focused-inputs = max(0, root.focused-inputs + (focused ? 1 : -1));
-        Workspace.inspector-text-focused = root.focused-inputs > 0;
-    }
     private property <string> rating-meaning:
         Workspace.inspector-rating == 1 ? "1 / 5 · Chill" :
         Workspace.inspector-rating == 2 ? "2 / 5 · Warmup" :
@@ -93,6 +84,7 @@ export component Inspector inherits Rectangle {
     width: 280px;
 
     FocusScope {
+        focus-on-tab-navigation: false;
         key-pressed(event) => {
             if (event.text == Key.Escape) { Workspace.command("close-inspector"); return accept; }
             return reject;
@@ -124,7 +116,7 @@ export component Inspector inherits Rectangle {
                                 clip: true;
                                 if Workspace.inspector-has-cover : Image {
                                     width: 100%; height: 100%;
-                                    source: Workspace.inspector-cover; image-fit: cover;
+                                    source: Workspace.inspector-cover; image-fit: cover; accessible-role: none;
                                 }
                                 if !Workspace.inspector-has-cover : VinylSleeve { width: 100%; height: 100%; }
                             }
@@ -181,6 +173,7 @@ export component Inspector inherits Rectangle {
                             }
                         }
                         Segments {
+                            label: "Track details";
                             labels: ["Info", "Cues & grid"];
                             current: root.preparation ? 1 : 0;
                             chosen(index) => { root.preparation = index == 1; }
@@ -194,11 +187,12 @@ export component Inspector inherits Rectangle {
                                 spacing: 5px;
                                 HorizontalLayout {
                                     spacing: 6px;
-                                    Text { text: "Rating"; color: Theme.muted; font-size: 12px; font-weight: 500; vertical-alignment: center; }
+                                    Text { accessible-role: none; text: "Rating"; color: Theme.muted; font-size: 12px; font-weight: 500; vertical-alignment: center; }
                                     Rectangle { horizontal-stretch: 1; }
                                     Text {
                                         min-width: 0px;
                                         text: root.rating-meaning;
+                                        accessible-label: "Rating, " + root.rating-meaning;
                                         color: Theme.faint;
                                         font-size: 12px;
                                         vertical-alignment: center;
@@ -206,6 +200,7 @@ export component Inspector inherits Rectangle {
                                     }
                                     if Workspace.inspector-rating > 0 : ActionButton {
                                         label: "Clear"; quiet: true;
+                                        description: "Clear rating";
                                         min-height: 20px; preferred-height: 20px; max-height: 20px;
                                         horizontal-padding: 6px; text-size: 12px;
                                         clicked => { Workspace.rate-track(0); }
@@ -223,32 +218,34 @@ export component Inspector inherits Rectangle {
                                         icon-tint: star < Workspace.inspector-rating ? Theme.star : Theme.star-off;
                                         quiet: true;
                                         description: "Rate " + (star + 1) + " out of 5";
+                                        checkable: true;
+                                        checked: star + 1 == Workspace.inspector-rating;
                                         clicked => { Workspace.rate-track(star + 1); }
                                     }
                                 }
                             }
 
-                            InspectorTags { focus-changed(focused) => { root.note-focus(focused); } }
+                            InspectorTags { }
 
                             if Workspace.metadata.length >= 9 : VerticalLayout {
                                 spacing: 10px;
-                                Field { field: Workspace.metadata[0]; edited(v) => { Workspace.edit-field(0, v); } focus-changed(f) => { root.note-focus(f); } }
+                                Field { field: Workspace.metadata[0]; edited(v) => { Workspace.edit-field(0, v); } }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[1]; edited(v) => { Workspace.edit-field(1, v); } focus-changed(f) => { root.note-focus(f); } }
-                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[3]; edited(v) => { Workspace.edit-field(3, v); } focus-changed(f) => { root.note-focus(f); } }
+                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[1]; edited(v) => { Workspace.edit-field(1, v); } }
+                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[3]; edited(v) => { Workspace.edit-field(3, v); } }
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[4]; edited(v) => { Workspace.edit-field(4, v); } focus-changed(f) => { root.note-focus(f); } }
-                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[5]; edited(v) => { Workspace.edit-field(5, v); } focus-changed(f) => { root.note-focus(f); } }
+                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[4]; edited(v) => { Workspace.edit-field(4, v); } }
+                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[5]; edited(v) => { Workspace.edit-field(5, v); } }
                                 }
                             }
 
                             if Workspace.metadata.length >= 9 : VerticalLayout {
                                 spacing: 10px;
-                                Field { field: Workspace.metadata[2]; edited(v) => { Workspace.edit-field(2, v); } focus-changed(f) => { root.note-focus(f); } }
-                                Field { field: Workspace.metadata[8]; edited(v) => { Workspace.edit-field(8, v); } focus-changed(f) => { root.note-focus(f); } }
+                                Field { field: Workspace.metadata[2]; edited(v) => { Workspace.edit-field(2, v); } }
+                                Field { field: Workspace.metadata[8]; edited(v) => { Workspace.edit-field(8, v); } }
                             }
 
                             if Workspace.inspector-dirty || Workspace.inspector-error != "" : HorizontalLayout {
@@ -309,6 +306,7 @@ export component Inspector inherits Rectangle {
                                             font-size: 11px; font-weight: 750;
                                             width: parent.width; height: parent.height;
                                             horizontal-alignment: center; vertical-alignment: center;
+                                            accessible-role: none;
                                         }
                                     }
                                     if marker.looping : VectorIcon {
@@ -317,6 +315,7 @@ export component Inspector inherits Rectangle {
                                     }
                                     ActionButton {
                                         label: marker.position + "  " + marker.title;
+                                        description: "Go to " + marker.title + ", " + marker.position + (marker.grid ? ", grid marker" : marker.looping ? ", loop" : "");
                                         y: (parent.height - 26px) / 2;
                                         min-width: 0px;
                                         min-height: 26px; preferred-height: 26px; max-height: 26px;
@@ -353,13 +352,14 @@ export component EditOverlay inherits Rectangle {
     accessible-role: groupbox;
     accessible-label: Workspace.form-title;
     public function activate() {
-        if (Workspace.command-mode) { palette.activate(); }
-        else { modal-focus.focus(); }
+        if (Workspace.command-mode) { Focus.remember(); palette.activate(); }
+        else { trap.enter(); }
     }
     TouchArea {
         clicked => { if (!Workspace.busy) { Workspace.cancel-form(); } }
     }
-    modal-focus := FocusScope {
+    trap := FocusTrap {
+        open: root.visible;
         palette := CommandPalette {
             visible: Workspace.command-mode;
             width: min(parent.width - 48px, 620px);
@@ -375,7 +375,7 @@ export component EditOverlay inherits Rectangle {
             panel := VerticalLayout {
                 padding: 20px;
                 spacing: 14px;
-                Text { text: Workspace.form-title; color: Theme.fg; font-size: 16px; font-weight: 650; }
+                Text { accessible-role: none; text: Workspace.form-title; color: Theme.fg; font-size: 16px; font-weight: 650; }
                 if Workspace.form-description != "" : Text {
                     text: Workspace.form-description;
                     color: Theme.muted; font-size: 13px; wrap: word-wrap;
@@ -385,6 +385,7 @@ export component EditOverlay inherits Rectangle {
 
                 if Workspace.form-has-image : Image {
                     source: Workspace.form-image;
+                    accessible-label: Workspace.form-title;
                     height: 190px;
                     image-fit: fill;
                 }

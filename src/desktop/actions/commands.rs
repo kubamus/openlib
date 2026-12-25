@@ -7,14 +7,15 @@ use super::{Controller, Form, FormKind, fold, icons, manual, model, string};
 /// The heights in `ui/command-palette.slint`.
 const ROW: f32 = 34.0;
 const HEADING: f32 = 30.0;
-/// Playlists listed before anything is typed. The sidebar shows them all, and typing finds the rest.
+/// Playlists, and sets, listed before anything is typed. The sidebar shows them all, and typing finds the rest.
 const PLAYLISTS_AT_REST: usize = 8;
 const MOST_MATCHES: usize = 100;
 /// The groups in the order they appear. What is selected or open comes first.
-const GROUPS: [&str; 10] = [
+const GROUPS: [&str; 11] = [
     "Selected tracks",
     "Current playlist",
     "Library",
+    "Sets",
     "Playlists",
     "Track prep",
     "Library health",
@@ -95,6 +96,29 @@ impl Controller {
             "set session record playlist live",
             "set-session",
         );
+
+        // Sets
+        add("Sets", "Every set you are planning", "Sets", "set builder plan list", "sets");
+        add("New set…", "Plan a set with slots to fill from the library", "Sets", "create plan setlist", "new-set");
+        add("New set from a tracklist…", "Paste a tracklist or choose a file, and match it to your library", "Sets", "import match paste m3u csv txt setlist", "workflow:tracklist");
+        if self.sets().open_id().is_some() {
+            add("Show the open set", "Back to the set in the side panel", "Sets", "panel plan", "panel:set");
+        }
+        if !state.selected.is_empty() {
+            add("Create set from the selected tracks…", "Start a set with the selection", "Sets", "selection new", "create-set");
+            if self.sets().open_id().is_some() {
+                add("Add selected tracks to the open set", "Goes in the marked slot, after it, or at the end (A)", "Sets", "selection fill slot", "add-to-set");
+            }
+        }
+        if state.current_playlist().is_some_and(|list| list["isFolder"] != true) {
+            add("Create set from this playlist…", "Start a set with the playlist’s tracks", "Sets", "playlist new", "set-from-playlist");
+        }
+        if !state.catalog.history.is_empty() {
+            add("Create set from play history…", "Start a set with what you played, in order", "Sets", "history played new", "set-from-history");
+        }
+        for set in self.sets().list() {
+            add(string(&set, "name"), "Open set", "Sets", "set open", &format!("set:{}", string(&set, "id")));
+        }
 
         // Track prep & Health
         add("Find mixable tracks…", "Discover harmonically and tempo-compatible tracks", "Track prep", "harmonic mixing camelot key bpm compatible", "workflow:mix");
@@ -268,12 +292,19 @@ fn listed_commands<'a>(entries: &'a [CommandEntry], query: &str) -> Vec<&'a Comm
                 .position(|name| *name == entry.category)
                 .unwrap_or(GROUPS.len())
         };
-        let mut playlists = 0;
+        let (mut playlists, mut sets) = (0, 0);
         let mut listed: Vec<_> = entries
             .iter()
             .filter(|entry| {
-                playlists += usize::from(entry.category == "Playlists");
-                entry.category != "Playlists" || playlists <= PLAYLISTS_AT_REST
+                let seen = if entry.category == "Playlists" {
+                    &mut playlists
+                } else if entry.action.starts_with("set:") {
+                    &mut sets
+                } else {
+                    return true;
+                };
+                *seen += 1;
+                *seen <= PLAYLISTS_AT_REST
             })
             .collect();
         listed.sort_by_key(|entry| group(entry));
@@ -365,23 +396,38 @@ const SHORTCUTS: &[ShortcutGroup] = &[
         ("⌘E", "Export DJ library"),
         ("⌘N", "New playlist"),
         ("⌘,", "Settings"),
-        ("⌘Z", "Undo the last library edit"),
+        ("⌘Z", "Undo the last library edit, or set edit"),
+        ("⇧⌘Z", "Redo a set edit"),
         ("⌘A", "Select every visible track"),
+        ("F6  ⇧F6", "Go to the next or previous area"),
+        ("⇧F10  ⌃Return", "Open the item’s menu"),
         ("Esc", "Close what is in front"),
     ]),
     ("Track table", 1, &[
         ("↑  ↓", "Move, with ⇧ to select a range"),
         ("Home  End  PgUp  PgDn", "Jump through the table"),
+        ("⌘↑  ⌘↓", "Move without selecting"),
+        ("⌘Return", "Add or remove from the selection"),
         ("Space", "Play or pause"),
         ("Return", "Play the focused track"),
         ("F2", "Open Track details"),
+        ("T", "Edit tags"),
+        ("A", "Add to the open set"),
         ("⌫", "Remove from playlist or library"),
-        ("⌥↑  ⌥↓", "Move tracks in a manual playlist"),
+        ("⌥↑  ⌥↓", "Move tracks in a playlist or queue"),
+        ("←  →", "Column width, on a heading"),
+    ]),
+    ("Set", 0, &[
+        ("Return", "Add the next track at this slot"),
+        ("⌥↑  ⌥↓", "Move the slot"),
+        ("M", "Move to Maybe, or put back"),
+        ("⌫", "Remove"),
     ]),
     ("Deck and cues", 1, &[
         ("⌘⌥↑  ⌘⌥↓", "Previous and next track"),
         ("⌥←  ⌥→", "Jump 4 beats"),
         ("⌘←  ⌘→", "Jump 16 beats"),
+        (",  .", "Previous and next section"),
         ("Pinch  ⌘ scroll", "Zoom the detail waveform"),
         ("←  →  ↑  ↓", "Nudge 10 ms in cues, with ⇧ 1 ms"),
         ("1–8", "Set or jump to a hot cue"),

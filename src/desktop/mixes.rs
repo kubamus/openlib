@@ -184,7 +184,7 @@ impl Controller {
         view.set_mix_label(pin.map(|pin| pin.label).unwrap_or_default().into());
         view.set_mix_title(reference.map(title).unwrap_or_default().into());
         drop(state);
-        self.mixes().rows.set_vec(rows);
+        super::workspace::refill(self.mixes().rows.clone().into(), rows);
         self.schedule_table_covers();
     }
 
@@ -217,6 +217,7 @@ impl Controller {
             .context("Track no longer exists.")?;
         match action {
             "show" => self.reveal_track(id),
+            "add-to-set" => self.add_to_set(vec![id.to_owned()]),
             "add-to-playlist" => self.add_to_playlist_form(&[id.to_owned()])?,
             "play" | "load" | "play-next" | "queue" => {
                 if let Some(playback) = self.playback() {

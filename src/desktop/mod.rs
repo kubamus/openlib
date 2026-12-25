@@ -1,10 +1,12 @@
 mod actions;
 mod drag;
+mod focus;
 mod jobs;
 mod legacy_storage;
 mod mixes;
 mod panes;
 mod playback;
+mod sets;
 mod table;
 mod tags;
 mod tint;
@@ -120,6 +122,7 @@ fn run() -> Result<()> {
         workspace.prepare_backup_callback(),
     );
 
+    focus::bind(&ui);
     let _file_drag = drag::install_file_drop(&ui, &workspace);
 
     let controller = workspace.clone();

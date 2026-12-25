@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, ActionButton, TextField, VectorIcon, TipBody } from "theme.slint";
 import { Workspace, TagOption } from "workspace-data.slint";
+import { Focus } from "focus.slint";
 
 // A tag as a switch. Size and text weight stay the same in every state, so nothing moves.
 component TagCell inherits Rectangle {
@@ -9,11 +10,10 @@ component TagCell inherits Rectangle {
     // The last cell while a new name is typed.
     in property <bool> creates;
     callback chosen();
-    private property <bool> by-mouse;
     border-radius: Theme.radius-nav;
     background: root.state == 2 ? Theme.key-fill : hit.pressed ? Theme.press : hit.has-hover ? Theme.surface-hi : root.creates ? transparent : Theme.surface;
-    border-width: focus.has-focus && !root.by-mouse ? 2px : root.state == 1 || root.creates ? 1px : 0px;
-    border-color: focus.has-focus && !root.by-mouse ? Theme.focus : root.state == 1 ? Theme.key-line : Theme.line-hi;
+    border-width: focus.has-focus && Focus.by-keys ? 2px : root.state == 1 || root.creates ? 1px : 0px;
+    border-color: focus.has-focus && Focus.by-keys ? Theme.focus : root.state == 1 ? Theme.key-line : Theme.line-hi;
     accessible-role: checkbox;
     accessible-label: root.creates ? "Create tag " + root.name : root.state == 1 ? root.name + " (on some of the tracks)" : root.name;
     accessible-checkable: !root.creates;
@@ -30,13 +30,12 @@ component TagCell inherits Rectangle {
         accessible-role: none;
     }
     focus := FocusScope {
-        changed has-focus => { if (!self.has-focus) { root.by-mouse = false; } }
         key-pressed(event) => {
             if (event.text == " " || event.text == Key.Return) { root.chosen(); return accept; }
             return reject;
         }
     }
-    hit := TouchArea { clicked => { root.by-mouse = true; root.chosen(); } }
+    hit := TouchArea { clicked => { root.chosen(); } }
     if label.preferred-width > label.width : Tooltip { TipBody { text: root.name; } }
 }
 
@@ -94,7 +93,6 @@ export component TagGrid inherits Rectangle {
 }
 
 export component InspectorTags inherits VerticalLayout {
-    callback focus-changed(bool);
     spacing: 6px;
     function clear() { Workspace.inspector-tag-query = ""; Workspace.filter-inspector-tags(""); }
     HorizontalLayout {
@@ -115,7 +113,6 @@ export component InspectorTags inherits VerticalLayout {
         placeholder-text: "Find or create a tag";
         clearable: true;
         text <=> Workspace.inspector-tag-query;
-        changed has-focus => { root.focus-changed(self.has-focus); }
         edited(value) => { Workspace.filter-inspector-tags(value); }
         cleared => { root.clear(); }
         accepted => {
@@ -141,7 +138,6 @@ export component InspectorTags inherits VerticalLayout {
 // The tags part of a form. Only the tags that are switched here change.
 export component FormTags inherits VerticalLayout {
     spacing: 6px;
-    init => { if (Workspace.form-fields.length == 0) { search.focus(); } }
     function clear() { Workspace.form-tag-query = ""; Workspace.filter-form-tags(""); }
     Text { text: "Tags"; color: Theme.muted; font-size: 12px; font-weight: 500; }
     search := TextField {

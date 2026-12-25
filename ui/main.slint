@@ -14,9 +14,13 @@ import { Stage, StageSize } from "stage.slint";
 import { Preparation } from "preparation.slint";
 import { SidePanel } from "side-panel.slint";
 import { Workflows, WorkflowPanel } from "workflows.slint";
+import { Focus, FocusTrap, FocusEntry } from "focus.slint";
+import { Sets, SetsPage } from "sets.slint";
 import { SpectrogramState, SpectrogramOverlay, SpectrogramTick } from "spectrogram.slint";
 
 export { Theme } from "tokens.slint";
+export { Focus } from "focus.slint";
+export { Sets, SetRow, SetSlot } from "sets.slint";
 export { Workspace, TrackRow, MixRow, NavigationRow, EditorField, MarkerRow, CommandItem, ShortcutSection, ShortcutRow, MenuOption, TagOption } from "workspace-data.slint";
 export { TableLayout, TrackColumn, ColumnOption } from "table-layout.slint";
 export { Deck, WavePalette, CueMark, CuePad, DeckPhrase, DeckSection, QueueTrack, WaveBin, BeatSegment, GridLabel, RulerTick } from "deck.slint";
@@ -59,104 +63,114 @@ component ActivityPopover inherits Sheet {
     height: min(content.preferred-height, 440px);
     accessible-role: groupbox;
     accessible-label: "Library activity";
+    init => { trap.enter(); }
 
     TouchArea {}
-    content := VerticalLayout {
-        padding: 16px;
-        spacing: 10px;
+    trap := FocusTrap {
+        loose: true;
+        content := VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
 
-        HorizontalLayout {
-            spacing: 8px;
-            Text { text: "Background analysis"; color: Theme.fg; font-size: 15px; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; }
-            IconButton {
-                icon: "close"; icon-size: 12px;
-                description: "Close library activity"; quiet: true;
-                width: 26px; min-height: 26px; preferred-height: 26px; max-height: 26px;
-                horizontal-padding: 0px;
-                clicked => { Workspace.activity-open = false; }
-            }
-        }
-
-        // Live status + pending count
-        Subtle {
-            text: Workspace.analysis-status != "" ? Workspace.analysis-status :
-                Workspace.activity-pending > 0 ? "\{Workspace.activity-pending} tracks queued for background analysis" :
-                "Background analysis is idle.";
-            color: Workspace.activity-running ? Theme.fg : Theme.muted;
-            font-size: 12px;
-            accessible-live-region: polite;
-        }
-
-        // Visual progress bar when manual analysis is running
-        if Workspace.manual-analysis : VerticalLayout {
-            spacing: 6px;
-            Rectangle {
-                height: 6px;
-                border-radius: 3px;
-                background: Theme.surface;
-                clip: true;
-                Rectangle {
-                    x: 0px;
-                    width: clamp(Workspace.activity-progress, 0, 1) * parent.width;
-                    height: parent.height;
-                    background: Theme.accent;
-                }
-            }
             HorizontalLayout {
-                alignment: end;
-                ActionButton {
-                    label: "Stop after this track";
-                    min-height: 26px; preferred-height: 26px; max-height: 26px;
-                    clicked => { Workspace.command("stop-analysis"); }
+                spacing: 8px;
+                Text { text: "Background analysis"; color: Theme.fg; font-size: 15px; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; }
+                IconButton {
+                    icon: "close"; icon-size: 12px;
+                    description: "Close library activity"; quiet: true;
+                    width: 26px; min-height: 26px; preferred-height: 26px; max-height: 26px;
+                    horizontal-padding: 0px;
+                    clicked => { Workspace.activity-open = false; }
                 }
             }
-        }
 
-        HorizontalLayout {
-            spacing: 6px;
-            ActionButton {
-                label: Workspace.analysis-status == "Analysis paused" ? "Resume auto-analysis" : "Pause auto-analysis";
-                min-height: 28px; preferred-height: 28px; max-height: 28px;
-                clicked => { Workspace.command(Workspace.analysis-status == "Analysis paused" ? "resume-analysis" : "pause-analysis"); }
+            // Live status + pending count
+            Subtle {
+                text: Workspace.analysis-status != "" ? Workspace.analysis-status :
+                    Workspace.activity-pending > 0 ? "\{Workspace.activity-pending} tracks queued for background analysis" :
+                    "Background analysis is idle.";
+                color: Workspace.activity-running ? Theme.fg : Theme.muted;
+                font-size: 12px;
+                accessible-live-region: polite;
             }
-            if Workspace.activity-failures.length > 0 : ActionButton {
-                label: "Retry all (\{Workspace.activity-failures.length})";
-                min-height: 28px; preferred-height: 28px; max-height: 28px;
-                clicked => { Workspace.command("retry-analysis"); }
-            }
-        }
 
-        if Workspace.activity-failures.length > 0 : Subtle {
-            text: "Recent issues (\{Workspace.activity-failures.length})";
-            font-size: 12px;
-            font-weight: 700;
-        }
-        if Workspace.activity-failures.length > 0 : ScrollView {
-            preferred-height: min(Workspace.activity-failures.length * 36px, 210px);
-            content-width: self.width - 10px;
-            VerticalLayout {
-                width: parent.width;
-                spacing: 4px;
-                for issue[index] in Workspace.activity-failures : Rectangle {
-                    min-height: 32px;
-                    border-radius: Theme.radius-art;
+            // Visual progress bar when manual analysis is running
+            if Workspace.manual-analysis : VerticalLayout {
+                spacing: 6px;
+                Rectangle {
+                    height: 6px;
+                    border-radius: 3px;
                     background: Theme.surface;
-                    HorizontalLayout {
-                        padding-left: 8px; padding-right: 6px; spacing: 6px;
-                        Text {
-                            horizontal-stretch: 1; min-width: 0px;
-                            text: issue;
-                            color: Theme.danger;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        ActionButton {
-                            label: "Retry";
-                            quiet: true;
-                            min-height: 24px; preferred-height: 24px; max-height: 24px;
-                            horizontal-padding: 7px;
-                            clicked => { Workspace.retry-failure(index); }
+                    clip: true;
+                    accessible-role: progress-indicator;
+                    accessible-label: "Analysis progress";
+                    accessible-value: round(clamp(Workspace.activity-progress, 0, 1) * 100);
+                    accessible-value-minimum: 0;
+                    accessible-value-maximum: 100;
+                    Rectangle {
+                        x: 0px;
+                        width: clamp(Workspace.activity-progress, 0, 1) * parent.width;
+                        height: parent.height;
+                        background: Theme.accent;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    ActionButton {
+                        label: "Stop after this track";
+                        min-height: 26px; preferred-height: 26px; max-height: 26px;
+                        clicked => { Workspace.command("stop-analysis"); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                ActionButton {
+                    label: Workspace.analysis-status == "Analysis paused" ? "Resume auto-analysis" : "Pause auto-analysis";
+                    min-height: 28px; preferred-height: 28px; max-height: 28px;
+                    clicked => { Workspace.command(Workspace.analysis-status == "Analysis paused" ? "resume-analysis" : "pause-analysis"); }
+                }
+                if Workspace.activity-failures.length > 0 : ActionButton {
+                    label: "Retry all (\{Workspace.activity-failures.length})";
+                    min-height: 28px; preferred-height: 28px; max-height: 28px;
+                    clicked => { Workspace.command("retry-analysis"); }
+                }
+            }
+
+            if Workspace.activity-failures.length > 0 : Subtle {
+                text: "Recent issues (\{Workspace.activity-failures.length})";
+                font-size: 12px;
+                font-weight: 700;
+            }
+            if Workspace.activity-failures.length > 0 : ScrollView {
+                preferred-height: min(Workspace.activity-failures.length * 36px, 210px);
+                content-width: self.width - 10px;
+                VerticalLayout {
+                    width: parent.width;
+                    spacing: 4px;
+                    for issue[index] in Workspace.activity-failures : Rectangle {
+                        min-height: 32px;
+                        border-radius: Theme.radius-art;
+                        background: Theme.surface;
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 6px; spacing: 6px;
+                            Text {
+                                horizontal-stretch: 1; min-width: 0px;
+                                text: issue;
+                                color: Theme.danger;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            ActionButton {
+                                label: "Retry";
+                                description: "Retry " + issue;
+                                quiet: true;
+                                min-height: 24px; preferred-height: 24px; max-height: 24px;
+                                horizontal-padding: 7px;
+                                clicked => { Workspace.retry-failure(index); }
+                            }
                         }
                     }
                 }
@@ -201,14 +215,24 @@ export component MainWindow inherits Window {
     private property <length> content-width: root.width - root.sidebar-width;
 
     // The right panel. It docks beside the table while both fit; otherwise it slides over it.
-    private property <bool> docks: root.content-width >= 892px;
-    private property <int> panel-tab: Deck.queue-open ? 2 : Workspace.inspector-open ? 1 : 0;
+    private property <bool> docks: root.content-width >= root.min-panel-width + 622px;
+    // Slots need a little more room than the other tabs.
+    private property <bool> set-open: Sets.open-id != "";
+    private property <length> min-panel-width: root.set-open ? 330px : 270px;
+    private property <int> panel-tab: Sets.shown && root.set-open ? 3 : Deck.queue-open ? 2 : Workspace.inspector-open ? 1 : 0;
     private property <bool> panel-shown: !root.tools-open && (root.panel-tab > 0 || Workspace.mixes-open || (root.docks && Workspace.panel-open));
     private property <bool> panel-docked: root.panel-shown && root.docks;
     private property <length> panel-top: root.editing && root.docks ? 8px : workspace.y;
-    private property <length> max-panel-width: max(270px, min(420px, root.content-width - 604px));
-    private property <length> panel-width: (Workspace.inspector-size > 0 ? Workspace.inspector-size * 1px : 288px).clamp(270px, root.max-panel-width);
+    private property <length> max-panel-width: max(root.min-panel-width, min(420px, root.content-width - 604px));
+    private property <length> panel-width: (Workspace.inspector-size > 0 ? Workspace.inspector-size * 1px : root.set-open ? 340px : 288px).clamp(root.min-panel-width, root.max-panel-width);
     changed docks => { Workspace.mixes-open = false; }
+    private property <bool> set-shown: root.panel-shown && root.panel-tab == 3;
+    // ⌘Z is one key for two histories: the set's while it is what you are working on.
+    function undo(redo: bool) {
+        let here = root.region-at() == 5;
+        if (root.set-shown && Sets.takes-undo(true, here)) { Sets.step(redo, here); }
+        else if (!redo && Workspace.can-undo) { Workspace.command("undo"); }
+    }
 
     // What is above the table gives way before the table drops below five rows.
     private property <length> strip-height: Workspace.sidebar-hidden ? 36px : 0px;
@@ -231,7 +255,6 @@ export component MainWindow inherits Window {
     private property <length> notice-area: root.tools-open ? root.content-width : workspace.width;
     private property <bool> editor-open: Workspace.form-title != "";
     private property <bool> about-open;
-    private property <bool> text-input-focused: search.has-focus || Workspace.inspector-text-focused || (root.editing && Deck.entry-focused);
     private property <bool> modal-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Workspace.menu-open;
     private property <bool> can-run-menu: !root.modal-open && !Workspace.busy;
     private property <bool> multi-bar-open: !root.tools-open && (Workspace.selection-count > 1 || Workspace.hidden-selection-count > 0);
@@ -244,10 +267,61 @@ export component MainWindow inherits Window {
     // The control that opened or closed a tool page is gone with it, so give the keyboard
     // somewhere to stand; otherwise Escape stops working.
     private property <string> tool-page: Workspace.shelf + (Workflows.open ? "/open" : "");
-    changed tool-page => { if (root.tools-open && !root.modal-open) { background-focus.focus(); } }
+    changed tool-page => {
+        if (!root.tools-open) { Focus.settle(); }
+        else if (!root.modal-open) { page-focus.focus(); }
+    }
+
+    // A dialog that keeps the keyboard to itself.
+    private property <bool> dialog-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open;
+    private property <bool> has-rows: Workspace.tracks.length > 0;
+    // The table takes over from an empty view, and hands over to one.
+    changed has-rows => {
+        if (root.has-rows && (app-focus.has-focus || background-focus.has-focus || empty-focus.has-focus)) { root.focus-table(); }
+        else if (!root.has-rows) { Focus.settle(); }
+    }
+    private property <bool> look-open: Deck.look-open;
+    changed look-open => { if (!root.look-open) { Focus.settle(); } }
+    private property <bool> activity-open: Workspace.activity-open;
+    changed activity-open => { if (!root.activity-open) { Focus.settle(); } }
 
     public function reset-table() { table.reset-scroll(); }
-    public function focus-table() { table.activate(); }
+    // Where the keyboard goes when nothing better is known: always somewhere that shows.
+    public function focus-table() {
+        if (root.dialog-open) { Focus.seek += 1; }
+        else if (root.tools-open) { page-focus.focus(); }
+        else if (root.has-rows) { table.activate(); }
+        else { empty-focus.focus(); }
+    }
+    // Back to what opened the dialog or menu that just closed.
+    public function return-focus() {
+        if (root.dialog-open || !Focus.restore()) { root.focus-table(); }
+    }
+
+    public function forget-openers() {
+        if (!root.modal-open && !Deck.look-open && !Workspace.activity-open) { Focus.forget(); }
+    }
+
+    // F6 goes around: sidebar, stage, preparation, filters, table or page, side panel.
+    private property <[bool]> regions: [!Workspace.sidebar-hidden, true, root.editing, root.filter-row, true, root.panel-shown];
+    function region-at() -> int {
+        if (app-focus.has-focus || background-focus.has-focus) { return -1; }
+        // Said by the table itself, which can lie under the panel.
+        if (table.has-keyboard) { return 4; }
+        Focus.locate();
+        if (Focus.at-x < root.sidebar-width) { return 0; }
+        if (Focus.at-y < below.y) { return 1; }
+        if (root.panel-shown && Focus.at-x > root.width - min(root.panel-width, root.content-width - 36px)) { return 5; }
+        if (root.tools-open) { return 4; }
+        if (Focus.at-y < below.y + filters.y) { return 2; }
+        return Focus.at-y < below.y + workspace.y ? 3 : 4;
+    }
+    function change-region(forward: bool) {
+        let next = Focus.next-region(root.region-at(), forward, root.regions);
+        if (next == 3) { search.focus(); }
+        else if (next == 4 && (root.tools-open || root.has-rows)) { root.focus-table(); }
+        else { Focus.region = next; Focus.entering += 1; }
+    }
     public function reveal-cursor() { table.reveal-cursor(); }
     public function file-drop-enabled() -> bool {
         return !Workflows.open && !root.editor-open && !root.about-open && !TableLayout.editor-open && !SpectrogramState.open && !Workspace.menu-open && !Workspace.busy;
@@ -259,10 +333,15 @@ export component MainWindow inherits Window {
     }
     public function focus-editor() { overlay.activate(); }
 
+    function close-about() {
+        root.about-open = false;
+        root.return-focus();
+    }
     function toggle-sidebar() {
         Workspace.sidebar-hidden = !Workspace.sidebar-hidden;
         Workspace.align-window-buttons();
         Workspace.save-pane-sizes();
+        Focus.settle();
     }
     function find() {
         search.focus();
@@ -272,6 +351,7 @@ export component MainWindow inherits Window {
         // A panel that slides over the table would leave nothing of it under the editor.
         if (!root.docks) {
             Workspace.mixes-open = false;
+            Sets.shown = false;
             if (Deck.queue-open && !Deck.preparation-open) { Deck.toggle-queue(); }
         }
         if (root.tools-open) {
@@ -284,8 +364,8 @@ export component MainWindow inherits Window {
     function toggle-panel() { Workspace.command(!root.panel-shown ? "panel:mixes" : root.panel-docked ? "panel:hide" : "panel:dismiss"); }
     // One way back: a tool returns to its shelf, a shelf to the library, a view to the previous view.
     function leave() {
-        if (Workflows.open) { if (!Workflows.busy) { Workflows.close(); table.activate(); } }
-        else if (Workspace.shelf != "") { Workspace.shelf = ""; table.activate(); }
+        if (Workflows.open) { if (!Workflows.busy) { Workflows.close(); root.focus-table(); } }
+        else if (Workspace.shelf != "") { Workspace.shelf = ""; root.focus-table(); }
         else if (Workspace.can-go-back) { Workspace.go-back(); }
     }
 
@@ -305,8 +385,9 @@ export component MainWindow inherits Window {
         }
         Menu {
             title: "Edit";
-            MenuItem { title: "Undo Library Change"; shortcut: @keys(Control + Z); enabled: root.can-run-menu && !root.text-input-focused && Workspace.can-undo; activated => { Workspace.command("undo"); } }
-            MenuItem { title: "Select All"; shortcut: @keys(Control + A); enabled: root.can-run-menu && !root.text-input-focused && !root.tools-open; activated => { Workspace.command("select-all"); } }
+            MenuItem { title: root.set-shown ? "Undo" : "Undo Library Change"; shortcut: @keys(Control + Z); enabled: root.can-run-menu && !Focus.in-text && !Workflows.open && (Workspace.can-undo || root.set-shown); activated => { root.undo(false); } }
+            MenuItem { title: "Redo Set Change"; shortcut: @keys(Control + Shift + Z); enabled: root.can-run-menu && !Focus.in-text && root.set-shown && Sets.redo != ""; activated => { root.undo(true); } }
+            MenuItem { title: "Select All"; shortcut: @keys(Control + A); enabled: root.can-run-menu && !Focus.in-text && !root.tools-open; activated => { Workspace.command("select-all"); } }
             MenuSeparator {}
             MenuItem { title: "Filter Tracks…"; enabled: root.can-run-menu && !Workflows.open; activated => { Workspace.command("filters"); } }
             MenuItem { title: "Manage Tags…"; enabled: root.can-run-menu; activated => { Workspace.command("manage-tags"); } }
@@ -332,6 +413,8 @@ export component MainWindow inherits Window {
         Menu {
             title: "Playlist";
             MenuItem { title: "New Playlist…"; shortcut: @keys(Control + N); enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("new-playlist"); } }
+            MenuItem { title: "New Set…"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("new-set"); } }
+            MenuItem { title: "New Set from a Tracklist…"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("workflow:tracklist"); } }
             MenuItem { title: "Edit Current Playlist…"; enabled: root.can-run-menu && Workspace.is-playlist; activated => { Workspace.command("edit-playlist"); } }
             MenuItem { title: "Sort Current Playlist…"; enabled: root.can-run-menu && Workspace.manual-playlist; activated => { Workspace.command("sort-playlist"); } }
             MenuItem { title: "Compare or Merge Playlists…"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("compare"); } }
@@ -347,6 +430,8 @@ export component MainWindow inherits Window {
             MenuItem { title: "Track Columns…"; enabled: root.can-run-menu; activated => { Workspace.command("track-columns"); } }
             MenuItem { title: root.panel-shown && root.panel-tab == 0 ? "Hide Mixes Next" : "Show Mixes Next"; enabled: root.can-run-menu && !Workflows.busy; activated => { if (root.panel-shown && root.panel-tab == 0) { root.toggle-panel(); } else { Workspace.command("panel:mixes"); } } }
             MenuItem { title: root.panel-shown && root.panel-tab == 2 ? "Hide Playback Queue" : "Show Playback Queue"; enabled: root.can-run-menu && !Workflows.busy; activated => { Workspace.command(root.panel-shown && root.panel-tab == 2 ? "panel:dismiss" : "panel:queue"); } }
+            MenuItem { title: "Sets"; enabled: root.can-run-menu && !Workflows.busy; activated => { Workspace.command("sets"); } }
+            MenuItem { title: "Show Open Set"; enabled: root.can-run-menu && !Workflows.busy && root.set-open; activated => { Workspace.command("panel:set"); } }
             MenuItem { title: "Library Activity"; enabled: root.can-run-menu; activated => { Workspace.activity-open = !Workspace.activity-open; } }
             MenuSeparator {}
             MenuItem { title: Workspace.sidebar-hidden ? "Show Sidebar" : "Hide Sidebar"; shortcut: @keys(Control + Meta + S); activated => { root.toggle-sidebar(); } }
@@ -368,20 +453,28 @@ export component MainWindow inherits Window {
             MenuSeparator {}
             MenuItem { title: Workspace.session-count < 0 ? "Start Set Session" : "Save Set Session…"; enabled: root.can-run-menu; activated => { Workspace.command("set-session"); } }
             MenuItem { title: "Save Playback History…"; enabled: root.can-run-menu; activated => { Workspace.command("save-history"); } }
+            MenuItem { title: "Create Set from Playback History…"; enabled: root.can-run-menu; activated => { Workspace.command("set-from-history"); } }
         }
         Menu {
             title: "Help";
             MenuItem { title: "Keyboard Shortcuts"; enabled: root.can-run-menu; activated => { Workspace.command("shortcuts"); } }
-            MenuItem { title: "About OpenLib"; activated => { root.about-open = true; about-focus.focus(); } }
+            MenuItem { title: "About OpenLib"; activated => { root.about-open = true; about-focus.enter(); } }
         }
     }
 
     app-focus := FocusScope {
+        // The whole window. It holds the keyboard when nothing else does, and is no stop.
+        focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
+            if (event.text != Key.Shift && event.text != Key.Control && event.text != Key.Meta && event.text != Key.Alt) { Focus.by-keys = true; }
+            if (event.text == Key.F6) {
+                if (!root.modal-open) { root.change-region(!event.modifiers.shift); }
+                return accept;
+            }
             if (event.text == Key.Escape && Workspace.menu-open) { Workspace.close-menu(); return accept; }
             if (event.text == Key.Escape && SpectrogramState.open) { SpectrogramState.close(); return accept; }
             if (event.text == Key.Escape && TableLayout.editor-open) { TableLayout.cancel-editor(); return accept; }
-            if (event.text == Key.Escape && root.about-open) { root.about-open = false; table.activate(); return accept; }
+            if (event.text == Key.Escape && root.about-open) { root.close-about(); return accept; }
             if (event.text == Key.Escape && root.editor-open) {
                 Workspace.cancel-form();
                 return accept;
@@ -394,13 +487,14 @@ export component MainWindow inherits Window {
                     Workspace.query = "";
                     Workspace.search("");
                 }
-                table.activate();
+                root.focus-table();
                 return accept;
             }
             if (event.text == Key.Escape && root.tools-open && !Workflows.busy) { root.leave(); return accept; }
-            if (event.text == Key.Escape && root.editing) { Deck.toggle-preparation(); table.activate(); return accept; }
+            if (event.text == Key.Escape && root.editing) { Deck.toggle-preparation(); root.focus-table(); return accept; }
             if (event.text == Key.Escape && root.panel-shown && root.panel-tab > 0) { Workspace.command("panel:dismiss"); return accept; }
-            if (!root.modal-open && !root.text-input-focused && (event.modifiers.meta || event.modifiers.control) && !event.modifiers.alt && !event.modifiers.shift) {
+            if (event.text == Key.Escape && Workspace.notice != "" && !root.modal-open) { Workspace.dismiss-notice(); return accept; }
+            if (!root.modal-open && !Focus.typing() && (event.modifiers.meta || event.modifiers.control) && !event.modifiers.alt && !event.modifiers.shift) {
                 if (event.text == "[") {
                     root.leave();
                     return accept;
@@ -413,9 +507,9 @@ export component MainWindow inherits Window {
             return reject;
         }
         key-pressed(event) => {
-            if (!root.modal-open && !Workflows.open && !root.text-input-focused) {
-                if ((event.modifiers.meta || event.modifiers.control) && !event.modifiers.alt && !event.modifiers.shift && (event.text == "z" || event.text == "Z") && Workspace.can-undo) {
-                    Workspace.command("undo");
+            if (!root.modal-open && !Workflows.open && !Focus.typing()) {
+                if ((event.modifiers.meta || event.modifiers.control) && !event.modifiers.alt && (event.text == "z" || event.text == "Z") && (root.set-shown || (Workspace.can-undo && !event.modifiers.shift))) {
+                    root.undo(event.modifiers.shift);
                     return accept;
                 }
                 if (event.text == " " && !event.repeat) { Deck.toggle(); return accept; }
@@ -425,6 +519,7 @@ export component MainWindow inherits Window {
         }
         background-focus := FocusScope {
             enabled: !root.modal-open;
+            focus-on-tab-navigation: false;
             // The loaded track lights the whole window from above, and fades before the library.
             Rectangle {
                 x: 0px; y: 0px;
@@ -450,6 +545,8 @@ export component MainWindow inherits Window {
                 width: root.content-width;
                 height: root.height;
                 clip: true;
+                accessible-role: main;
+                accessible-label: "Library";
 
                 // Without the sidebar the window controls need a home of their own.
                 if Workspace.sidebar-hidden : Rectangle {
@@ -511,39 +608,51 @@ export component MainWindow inherits Window {
                         plot-height: root.plot-height;
                         scrubbing: stage.dragging;
                         playhead: stage.playhead;
-                        dismiss => { root.toggle-preparation(); table.activate(); }
+                        dismiss => { root.toggle-preparation(); root.focus-table(); }
                     }
 
                     // Tool pages say where you are and how to get back.
-                    if root.tools-open : Rectangle {
-                        y: 0px; height: 50px;
-                        IconButton {
-                            x: 17px; y: 10px; width: 30px; height: 30px; horizontal-padding: 0px;
-                            icon: "chevron-left"; icon-size: 15px;
-                            quiet: true;
-                            description: "Back";
-                            tooltip: "Back  Esc";
-                            enabled: root.can-leave;
-                            clicked => { root.leave(); }
+                    // The page itself has the keyboard after it opens; Tab goes on to its controls.
+                    page-focus := FocusScope {
+                        visible: root.tools-open;
+                        focus-on-tab-navigation: false;
+                        accessible-role: region;
+                        accessible-label: Workflows.open ? Workflows.title : shelf-text.heading;
+                        if root.tools-open : Rectangle {
+                            y: 0px; height: 50px;
+                            IconButton {
+                                x: 17px; y: 10px; width: 30px; height: 30px; horizontal-padding: 0px;
+                                icon: "chevron-left"; icon-size: 15px;
+                                quiet: true;
+                                description: "Back";
+                                tooltip: "Back  Esc";
+                                enabled: root.can-leave;
+                                clicked => { root.leave(); }
+                            }
+                            HorizontalLayout {
+                                x: 54px; width: parent.width - 54px - Theme.gutter; height: 49px;
+                                spacing: 10px;
+                                alignment: start;
+                                Text { accessible-role: none; text: Workflows.open ? Workflows.title : shelf-text.heading; color: Theme.fg; font-size: 15px; font-weight: 650; vertical-alignment: center; }
+                                Text { min-width: 0px; text: Workflows.open ? (Workflows.busy ? "Working…" : "") : shelf-text.caption; color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                            }
                         }
-                        HorizontalLayout {
-                            x: 54px; width: parent.width - 54px - Theme.gutter; height: 49px;
-                            spacing: 10px;
-                            alignment: start;
-                            Text { text: Workflows.open ? Workflows.title : shelf-text.heading; color: Theme.fg; font-size: 15px; font-weight: 650; vertical-alignment: center; }
-                            Text { min-width: 0px; text: Workflows.open ? (Workflows.busy ? "Working…" : "") : shelf-text.caption; color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                        shelf-text := Shelf {
+                            visible: Workspace.shelf != "" && Workspace.shelf != "sets" && !Workflows.open;
+                            x: 0px; y: 50px;
+                            width: parent.width;
+                            height: parent.height - 50px;
                         }
-                    }
-                    shelf-text := Shelf {
-                        visible: Workspace.shelf != "" && !Workflows.open;
-                        x: 0px; y: 50px;
-                        width: parent.width;
-                        height: parent.height - 50px;
-                    }
-                    if Workflows.open : WorkflowPanel {
-                        x: 0px; y: 50px;
-                        width: parent.width;
-                        height: parent.height - 50px;
+                        if Workspace.shelf == "sets" && !Workflows.open : SetsPage {
+                            x: 0px; y: 50px;
+                            width: parent.width;
+                            height: parent.height - 50px;
+                        }
+                        if Workflows.open : WorkflowPanel {
+                            x: 0px; y: 50px;
+                            width: parent.width;
+                            height: parent.height - 50px;
+                        }
                     }
 
                     // Find on the left, what you are looking at and what you can add on the right.
@@ -552,6 +661,8 @@ export component MainWindow inherits Window {
                         x: 0px; y: root.editing ? 127px + root.plot-height : 0px;
                         width: root.editing ? workspace.width : parent.width;
                         height: root.filter-row ? 50px : 0px;
+                        accessible-role: AccessibleRole.search;
+                        accessible-label: "Search and filters";
                         private property <bool> tight: self.width < 960px;
                         // Active filters show their value; together they get what the rest of the row leaves.
                         private property <int> chosen: (Workspace.bpm-index > 0 ? 1 : 0) + (Workspace.genre-index > 0 ? 1 : 0) +
@@ -570,8 +681,8 @@ export component MainWindow inherits Window {
                             text <=> Workspace.query;
                             placeholder-text: "Search tracks";
                             edited(value) => { Workspace.search(value); }
-                            cleared => { Workspace.search(""); table.activate(); }
-                            accepted => { table.activate(); }
+                            cleared => { Workspace.search(""); root.focus-table(); }
+                            accepted => { root.focus-table(); }
                         }
                         find-tools := HorizontalLayout {
                             x: Theme.gutter + parent.search-width + 6px; y: 10px;
@@ -579,12 +690,11 @@ export component MainWindow inherits Window {
                             spacing: 6px;
                             if Workspace.mix-filter-label != "" || Workspace.mix-label != "" : mix-chip := Rectangle {
                                 private property <bool> on: Workspace.mix-filter-label != "";
-                                private property <bool> by-mouse;
                                 width: chip-row.preferred-width;
                                 border-radius: Theme.radius;
                                 background: self.on ? Theme.key-fill : chip-hit.has-hover ? Theme.surface-hi : Theme.surface;
                                 animate background { duration: Theme.quick; easing: ease; }
-                                border-width: chip-focus.has-focus && !self.by-mouse ? 2px : 0px;
+                                border-width: chip-focus.has-focus && Focus.by-keys ? 2px : 0px;
                                 border-color: Theme.focus;
                                 accessible-role: button;
                                 accessible-checkable: true;
@@ -599,18 +709,18 @@ export component MainWindow inherits Window {
                                         color: mix-chip.on ? Theme.key-text : chip-hit.has-hover ? Theme.fg : Theme.muted;
                                         font-size: 12.5px; font-weight: 600;
                                         vertical-alignment: center;
+                                        accessible-role: none;
                                     }
                                     if mix-chip.on : VectorIcon { name: "close"; size: 11px; tint: Theme.key-text; y: (parent.height - 11px) / 2; }
                                 }
                                 chip-focus := FocusScope {
-                                    changed has-focus => { if (!self.has-focus) { mix-chip.by-mouse = false; } }
                                     key-pressed(event) => {
                                         if (event.text == " " || event.text == Key.Return) { Workspace.command("toggle-mix-filter"); return accept; }
                                         return reject;
                                     }
                                 }
                                 chip-hit := TouchArea {
-                                    clicked => { mix-chip.by-mouse = true; Workspace.command("toggle-mix-filter"); }
+                                    clicked => { Workspace.command("toggle-mix-filter"); }
                                     Tooltip { TipBody { text: mix-chip.on ? "Matches " + Workspace.mix-filter-detail : "Only tracks that mix with " + Workspace.mix-title; } }
                                 }
                             }
@@ -700,6 +810,7 @@ export component MainWindow inherits Window {
                                 label: Workspace.activity-errors > 0 ? "\{Workspace.activity-errors}" : "";
                                 quiet: true;
                                 selected: Workspace.activity-open;
+                                checkable: true;
                                 description: Workspace.activity-errors > 0 ? "Background analysis, \{Workspace.activity-errors} issues" : "Background analysis";
                                 tooltip: Workspace.analysis-status != "" ? Workspace.analysis-status : "Background analysis";
                                 clicked => { Workspace.activity-open = !Workspace.activity-open; }
@@ -773,6 +884,11 @@ export component MainWindow inherits Window {
                                     label: "Save as playlist…";
                                     clicked => { Workspace.command("save-history"); }
                                 }
+                                if Workspace.view == "history" && Workspace.tracks.length > 0 : ActionButton {
+                                    label: "Create set…";
+                                    description: "Create a set from what you played";
+                                    clicked => { Workspace.command("set-from-history"); }
+                                }
                                 if Workspace.view == "history" : ActionButton {
                                     icon: "record";
                                     label: Workspace.session-count < 0 ? "Record a set" : "Save set (\{Workspace.session-count})";
@@ -805,23 +921,36 @@ export component MainWindow inherits Window {
                         clip: true;
                         table := TrackTable {
                             visible: Workspace.tracks.length > 0;
+                            // Over a narrow table the panel leaves no room to point at rows.
+                            adds-to-set: root.set-open && (root.set-shown || !root.docks);
                         }
-                        if Workspace.tracks.length == 0 : VerticalLayout {
+                        // Has the keyboard while there is nothing to use, so VoiceOver has something to read.
+                        private property <string> empty-title: !Workspace.ready ? "Opening your library" :
+                            Workspace.library-empty ? "Bring your music in" :
+                            Workspace.query != "" || Workspace.filters-active ? "No matching tracks" :
+                            Workspace.view == "missing" ? "No missing audio files" :
+                            Workspace.view == "incoming" ? "No incoming tracks to review" :
+                            Workspace.view == "archive" ? "Archive is empty" :
+                            Workspace.view == "history" ? "No recently played tracks" :
+                            Workspace.is-folder-view ? "Playlist folder" :
+                            Workspace.is-smart-playlist ? "No tracks match this smart playlist" :
+                            "This playlist is empty";
+                        empty-focus := FocusScope {
+                            visible: !root.has-rows;
+                            width: 0px; height: 0px;
+                            focus-on-click: false;
+                            focus-on-tab-navigation: false;
+                            accessible-role: region;
+                            accessible-label: workspace.empty-title;
+                        }
+                        if !root.has-rows : FocusEntry { region: 4; }
+                        if !root.has-rows : VerticalLayout {
                             alignment: center;
                             padding: 28px;
                             spacing: 8px;
                             if Workspace.ready && Workspace.library-empty : HorizontalLayout { alignment: center; padding-bottom: 12px; BrandMark {} }
                             Text {
-                                text: !Workspace.ready ? "Opening your library" :
-                                    Workspace.library-empty ? "Bring your music in" :
-                                    Workspace.query != "" || Workspace.filters-active ? "No matching tracks" :
-                                    Workspace.view == "missing" ? "No missing audio files" :
-                                    Workspace.view == "incoming" ? "No incoming tracks to review" :
-                                    Workspace.view == "archive" ? "Archive is empty" :
-                                    Workspace.view == "history" ? "No recently played tracks" :
-                                    Workspace.is-folder-view ? "Playlist folder" :
-                                    Workspace.is-smart-playlist ? "No tracks match this smart playlist" :
-                                    "This playlist is empty";
+                                text: workspace.empty-title;
                                 color: Theme.fg;
                                 font-size: 18px; font-weight: 650;
                                 horizontal-alignment: center;
@@ -894,9 +1023,10 @@ export component MainWindow inherits Window {
                         x: parent.width - root.panel-width - self.width / 2;
                         y: root.panel-top + 32px;
                         height: parent.height - self.y;
-                        label: "Resize track details";
-                        drag(x) => { Workspace.inspector-size = (root.width - x).clamp(270px, root.max-panel-width) / 1px; }
-                        step(amount) => { Workspace.inspector-size = (root.panel-width - amount * 1px).clamp(270px, root.max-panel-width) / 1px; }
+                        label: "Resize side panel";
+                        size: root.panel-width;
+                        drag(x) => { Workspace.inspector-size = (root.width - x).clamp(root.min-panel-width, root.max-panel-width) / 1px; }
+                        step(amount) => { Workspace.inspector-size = (root.panel-width - amount * 1px).clamp(root.min-panel-width, root.max-panel-width) / 1px; }
                         commit => { Workspace.save-pane-sizes(); }
                         reset => { Workspace.inspector-size = 0; Workspace.save-pane-sizes(); }
                     }
@@ -907,6 +1037,7 @@ export component MainWindow inherits Window {
                 y: 52px;
                 height: root.height - 52px;
                 label: "Resize sidebar";
+                size: root.sidebar-width;
                 drag(x) => { Workspace.sidebar-size = x.clamp(180px, root.max-sidebar-width) / 1px; }
                 step(amount) => { Workspace.sidebar-size = (root.sidebar-width + amount * 1px).clamp(180px, root.max-sidebar-width) / 1px; }
                 commit => { Workspace.save-pane-sizes(); }
@@ -927,6 +1058,8 @@ export component MainWindow inherits Window {
             drop-shadow-blur: 24px;
             drop-shadow-color: Theme.shadow;
             drop-shadow-offset-y: 8px;
+            accessible-role: groupbox;
+            accessible-label: "Selected tracks";
             TouchArea {}
             multi-row := HorizontalLayout {
                 padding: 8px;
@@ -985,7 +1118,10 @@ export component MainWindow inherits Window {
             }
         }
 
-        if Workspace.notice != "" : Rectangle {
+        if Workspace.notice != "" : toast := Rectangle {
+            private property <bool> on-action;
+            // It stays while it is pointed at or has the keyboard.
+            function hold() { Workspace.pause-notice(toast-hit.has-hover || dismiss-focus.has-focus || self.on-action); }
             private property <float> shown: 0;
             init => { self.shown = 1; }
             animate shown { duration: 220ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
@@ -1001,9 +1137,12 @@ export component MainWindow inherits Window {
             drop-shadow-blur: 20px;
             drop-shadow-color: Theme.shadow;
             drop-shadow-offset-y: 6px;
+            accessible-role: groupbox;
+            accessible-label: "Message";
             toast-row := HorizontalLayout {
                 padding-left: 14px; padding-right: 12px; spacing: 12px;
                 Text {
+                    min-width: 0px;
                     text: Workspace.notice;
                     color: Workspace.notice-error ? #ffd9d5 : Theme.fg;
                     font-size: 13px; font-weight: 500;
@@ -1011,11 +1150,37 @@ export component MainWindow inherits Window {
                     overflow: elide;
                     accessible-live-region: Workspace.notice-error ? assertive : polite;
                 }
+                if Workspace.notice-action != "" : Rectangle { width: 54px; }
                 VectorIcon { name: "close"; size: 10px; tint: Theme.faint; y: (parent.height - 10px) / 2; }
             }
+            dismiss := Rectangle {
+                x: parent.width - 28px; y: 7px; width: 22px; height: 22px;
+                border-radius: Theme.radius-nav;
+                border-width: dismiss-focus.has-focus && Focus.by-keys ? 2px : 0px;
+                border-color: Theme.focus;
+                accessible-role: button;
+                accessible-label: "Dismiss message";
+                accessible-action-default => { Workspace.dismiss-notice(); }
+                dismiss-focus := FocusScope {
+                    changed has-focus => { toast.hold(); }
+                    key-pressed(event) => {
+                        if (event.text == " " || event.text == Key.Return) { Workspace.dismiss-notice(); Focus.settle(); return accept; }
+                        return reject;
+                    }
+                }
+            }
             toast-hit := TouchArea {
-                changed has-hover => { Workspace.pause-notice(self.has-hover); }
+                changed has-hover => { toast.hold(); }
                 clicked => { Workspace.dismiss-notice(); }
+            }
+            if Workspace.notice-action != "" : ActionButton {
+                x: parent.width - 34px - self.width; y: 5px; width: 54px; height: 26px;
+                min-height: 26px; max-height: 26px; horizontal-padding: 8px;
+                label: Workspace.notice-action;
+                description: Workspace.notice-action + ", " + Workspace.notice;
+                changed hovered => { toast.on-action = self.hovered || self.keyboard-focus; toast.hold(); }
+                changed keyboard-focus => { toast.on-action = self.hovered || self.keyboard-focus; toast.hold(); }
+                clicked => { Workspace.undo-notice(); Focus.settle(); }
             }
         }
 
@@ -1054,23 +1219,27 @@ export component MainWindow inherits Window {
         Rectangle {
             visible: root.about-open;
             background: Theme.scrim;
-            TouchArea { clicked => { root.about-open = false; table.activate(); } }
-            about-focus := FocusScope {}
-            Sheet {
-                width: 360px; height: 280px;
-                TouchArea {}
-                VerticalLayout {
-                    padding: 24px; spacing: 16px;
-                    HorizontalLayout { alignment: start; BrandMark {} }
-                    Text { text: "OpenLib"; color: Theme.fg; font-size: 20px; font-weight: 650; }
-                    Subtle { text: "Your DJ library, on your Mac."; }
-                    AboutSlint {}
-                    Rectangle { vertical-stretch: 1; }
-                    HorizontalLayout {
-                        alignment: end;
-                        about-dismiss := ActionButton {
-                            label: "Done";
-                            clicked => { root.about-open = false; table.activate(); }
+            TouchArea { clicked => { root.close-about(); } }
+            accessible-role: groupbox;
+            accessible-label: "About OpenLib";
+            about-focus := FocusTrap {
+                open: root.about-open;
+                Sheet {
+                    width: 360px; height: 280px;
+                    TouchArea {}
+                    VerticalLayout {
+                        padding: 24px; spacing: 16px;
+                        HorizontalLayout { alignment: start; BrandMark {} }
+                        Text { text: "OpenLib"; color: Theme.fg; font-size: 20px; font-weight: 650; }
+                        Subtle { text: "Your DJ library, on your Mac."; }
+                        AboutSlint {}
+                        Rectangle { vertical-stretch: 1; }
+                        HorizontalLayout {
+                            alignment: end;
+                            ActionButton {
+                                label: "Done";
+                                clicked => { root.close-about(); }
+                            }
                         }
                     }
                 }

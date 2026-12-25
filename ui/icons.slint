@@ -198,6 +198,11 @@ export component VectorIcon inherits Rectangle {
         stroke: root.tint; stroke-width: 1.4px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
         commands: "M 5.5 3 L 2.5 6 L 5.5 9 M 2.5 6 L 9.5 6 A 3.6 3.6 0 0 1 9.5 13.2 L 6 13.2";
     }
+    if root.name == "redo" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.4px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;
+        commands: "M 10.5 3 L 13.5 6 L 10.5 9 M 13.5 6 L 6.5 6 A 3.6 3.6 0 0 0 6.5 13.2 L 10 13.2";
+    }
     if root.name == "activity" : Path {
         width: parent.width; height: parent.height; viewbox-width: 16; viewbox-height: 16;
         stroke: root.tint; stroke-width: 1.4px; stroke-line-cap: round; stroke-line-join: round; fill: transparent;

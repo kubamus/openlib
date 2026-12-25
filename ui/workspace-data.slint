@@ -189,6 +189,8 @@ export global Workspace {
     in property <string> drop-target-label: "Drop to import music";
     in property <string> notice;
     in property <bool> notice-error;
+    // What the message offers to do about it. Only ever "Undo".
+    in property <string> notice-action;
     in property <string> watch-label: "Watch folder";
     in property <bool> watch-active;
     in property <bool> watch-error;
@@ -199,7 +201,6 @@ export global Workspace {
     in property <[string]> activity-failures;
     in-out property <bool> activity-open;
     in-out property <bool> inspector-open;
-    in-out property <bool> inspector-text-focused;
     in property <string> inspector-id;
     in property <string> inspector-title;
     in property <string> inspector-subtitle;
@@ -273,6 +274,8 @@ export global Workspace {
     callback sort(string);
     callback select(int, bool, bool);
     callback move-cursor(int, bool);
+    // Moves the keyboard to a row without selecting it.
+    callback place-cursor(int);
     callback play(int);
     callback command(string);
     callback context-command(int, string);
@@ -294,6 +297,7 @@ export global Workspace {
     callback cancel-form();
     callback marker-action(bool, int, string);
     callback dismiss-notice();
+    callback undo-notice();
     callback pause-notice(bool);
     callback retry-failure(int);
     pure callback transfer-for-track(string, int) -> data-transfer;

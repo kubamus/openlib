@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, VectorIcon } from "theme.slint";
 import { Workspace } from "workspace-data.slint";
+import { Focus } from "focus.slint";
 
 struct Tool {
     icon: string,
@@ -14,19 +15,19 @@ component ToolRow inherits Rectangle {
     in property <Tool> tool;
     in property <string> note;
     in property <bool> attention;
+    private property <string> shown-detail: root.tool.track && Workspace.cursor-index < 0 ? "Select a track in the library first." : root.tool.detail;
     private property <bool> enabled: Workspace.ready && !Workspace.busy && (!root.tool.track || Workspace.cursor-index >= 0);
     height: 56px;
     background: hit.pressed ? Theme.press : hit.has-hover ? Theme.surface : transparent;
     animate background { duration: Theme.quick; easing: ease; }
     opacity: root.enabled ? 1.0 : 0.5;
-    border-width: focus.has-focus && !root.by-mouse ? 2px : 0px;
+    border-width: focus.has-focus && Focus.by-keys ? 2px : 0px;
     border-color: Theme.focus;
     border-radius: Theme.radius-card;
-    private property <bool> by-mouse;
     forward-focus: focus;
     accessible-role: button;
-    accessible-label: root.tool.title;
-    accessible-description: root.tool.detail;
+    accessible-label: root.tool.title + (root.note == "" ? "" : ", " + root.note);
+    accessible-description: root.shown-detail;
     accessible-enabled: root.enabled;
     accessible-action-default => { root.open(); }
     function open() {
@@ -37,13 +38,12 @@ component ToolRow inherits Rectangle {
     focus := FocusScope {
         x: 0px; width: 100%;
         enabled: root.enabled;
-        changed has-focus => { if (!self.has-focus) { root.by-mouse = false; } }
         key-pressed(event) => {
             if (event.text == " " || event.text == Key.Return) { root.open(); return accept; }
             return reject;
         }
     }
-    hit := TouchArea { enabled: root.enabled; clicked => { root.by-mouse = true; root.open(); } }
+    hit := TouchArea { enabled: root.enabled; clicked => { root.open(); } }
     HorizontalLayout {
         padding-left: 14px; padding-right: 14px; spacing: 14px;
         VectorIcon { name: root.tool.icon; size: 18px; tint: Theme.muted; y: (parent.height - 18px) / 2; }
@@ -51,11 +51,12 @@ component ToolRow inherits Rectangle {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 2px;
-            Text { min-width: 0px; text: root.tool.title; color: Theme.fg; font-size: 13.5px; font-weight: 600; overflow: elide; }
+            Text { min-width: 0px; text: root.tool.title; color: Theme.fg; font-size: 13.5px; font-weight: 600; overflow: elide; accessible-role: none; }
             Text {
                 min-width: 0px;
-                text: root.tool.track && Workspace.cursor-index < 0 ? "Select a track in the library first." : root.tool.detail;
+                text: root.shown-detail;
                 color: Theme.faint; font-size: 12.5px; overflow: elide;
+                accessible-role: none;
             }
         }
         if root.note != "" : Text {
@@ -64,6 +65,7 @@ component ToolRow inherits Rectangle {
             font-size: 12.5px;
             font-weight: root.attention ? 600 : 450;
             vertical-alignment: center;
+            accessible-role: none;
         }
         VectorIcon { name: "chevron-right"; size: 11px; tint: Theme.faint; y: (parent.height - 11px) / 2; }
     }
@@ -95,10 +97,8 @@ export component Shelf inherits Rectangle {
     background: Theme.base;
     private property <string> page: Workspace.shelf;
     changed page => { scroll.content-y = 0px; }
-    accessible-role: groupbox;
-    accessible-label: root.heading;
-    out property <string> heading: root.page == "prepare" ? "Prepare" : root.page == "cleanup" ? "Clean up" : root.page == "transfer" ? "Import & export" : "Settings";
-    out property <string> caption: root.page == "prepare" ? "Get tracks ready to mix" :
+    out property <string> heading: root.page == "sets" ? "Sets" : root.page == "prepare" ? "Prepare" : root.page == "cleanup" ? "Clean up" : root.page == "transfer" ? "Import & export" : "Settings";
+    out property <string> caption: root.page == "sets" ? "Plan what you play, and in what order" : root.page == "prepare" ? "Get tracks ready to mix" :
         root.page == "cleanup" ? "Keep files and metadata in order" :
         root.page == "transfer" ? "Move music and libraries in and out" : "Analysis, folders, and connections";
     scroll := ScrollView {
@@ -123,6 +123,7 @@ export component Shelf inherits Rectangle {
             if root.page == "prepare" : ToolGroup {
                 title: "Sets";
                 tools: [
+                    { icon: "plus", title: "New set from a tracklist", detail: "Paste or open a tracklist, and fill the gaps yourself", action: "workflow:tracklist" },
                     { icon: "setlist", title: "Match a set list", detail: "Paste a tracklist and turn it into a playlist", action: "workflow:setlist" },
                     { icon: "record", title: "Record a set", detail: "Everything you play is saved as a playlist", action: "set-session" },
                 ];

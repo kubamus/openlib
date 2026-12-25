@@ -1,7 +1,11 @@
 use super::*;
+use std::io::Read as _;
 
 pub(super) fn open(page: Page, backend: &Backend, context: Context) -> Result<Screen> {
     let mut screen = Screen::new(page);
+    if matches!(page, Page::Tracklist) {
+        return Ok(tracklist(screen));
+    }
     if matches!(page, Page::SetList) {
         return Ok(set_list(screen));
     }
@@ -578,55 +582,7 @@ fn set_list_result(backend: &Backend, requests: &str) -> Result<Screen> {
         ),
     );
     for (index, item) in matches.iter().enumerate() {
-        let best = &item["track"];
-        let mut options = vec![("Skip this request".to_owned(), Value::Null)];
-        let pushed_option = |options: &mut Vec<_>, track: &Value, confidence: &Value| {
-            let confidence = confidence.as_f64().unwrap_or_default() * 100.0;
-            let missing = if track["missing"] == true {
-                " · File missing"
-            } else {
-                ""
-            };
-            options.push((
-                format!("{} · {confidence:.0}%{missing}", track_name(track)),
-                track["id"].clone(),
-            ));
-        };
-        if !best.is_null() {
-            pushed_option(&mut options, best, &item["confidence"]);
-        }
-        let alternatives = array(&item["alternatives"]);
-        for item in alternatives {
-            pushed_option(&mut options, &item["track"], &item["confidence"]);
-        }
-        let confidence = item["confidence"].as_f64().unwrap_or_default();
-        let next_confidence = alternatives
-            .first()
-            .and_then(|item| item["confidence"].as_f64())
-            .unwrap_or_default();
-        let confident = !best.is_null()
-            && best["missing"] != true
-            && confidence >= 0.90
-            && confidence - next_confidence >= 0.05;
-        let mut choices = Choices::new(options);
-        choices.index = usize::from(confident);
-        let detail = if best.is_null() {
-            "No suggested match"
-        } else if confident {
-            "High-confidence match"
-        } else {
-            "Check suggested tracks"
-        };
-        let query = text(&item["query"]).to_owned();
-        let row = Row::info(&query, detail)
-            .options(choices)
-            .action(Action::run("Search library…", false, move |_| {
-                let query = query.clone();
-                let search = query.replace(" - ", " ");
-                Ok(work(move |backend| {
-                    track_search(backend, TrackTarget::SetList(index), query, search)
-                }))
-            }));
+        let row = match_row(index, item, text(&item["query"]), "Skip this request");
         screen.rows.push(row);
     }
     if !matches.is_empty() {
@@ -666,6 +622,196 @@ fn set_list_result(backend: &Backend, requests: &str) -> Result<Screen> {
             .selection(),
         );
     }
+    Ok(screen)
+}
+
+/// One requested line with its suggestions. `none` is the choice that takes none of them.
+fn match_row(index: usize, item: &Value, title: &str, none: &str) -> Row {
+    let best = &item["track"];
+    let mut options = vec![(none.to_owned(), Value::Null)];
+    let pushed_option = |options: &mut Vec<_>, track: &Value, confidence: &Value| {
+        let confidence = confidence.as_f64().unwrap_or_default() * 100.0;
+        let missing = if track["missing"] == true {
+            " · File missing"
+        } else {
+            ""
+        };
+        options.push((
+            format!("{} · {confidence:.0}%{missing}", track_name(track)),
+            track["id"].clone(),
+        ));
+    };
+    if !best.is_null() {
+        pushed_option(&mut options, best, &item["confidence"]);
+    }
+    let alternatives = array(&item["alternatives"]);
+    for item in alternatives {
+        pushed_option(&mut options, &item["track"], &item["confidence"]);
+    }
+    let confidence = item["confidence"].as_f64().unwrap_or_default();
+    let next_confidence = alternatives
+        .first()
+        .and_then(|item| item["confidence"].as_f64())
+        .unwrap_or_default();
+    let confident = !best.is_null()
+        && best["missing"] != true
+        && confidence >= 0.90
+        && confidence - next_confidence >= 0.05;
+    let mut choices = Choices::new(options);
+    choices.index = usize::from(confident);
+    let detail = if best.is_null() {
+        "No suggested match"
+    } else if confident {
+        "High-confidence match"
+    } else {
+        "Check suggested tracks"
+    };
+    let query = text(&item["query"]).to_owned();
+    Row::info(title, detail)
+        .options(choices)
+        .action(Action::run("Search library…", false, move |_| {
+            let query = query.clone();
+            let search = query.replace(" - ", " ");
+            Ok(work(move |backend| {
+                track_search(backend, TrackTarget::SetList(index), query, search)
+            }))
+        }))
+}
+
+const TRACKLIST_LIMIT: u64 = 1_000_000;
+const TRACKLIST_FILES: &[&str] = &["txt", "csv", "m3u", "m3u8"];
+
+/// Reads a tracklist somebody saved, whatever its encoding.
+fn read_tracklist(path: &str) -> Result<String> {
+    let file = Path::new(path);
+    let unreadable = || format!("Could not read “{}”.", filename(path));
+    let regular = |kind: std::fs::Metadata| {
+        ensure!(kind.is_file(), "“{}” is not a file with a tracklist.", filename(path));
+        Ok(())
+    };
+    // Only opening a pipe can already wait forever, and a device never ends.
+    regular(std::fs::metadata(file).with_context(unreadable)?)?;
+    let opened = std::fs::File::open(file).with_context(unreadable)?;
+    regular(opened.metadata().with_context(unreadable)?)?;
+    let mut bytes = Vec::new();
+    opened.take(TRACKLIST_LIMIT + 1).read_to_end(&mut bytes).with_context(unreadable)?;
+    ensure!(bytes.len() as u64 <= TRACKLIST_LIMIT, "This file is too large for a tracklist.");
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let playlist = file
+        .extension()
+        .is_some_and(|kind| kind.to_string_lossy().to_lowercase().starts_with("m3u"));
+    // Simple playlists are only paths, without the line that says what they are.
+    Ok(if playlist && !text.trim_start_matches('\u{feff}').trim_start().starts_with("#EXT") {
+        format!("#EXTM3U\n{text}")
+    } else {
+        text
+    })
+}
+
+fn tracklist(mut screen: Screen) -> Screen {
+    screen
+        .fields
+        .push(Field::multiline("lines", "Tracklist, one track per line", ""));
+    screen.fields.push(Field::path(
+        "file",
+        "Or a file",
+        "",
+        "Text, CSV, M3U, or M3U8",
+        Picker::File("Tracklists", TRACKLIST_FILES),
+    ));
+    screen
+        .actions
+        .push(Action::run("Find matches", true, |screen| {
+            let pasted = screen.text("lines").trim().to_owned();
+            let path = screen.text("file").trim().to_owned();
+            ensure!(
+                !pasted.is_empty() || !path.is_empty(),
+                "Paste a tracklist or choose a file first."
+            );
+            ensure!(
+                pasted.is_empty() || path.is_empty(),
+                "There is a pasted tracklist and a file. Clear one of them."
+            );
+            Ok(work(move |backend| {
+                if path.is_empty() {
+                    tracklist_result(backend, &pasted, "From a tracklist")
+                } else {
+                    let name = Path::new(&path)
+                        .file_stem()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    tracklist_result(backend, &read_tracklist(&path)?, &name)
+                }
+            }))
+        }));
+    screen
+}
+
+/// Lines are only matched for you when the match is sure.
+fn review_text(lines: usize, unsure: usize, unmatched: usize) -> String {
+    let mut text = if lines == 1 { "1 line.".to_owned() } else { format!("{lines} lines.") };
+    match unsure {
+        0 => {}
+        1 => text.push_str(" 1 has suggestions to choose from."),
+        count => text.push_str(&format!(" {count} have suggestions to choose from.")),
+    }
+    match unmatched {
+        0 => {}
+        1 => text.push_str(" 1 has no match."),
+        count => text.push_str(&format!(" {count} have no match.")),
+    }
+    text.push_str(if unsure + unmatched == 0 {
+        " All are matched."
+    } else {
+        " Lines without a track stay empty slots."
+    });
+    text
+}
+
+fn tracklist_result(backend: &Backend, lines: &str, name: &str) -> Result<Screen> {
+    let results = backend.run("matchTracklist", json!({"text": lines}))?;
+    let matches = array(&results);
+    ensure!(!matches.is_empty(), "No tracks found in this tracklist.");
+    let mut screen = Screen::titled("Review the tracklist", "");
+    screen.keeps_all_rows = true;
+    screen
+        .fields
+        .push(Field::text("name", "Set name", name, "Set name"));
+    let mut queries = Vec::new();
+    for (index, item) in matches.iter().enumerate() {
+        queries.push(text(&item["query"]).to_owned());
+        screen.rows.push(match_row(
+            index,
+            item,
+            text(&item["line"]),
+            "No match, keep an empty slot",
+        ));
+    }
+    let count = |suggested: bool| {
+        let rows = matches.iter().zip(&screen.rows);
+        rows.filter(|(item, row)| row.options.index == 0 && item["track"].is_null() != suggested).count()
+    };
+    screen.description = review_text(matches.len(), count(true), count(false));
+    screen
+        .actions
+        .push(Action::run("Create set", true, move |screen| {
+            let name = screen.text("name").trim().to_owned();
+            ensure!(!name.is_empty(), "Enter a set name.");
+            let items: Vec<_> = queries
+                .iter()
+                .zip(&screen.rows)
+                .map(|(query, row)| json!({"query": query, "trackId": row.options.value()}))
+                .collect();
+            Ok(reload(move |backend| {
+                let set = backend.run(
+                    "createSetFromMatches",
+                    json!({"name": name, "items": items}),
+                )?;
+                let mut screen = Screen::titled("Set created", name);
+                screen.then = Some(format!("set:{}", id(&set)));
+                Ok(screen)
+            }))
+        }));
     Ok(screen)
 }
 
@@ -751,4 +897,51 @@ fn format_ms_clock(seconds: f64) -> String {
         (millis / 1000) % 60,
         millis % 1000
     )
+}
+
+#[cfg(test)]
+mod tracklist_tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_playlist_without_a_header_is_read_as_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &[u8]| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            read_tracklist(path.to_str().unwrap()).unwrap()
+        };
+        assert_eq!(file("a.M3U8", b"/music/One.mp3"), "#EXTM3U\n/music/One.mp3");
+        assert_eq!(file("b.m3u", b"#EXTM3U\nx.mp3"), "#EXTM3U\nx.mp3");
+        assert_eq!(file("c.txt", b"Caf\xe9 - One"), "Caf\u{fffd} - One");
+        assert!(read_tracklist("/nowhere/at/all.txt").is_err());
+    }
+
+    #[test]
+    fn only_a_file_of_a_sane_size_is_read_as_a_tracklist() {
+        let folder = tempfile::tempdir().unwrap();
+        for path in ["/dev/null", folder.path().to_str().unwrap()] {
+            let error = read_tracklist(path).unwrap_err().to_string();
+            assert!(error.ends_with("is not a file with a tracklist."), "{error}");
+        }
+        let link = folder.path().join("null.txt");
+        std::os::unix::fs::symlink("/dev/null", &link).unwrap();
+        assert!(read_tracklist(link.to_str().unwrap()).is_err());
+        let file = folder.path().join("long.txt");
+        std::fs::write(&file, vec![b'a'; TRACKLIST_LIMIT as usize]).unwrap();
+        assert!(read_tracklist(file.to_str().unwrap()).is_ok());
+        std::fs::write(&file, vec![b'a'; TRACKLIST_LIMIT as usize + 1]).unwrap();
+        let error = read_tracklist(file.to_str().unwrap()).unwrap_err().to_string();
+        assert_eq!(error, "This file is too large for a tracklist.");
+    }
+
+    #[test]
+    fn the_review_counts_every_line_that_has_no_track_yet() {
+        assert_eq!(review_text(1, 0, 0), "1 line. All are matched.");
+        assert_eq!(
+            review_text(4, 1, 1),
+            "4 lines. 1 has suggestions to choose from. 1 has no match. Lines without a track stay empty slots."
+        );
+        assert_eq!(review_text(3, 0, 2), "3 lines. 2 have no match. Lines without a track stay empty slots.");
+    }
 }

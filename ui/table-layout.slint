@@ -1,4 +1,5 @@
-import { ListView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+import { FocusTrap } from "focus.slint";
 import { Theme, Sheet, ActionButton, IconButton, StyledCheckBox, Subtle, VectorIcon } from "theme.slint";
 
 export struct TrackColumn {
@@ -61,13 +62,19 @@ export component TrackColumnEditor inherits Rectangle {
     background: Theme.scrim;
     accessible-role: groupbox;
     accessible-label: "Track columns";
+    // The keyboard stays on the column it moves.
+    private property <int> moved;
+    private property <int> moved-to;
+    private property <int> moved-by;
+    function move(index: int, by: int) {
+        TableLayout.move-column(index, by);
+        root.moved-to = index + by;
+        root.moved-by = by;
+        root.moved += 1;
+    }
     TouchArea { clicked => { TableLayout.cancel-editor(); } }
-    FocusScope {
-        init => { density.focus(); }
-        key-pressed(event) => {
-            if (event.text == Key.Escape) { TableLayout.cancel-editor(); return accept; }
-            return reject;
-        }
+    init => { trap.enter(); }
+    trap := FocusTrap {
         Sheet {
             width: min(parent.width - 48px, 472px);
             height: min(parent.height - 40px, 632px);
@@ -83,63 +90,77 @@ export component TrackColumnEditor inherits Rectangle {
                     color: Theme.muted;
                     font-size: 13px;
                 }
-                density := StyledCheckBox {
+                StyledCheckBox {
                     text: "Compact rows";
                     checked: TableLayout.compact;
                     toggled => { TableLayout.set-compact(self.checked); }
                 }
-                ListView {
+                // Not a ListView: Tab cannot reach the rows that one leaves out.
+                list := ScrollView {
                     vertical-stretch: 1;
-                    for option[index] in TableLayout.options : Rectangle {
-                        width: parent.width;
-                        height: 36px;
-                        background: destination.has-drag ? Theme.selection : transparent;
-                        HorizontalLayout {
-                            padding-right: 8px;
-                            spacing: 6px;
-                            StyledCheckBox {
-                                text: option.label;
-                                checked: option.shown;
-                                horizontal-stretch: 1;
-                                y: (parent.height - 24px) / 2;
-                                height: 24px;
-                                toggled => { TableLayout.set-visible(option.id, self.checked); }
+                    VerticalLayout {
+                        alignment: start;
+                        width: list.visible-width;
+                        for option[index] in TableLayout.options : Rectangle {
+                            height: 36px;
+                            background: destination.has-drag ? Theme.selection : transparent;
+                            private property <int> moved: root.moved;
+                            changed moved => {
+                                if (index != root.moved-to) { return; }
+                                // At either end one of them is disabled.
+                                if (index > 0 && (root.moved-by < 0 || index + 1 == TableLayout.options.length)) { up.focus(); }
+                                else { down.focus(); }
                             }
-                            IconButton {
-                                icon: "arrow-up"; icon-size: 12px;
-                                description: "Move " + option.label + " up";
-                                enabled: index > 0;
-                                quiet: true;
-                                y: (parent.height - 28px) / 2;
-                                clicked => { TableLayout.move-column(index, -1); }
-                            }
-                            IconButton {
-                                icon: "arrow-down"; icon-size: 12px;
-                                description: "Move " + option.label + " down";
-                                enabled: index + 1 < TableLayout.options.length;
-                                quiet: true;
-                                y: (parent.height - 28px) / 2;
-                                clicked => { TableLayout.move-column(index, 1); }
-                            }
-                            Rectangle {
-                                width: 26px;
-                                VectorIcon {
-                                    name: "grip"; size: 14px; tint: Theme.muted;
-                                    x: (parent.width - 14px) / 2;
-                                    y: (parent.height - 14px) / 2;
+                            HorizontalLayout {
+                                padding-right: 8px;
+                                spacing: 6px;
+                                StyledCheckBox {
+                                    text: option.label;
+                                    checked: option.shown;
+                                    // A click replaces the binding above, so later values are copied in.
+                                    private property <bool> source: option.shown;
+                                    changed source => { self.checked = self.source; }
+                                    horizontal-stretch: 1;
+                                    y: (parent.height - 24px) / 2;
+                                    height: 24px;
+                                    toggled => { TableLayout.set-visible(option.id, self.checked); }
                                 }
-                                DragArea {
-                                    allow-move: true;
-                                    data: TableLayout.drag-column(option.id);
-                                    TouchArea { mouse-cursor: grab; }
+                                up := IconButton {
+                                    icon: "arrow-up"; icon-size: 12px;
+                                    description: "Move " + option.label + " up";
+                                    enabled: index > 0;
+                                    quiet: true;
+                                    y: (parent.height - 28px) / 2;
+                                    clicked => { root.move(index, -1); }
+                                }
+                                down := IconButton {
+                                    icon: "arrow-down"; icon-size: 12px;
+                                    description: "Move " + option.label + " down";
+                                    enabled: index + 1 < TableLayout.options.length;
+                                    quiet: true;
+                                    y: (parent.height - 28px) / 2;
+                                    clicked => { root.move(index, 1); }
+                                }
+                                Rectangle {
+                                    width: 26px;
+                                    VectorIcon {
+                                        name: "grip"; size: 14px; tint: Theme.muted;
+                                        x: (parent.width - 14px) / 2;
+                                        y: (parent.height - 14px) / 2;
+                                    }
+                                    DragArea {
+                                        allow-move: true;
+                                        data: TableLayout.drag-column(option.id);
+                                        TouchArea { mouse-cursor: grab; }
+                                    }
                                 }
                             }
-                        }
-                        destination := DropArea {
-                            can-drop(event) => { return TableLayout.can-drop-column(option.id, event.data) ? DragAction.move : DragAction.none; }
-                            dropped(event) => {
-                                TableLayout.drop-column(option.id, event.position.y > 18px, event.data);
-                                return DragAction.move;
+                            destination := DropArea {
+                                can-drop(event) => { return TableLayout.can-drop-column(option.id, event.data) ? DragAction.move : DragAction.none; }
+                                dropped(event) => {
+                                    TableLayout.drop-column(option.id, event.position.y > 18px, event.data);
+                                    return DragAction.move;
+                                }
                             }
                         }
                     }

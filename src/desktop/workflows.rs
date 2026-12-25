@@ -28,7 +28,7 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
 use super::{
     Deck, MainWindow, WorkflowAction, WorkflowField, WorkflowMarker, WorkflowPhraseMark, WorkflowRow, Workflows,
-    Workspace,
+    Workspace, workspace::refill,
 };
 
 #[derive(Default)]
@@ -66,6 +66,7 @@ enum Page {
     PhraseCues,
     Mix,
     SetList,
+    Tracklist,
     Key,
     Api,
 }
@@ -92,6 +93,7 @@ impl Page {
             "phrase-cues" => Self::PhraseCues,
             "mix" | "mixable" => Self::Mix,
             "setlist" => Self::SetList,
+            "tracklist" => Self::Tracklist,
             "key" => Self::Key,
             "api" => Self::Api,
             _ => Self::Tools,
@@ -177,6 +179,10 @@ impl Page {
                 "Match a set list",
                 "Find track requests in your library and save the matched tracks as a playlist.",
             ),
+            Self::Tracklist => (
+                "New set from a tracklist",
+                "Paste a tracklist or choose a file. Every line becomes a slot, also the ones your library has no match for.",
+            ),
             Self::Key => (
                 "Key analysis",
                 "Choose the model used to detect musical keys. Existing keys are kept until you re-analyze them.",
@@ -231,7 +237,7 @@ impl Page {
                 backend,
                 context.focused.context("Load a track to review its cue suggestions.")?,
             ),
-            Self::Recipes | Self::Cues | Self::Mix | Self::SetList => {
+            Self::Recipes | Self::Cues | Self::Mix | Self::SetList | Self::Tracklist => {
                 prepare::open(self, backend, context)
             }
             Self::Watch | Self::Incoming | Self::Key | Self::Api => settings::open(self, backend),
@@ -269,6 +275,10 @@ struct Screen {
     live_watch: bool,
     rows_when: Option<ChoiceFilter>,
     reset_confirmation: Option<&'static str>,
+    /// Every row has a choice to make, and none of them is left out. So nothing to check off.
+    keeps_all_rows: bool,
+    /// Where to go as soon as this screen arrives.
+    then: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -1080,12 +1090,14 @@ impl Session {
             }
         }
         global.set_checked_count(checked);
-        global.set_checkable_count(if global.get_rows_visible() {
+        global.set_checkable_count(if global.get_rows_visible() && !self.screen.keeps_all_rows {
             checkable
         } else {
             0
         });
-        ui.global::<Workflows>().set_actions(model(
+        let actions = ui.global::<Workflows>().get_actions();
+        ui.global::<Workflows>().set_actions(refill(
+            actions,
             self.screen
                 .actions
                 .iter()
@@ -1249,6 +1261,15 @@ impl Session {
                     _ => self.screen = screen,
                 }
                 self.render(ui);
+                if let Some(target) = self.screen.then.take() {
+                    // Going there closes this session, which is still in use here.
+                    let ui = ui.as_weak();
+                    Timer::single_shot(Duration::ZERO, move || {
+                        if let Some(ui) = ui.upgrade() {
+                            ui.global::<Workspace>().invoke_navigate(target.into());
+                        }
+                    });
+                }
                 if refresh && self.screen.phrase_preview_scope {
                     ui.global::<Deck>().invoke_reload_phrases();
                 }

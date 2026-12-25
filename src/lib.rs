@@ -9,6 +9,7 @@ mod localapi;
 mod mix_phrase;
 #[cfg(target_os = "macos")]
 mod rekordbox;
+mod set_mix;
 mod tools;
 
 pub use audio::{DetailWave, grid_is_protected};

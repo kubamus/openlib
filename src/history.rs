@@ -2,9 +2,13 @@ use crate::library::Library;
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::params;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const ACTIONS: &[&str] = &["recordPlayback", "playHistory"];
+pub const ACTIONS: &[&str] = &["recordPlayback", "playHistory", "recentPlays"];
+
+/// As many plays as a set has room for.
+const RECENT_PLAYS: u32 = 1000;
 
 pub fn dispatch(library: &Library, action: &str, payload: &Value) -> Result<Value> {
     match action {
@@ -44,6 +48,29 @@ pub fn dispatch(library: &Library, action: &str, payload: &Value) -> Result<Valu
             })?;
             Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
         }),
+        // The plays themselves, first one first, with repeats.
+        "recentPlays" => library.transaction(false, |db| {
+            let mut query = db.prepare(
+                "SELECT track_id, EXISTS(SELECT 1 FROM tracks WHERE id = track_id)
+                 FROM play_events ORDER BY id DESC LIMIT ?",
+            )?;
+            let mut plays = query
+                .query_map([RECENT_PLAYS + 1], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let limited = plays.len() > RECENT_PLAYS as usize;
+            plays.truncate(RECENT_PLAYS as usize);
+            plays.reverse();
+            let (kept, gone): (Vec<_>, Vec<_>) =
+                plays.into_iter().partition(|(_, in_library)| *in_library);
+            let ids = |plays: Vec<(String, bool)>| plays.into_iter().map(|(id, _)| id);
+            Ok(json!({
+                "trackIds": ids(kept).collect::<Vec<_>>(),
+                "goneTracks": ids(gone).collect::<HashSet<_>>().len(),
+                "limited": limited,
+            }))
+        }),
         _ => bail!("Unknown playback action: {action}"),
     }
 }
@@ -73,6 +100,29 @@ mod tests {
         assert_eq!(history[0]["plays"], 2);
         assert_eq!(history[1]["id"], *second);
         assert_eq!(history[1]["plays"], 1);
+
+        let recent = || dispatch(&library, "recentPlays", &json!({}));
+        assert_eq!(
+            recent()?,
+            json!({"trackIds": [first, second, first], "goneTracks": 0, "limited": false})
+        );
+        library.transaction(true, |db| {
+            db.execute("DELETE FROM tracks WHERE id = ?", [second.as_str()])?;
+            Ok(())
+        })?;
+        assert_eq!(
+            recent()?,
+            json!({"trackIds": [first, first], "goneTracks": 1, "limited": false})
+        );
+        for _ in 0..RECENT_PLAYS {
+            dispatch(&library, "recordPlayback", &json!({"id": first}))?;
+        }
+        let latest = recent()?;
+        assert_eq!(latest["trackIds"].as_array().unwrap().len(), 1000);
+        assert_eq!(
+            (&latest["goneTracks"], &latest["limited"]),
+            (&json!(0), &json!(true))
+        );
         Ok(())
     }
 }

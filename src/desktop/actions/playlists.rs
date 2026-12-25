@@ -570,7 +570,7 @@ impl Controller {
     }
 }
 
-fn ids_from_playlist(playlist: &Value) -> Vec<&str> {
+pub(super) fn ids_from_playlist(playlist: &Value) -> Vec<&str> {
     array(&playlist["trackIds"])
         .iter()
         .filter_map(Value::as_str)

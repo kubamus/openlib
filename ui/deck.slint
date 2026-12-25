@@ -191,6 +191,8 @@ export global Deck {
     callback step(int);
     callback seek-to(float);
     callback seek-seconds(float);
+    // The start of the next section, or the previous one when false. Negative when there is none.
+    pure callback section-start(bool) -> float;
     callback seek-exact(string);
     callback begin-scrub(bool);
     callback preview-scrub(float);
@@ -240,6 +242,15 @@ export global Deck {
         if (Deck.track-id == "") { return false; }
         if ((text == "q" || text == "Q") && !alt && !control && !meta && !shift && !repeat && !Deck.auditioning) {
             Deck.set-snap(!Deck.snap);
+            return true;
+        }
+        if ((text == "," || text == ".") && !alt && !control && !meta && !shift && !Deck.auditioning) {
+            let time = Deck.section-start(text == ".");
+            if (time >= 0) {
+                Deck.seek-seconds(time);
+                // A detail view that is not following the playhead comes along.
+                Deck.pan-left = time - Deck.view-span / 2;
+            }
             return true;
         }
         if ((text == Key.LeftArrow || text == Key.RightArrow) && (alt || control || meta)) {

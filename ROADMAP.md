@@ -52,7 +52,7 @@ A complete redesign, before the new features. The design language is in [DESIGN.
 - [x] Empty, loading, progress, error and confirmation states
 - [x] Readable contrast and visible focus
 - [x] Cover art and row waveforms checked on a library of 10,000 tracks
-- [ ] Full keyboard and VoiceOver pass
+- [x] Full keyboard and VoiceOver pass
 - [ ] Reduced motion
 - [ ] Light theme
 
@@ -70,18 +70,18 @@ Leave room for these later screens, so they do not force a second redesign:
 
 Sets become their own object, separate from playlists. This phase needs no new audio analysis.
 
-- [ ] Sets list with name, date, track count, estimated length and search
-- [ ] Start an empty set, or create one from a playlist, a selection or playback history
-- [ ] Numbered slots that can be empty; add, insert, remove and drag to reorder
-- [ ] Fill a slot with one click, or by dragging a track in
-- [ ] Estimated length that allows for overlapping mixes, shown against the target length
-- [ ] Transition rating between neighbouring tracks, with the reason in words, such as "−4 BPM, key clash"
-- [ ] Half-time and double-time tempo handling
-- [ ] "Maybe" shelf for tracks that were cut
-- [ ] Named undo and redo for every set edit
-- [ ] Duplicate, rename and delete a set
-- [ ] Save a set as a playlist and use the existing exports
-- [ ] Improve a set: match a pasted or imported tracklist to the library, keep its order and flag weak transitions
+- [x] Sets list with name, date, track count, estimated length and search
+- [x] Start an empty set, or create one from a playlist, a selection or playback history
+- [x] Numbered slots that can be empty; add, insert, remove and drag to reorder
+- [x] Fill a slot with one click, or by dragging a track in
+- [x] Estimated length that allows for overlapping mixes, shown against the target length
+- [x] Transition rating between neighbouring tracks, with the reason in words, such as "−4 BPM, key clash"
+- [x] Half-time and double-time tempo handling
+- [x] "Maybe" shelf for tracks that were cut
+- [x] Named undo and redo for every set edit
+- [x] Duplicate, rename and delete a set
+- [x] Save a set as a playlist and use the existing exports
+- [x] Improve a set: match a pasted or imported tracklist to the library, keep its order and flag weak transitions
 
 ## Phase 3: Energy and set curves
 

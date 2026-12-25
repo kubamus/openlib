@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use slint::{Color, ComponentHandle, ModelRc};
 
-use super::super::{BeatSegment, CueMark, CuePad};
+use super::super::{BeatSegment, CueMark, CuePad, workspace::refill};
 use super::{Deck, Playback, Work, clock};
 
 const HOT_CUE_COLORS: [&str; 8] = [
@@ -291,8 +291,18 @@ pub(super) fn publish(deck: &Deck<'_>, track: &Value, duration: f64) -> Vec<Beat
     deck.set_has_grid(!segments.is_empty());
     deck.set_segments(ModelRc::from(segments.as_slice()));
     deck.set_markers(ModelRc::from(markers.as_slice()));
-    deck.set_pads(ModelRc::from(pads.as_slice()));
+    deck.set_pads(refill(deck.get_pads(), pads));
     segments
+}
+
+/// Where the next or previous section starts. Half a second into one, the previous is its own start.
+pub(super) fn section_start(starts: &[f32], position: f32, forward: bool) -> Option<f32> {
+    let starts = starts.iter().copied();
+    if forward {
+        starts.filter(|&start| start > position + 0.01).min_by(f32::total_cmp)
+    } else {
+        starts.filter(|&start| start < position - 0.5).max_by(f32::total_cmp)
+    }
 }
 
 /// How much of the track each marker has before the next one (or the end) begins.
@@ -491,6 +501,19 @@ fn marker_color(cue: &Value, fallback: usize) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sections_are_stepped_through_in_time() {
+        // Cues are in the order they were set.
+        let starts = [30.0, 0.0, 60.0];
+        assert_eq!(section_start(&starts, 10.0, true), Some(30.0));
+        assert_eq!(section_start(&starts, 30.0, true), Some(60.0));
+        assert_eq!(section_start(&starts, 60.0, true), None);
+        assert_eq!(section_start(&starts, 45.0, false), Some(30.0));
+        assert_eq!(section_start(&starts, 30.2, false), Some(0.0));
+        assert_eq!(section_start(&starts, 0.0, false), None);
+        assert_eq!(section_start(&[], 5.0, true), None);
+    }
 
     #[test]
     fn marker_room_and_pad_ranges_follow_time_not_slot() {

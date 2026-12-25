@@ -18,7 +18,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, Vec
 
 use super::{
     Deck, EditorField, MainWindow, MarkerRow, NavigationRow, TableLayout, TagOption, TrackRow, Workflows,
-    Workspace, actions::{Form, MenuTarget, analysis_fields as fields_for}, jobs::Jobs, mixes, playback::Playback, tags as tagging, workflows,
+    Workspace, actions::{Form, MenuTarget, analysis_fields as fields_for}, jobs::Jobs, mixes, playback::Playback, sets::Sets, tags as tagging, workflows,
 };
 
 const METADATA: &[(&str, &str, &str)] = &[
@@ -377,6 +377,7 @@ struct Inner {
     rows: Rc<VecModel<TrackRow>>,
     table: super::table::Table,
     mixes: mixes::Mixes,
+    sets: Sets,
     metadata: Rc<VecModel<EditorField>>,
     inspector_tags: Rc<VecModel<TagOption>>,
     form_tags: Rc<VecModel<TagOption>>,
@@ -419,6 +420,7 @@ impl Controller {
             rows: Rc::new(VecModel::default()),
             table,
             mixes: mixes::Mixes::default(),
+            sets: Sets::default(),
             metadata: Rc::new(VecModel::default()),
             inspector_tags: Rc::new(VecModel::default()),
             form_tags: Rc::new(VecModel::default()),
@@ -509,6 +511,17 @@ impl Controller {
             this.select(index, extend, false);
         });
         let this = controller.clone();
+        view.on_place_cursor(move |index| {
+            let Some(id) = this.state().borrow().visible.get(index as usize).cloned() else {
+                return;
+            };
+            if this.state().borrow().cursor.as_ref() != Some(&id) {
+                this.save_metadata();
+                this.state().borrow_mut().cursor = Some(id);
+                this.render_selection();
+            }
+        });
+        let this = controller.clone();
         view.on_play(move |i| {
             let track = this
                 .state()
@@ -525,6 +538,7 @@ impl Controller {
         super::actions::bind(ui, &controller);
         super::table::bind(ui, &controller);
         super::drag::bind(ui, &controller);
+        super::sets::bind(ui, &controller);
         let weak = Rc::downgrade(&controller.0);
         controller
             .0
@@ -569,6 +583,14 @@ impl Controller {
 
     pub(super) fn mixes(&self) -> &mixes::Mixes {
         &self.0.mixes
+    }
+
+    pub(super) fn sets(&self) -> &Sets {
+        &self.0.sets
+    }
+
+    pub(super) fn jobs(&self) -> &Jobs {
+        &self.0.jobs
     }
 
     pub fn save_table_preferences(&self, payload: Value) {
@@ -681,6 +703,7 @@ impl Controller {
     /// Lets go of covers far from the view, in the cache and in the rows.
     fn trim_covers(&self) {
         let mut keep = self.0.mixes.ids();
+        keep.extend(self.0.sets.cover_ids());
         let state = self.state().borrow();
         let dropped = self.table().trim_covers(&mut keep, &state.visible);
         if dropped.is_empty() {
@@ -695,11 +718,14 @@ impl Controller {
                 self.0.rows.set_row_data(index, row);
             }
         }
+        drop(state);
+        self.update_set_covers(&dropped);
     }
 
     pub(super) fn schedule_table_covers(&self) {
         self.schedule_table_waves();
-        let mix_ids = self.0.mixes.ids();
+        let mut mix_ids = self.0.mixes.ids();
+        mix_ids.extend(self.0.sets.cover_ids());
         let state = self.state().borrow();
         let batch = self.table().cover_batch(
             mix_ids.iter().filter_map(|id| state.catalog.track(id)),
@@ -771,6 +797,8 @@ impl Controller {
                             mixes.set_row_data(index, row);
                         }
                     }
+                    drop(state);
+                    this.update_set_covers(&updated);
                 }
                 this.trim_covers();
                 this.schedule_table_covers();
@@ -878,6 +906,9 @@ impl Controller {
         if self.0.closing.get() {
             return;
         }
+        if let Some(ui) = self.ui() {
+            super::focus::follow_typing(&ui);
+        }
         let (save, poll_watch, manual_progress) = {
             let state = self.state().borrow();
             let manual = state.manual_analysis.as_ref().map(|job| {
@@ -927,12 +958,18 @@ impl Controller {
         state.refresh_pending = true;
         drop(state);
         let this = self.clone();
+        let open_set = self.0.sets.open_id();
+        let asked = open_set.clone();
         let queued = self.0.jobs.submit(
-            |backend| {
+            move |backend| {
                 let mut value = backend.run("workspaceState", json!({}))?;
                 value["playHistory"] = backend.run("playHistory", json!({}))?;
                 value["tagNames"] = backend.run("listTags", json!({})).unwrap_or_default();
                 value["phraseBackground"] = backend.run("phraseBackgroundSettings", json!({}))?;
+                value["sets"] = backend.run("listSets", json!({}))?;
+                if let Some(id) = asked {
+                    value["openSet"] = backend.run("getSet", json!({"id": id})).unwrap_or_default();
+                }
                 Ok(value)
             },
             move |result| {
@@ -942,7 +979,7 @@ impl Controller {
                     state.last_refresh = Instant::now();
                 }
                 match result {
-                    Ok(snapshot) => this.receive_snapshot(snapshot),
+                    Ok(snapshot) => this.receive_snapshot(snapshot, open_set.as_deref()),
                     Err(error) => this.notice(&format!("{error:#}"), true),
                 }
             },
@@ -953,7 +990,7 @@ impl Controller {
         }
     }
 
-    fn receive_snapshot(&self, snapshot: Value) {
+    fn receive_snapshot(&self, snapshot: Value, open_set: Option<&str>) {
         let playing_id = self
             .ui()
             .map(|ui| ui.global::<Deck>().get_track_id())
@@ -1000,6 +1037,7 @@ impl Controller {
             .and_then(|id| state.catalog.track(id.as_str()).cloned());
         drop(state);
 
+        self.receive_sets(&snapshot, open_set);
         self.render_navigation();
         self.render_tracks();
         self.render_inspector(false);
@@ -1025,14 +1063,26 @@ impl Controller {
         if let Some(ui) = self.ui() {
             let view = ui.global::<Workspace>();
             view.set_notice(message.into());
+            view.set_notice_action("".into());
             view.set_notice_error(error);
             self.state().borrow_mut().notice_error_current = error;
             self.start_notice_timer(error);
         }
     }
 
+    /// Puts an Undo button in the message that shows, and keeps it up longer.
+    pub(super) fn offer_undo_in_notice(&self) {
+        if let Some(ui) = self.ui() {
+            ui.global::<Workspace>().set_notice_action("Undo".into());
+            self.start_notice_timer(false);
+        }
+    }
+
     fn start_notice_timer(&self, error: bool) {
-        let duration = if error {
+        let offers = self
+            .ui()
+            .is_some_and(|ui| !ui.global::<Workspace>().get_notice_action().is_empty());
+        let duration = if error || offers {
             Duration::from_secs(8)
         } else {
             Duration::from_millis(3500)
@@ -1154,6 +1204,11 @@ impl Controller {
         self.save_metadata();
         let view = ui.global::<Workspace>();
         view.set_menu_open(false);
+        if shelf == "sets" {
+            self.render_sets_page();
+            // Edits to the open set change its line here.
+            self.reload_sets();
+        }
         view.set_shelf(shelf.into());
     }
 
@@ -1167,6 +1222,15 @@ impl Controller {
     }
 
     fn navigate_with_history(&self, id: &str, record_history: bool) {
+        // Sets have a page of their own, and an open one is in the side panel.
+        if id == "sets" {
+            self.open_shelf(id);
+            return;
+        }
+        if let Some(set) = id.strip_prefix("set:") {
+            self.open_set(set);
+            return;
+        }
         if self.state().borrow().form.is_some() {
             return;
         }
@@ -1582,7 +1646,7 @@ impl Controller {
         self.schedule_table_covers();
     }
 
-    fn render_navigation(&self) {
+    pub(super) fn render_navigation(&self) {
         let Some(ui) = self.ui() else {
             return;
         };
@@ -1590,6 +1654,7 @@ impl Controller {
         let view = ui.global::<Workspace>();
         let nav: Vec<_> = [
             "library",
+            "sets",
             "incoming",
             "history",
             "archive",
@@ -1598,7 +1663,10 @@ impl Controller {
         .into_iter()
         .filter(|item| *item != "last-import" || !state.last_import.is_empty())
         .map(|item| {
-            let count = state.collection(item).len();
+            let count = match item {
+                "sets" => self.0.sets.count(),
+                _ => state.collection(item).len(),
+            };
             NavigationRow {
                 id: item.into(),
                 name: view_label(item).into(),
@@ -1613,7 +1681,7 @@ impl Controller {
             }
         })
         .collect();
-        view.set_navigation(model(nav));
+        view.set_navigation(refill(view.get_navigation(), nav));
 
         // Favorites section (legacy parity: index.html:64-89)
         let mut favs: Vec<NavigationRow> = state
@@ -1634,11 +1702,11 @@ impl Controller {
             })
             .collect();
         favs.sort_by_cached_key(|row| fold(row.name.as_str()));
-        view.set_favorites(model(favs));
+        view.set_favorites(refill(view.get_favorites(), favs));
 
         let mut entries = Vec::new();
         add_playlists(&state, "", 0, &mut entries);
-        view.set_playlists(model(entries));
+        view.set_playlists(refill(view.get_playlists(), entries));
 
         // Maintenance section: Missing files + Duplicates (legacy parity: app.js:813)
         let missing_count = state.collection("missing").len();
@@ -1795,7 +1863,7 @@ impl Controller {
                     })
             })
             .collect::<Vec<_>>();
-        view.set_markers(model(markers));
+        view.set_markers(refill(view.get_markers(), markers));
         drop(state);
         if (changed || force) && view.get_inspector_open() && view.get_inspector_specs().is_empty()
         {
@@ -2457,7 +2525,8 @@ impl Controller {
         view.set_activity_running(state.analysis_running || state.manual_analysis.is_some());
         view.set_activity_pending((state.analysis_candidates.len() + state.phrase_candidates.len()) as i32);
         view.set_activity_errors(state.analysis_failures.len() as i32);
-        view.set_activity_failures(model(
+        view.set_activity_failures(refill(
+            view.get_activity_failures(),
             state
                 .analysis_failures
                 .iter()
@@ -2556,9 +2625,12 @@ impl Controller {
     }
 
     pub fn finish(&self) {
-        if self.0.closing.replace(true) {
+        // Called when the window closes and again when the app ends.
+        if self.0.closing.get() {
             return;
         }
+        self.finish_set_edits();
+        self.0.closing.set(true);
         let ids = self
             .state()
             .borrow()
@@ -2800,6 +2872,7 @@ fn view_label(view: &str) -> &'static str {
         "missing" => "Missing files",
         "history" => "Play history",
         "archive" => "Archive",
+        "sets" => "Sets",
         "last-import" => "Last import",
         _ => "All tracks",
     }
@@ -2828,6 +2901,28 @@ fn thousands(count: usize) -> String {
 
 pub(super) fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     Rc::new(VecModel::from(items)).into()
+}
+
+/// Like `model`, but changes the rows of `current` in place. A new model builds every row anew,
+/// and the keyboard goes with the row it was on.
+pub(super) fn refill<T: Clone + PartialEq + 'static>(
+    current: ModelRc<T>,
+    items: Vec<T>,
+) -> ModelRc<T> {
+    let Some(rows) = current.as_any().downcast_ref::<VecModel<T>>() else {
+        return model(items);
+    };
+    while rows.row_count() > items.len() {
+        rows.remove(rows.row_count() - 1);
+    }
+    for (index, item) in items.into_iter().enumerate() {
+        if index >= rows.row_count() {
+            rows.push(item);
+        } else if rows.row_data(index).as_ref() != Some(&item) {
+            rows.set_row_data(index, item);
+        }
+    }
+    current
 }
 
 pub(super) fn text_field(label: &str, value: &str, placeholder: &str) -> EditorField {
@@ -2965,6 +3060,18 @@ mod tests {
             [7, 999, 2418, 1_000_000].map(super::thousands),
             ["7", "999", "2,418", "1,000,000"]
         );
+    }
+
+    #[test]
+    fn refilling_changes_only_the_rows_that_differ() {
+        let rows = model(vec![1, 2, 3]);
+        for items in [vec![1, 5], vec![], vec![7, 8, 9, 10]] {
+            let refilled = refill(rows.clone(), items.clone());
+            assert!(refilled == rows, "The rows were built anew.");
+            assert_eq!(refilled.iter().collect::<Vec<_>>(), items);
+        }
+        // A model made in Slint cannot be changed in place.
+        assert_eq!(refill(ModelRc::default(), vec![1]).iter().collect::<Vec<_>>(), [1]);
     }
 
     #[test]

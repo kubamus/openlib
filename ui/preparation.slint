@@ -2,6 +2,7 @@ import { ActionButton, IconButton, TipBody, TextField, Select, Theme, VectorIcon
 import { Workspace } from "workspace-data.slint";
 import { Deck, CuePad } from "deck.slint";
 import { Waveform } from "waveform.slint";
+import { Focus, FocusEntry, ChoiceKeys } from "focus.slint";
 
 component PhraseControls inherits HorizontalLayout {
     spacing: 6px;
@@ -47,7 +48,6 @@ component CueButton inherits Rectangle {
     // The cue being played through.
     private property <bool> current: root.pad.populated && root.position >= root.pad.position && root.position < root.pad.next;
     private property <bool> named: root.pad.label != "\{root.pad.slot + 1}";
-    private property <bool> by-mouse;
     // Narrow pads drop the time first, then the name. The number always stays.
     private property <bool> show-time: root.pad.populated && root.width >= 112px;
     private property <bool> show-name: root.width >= (root.pad.populated ? 66px : 92px);
@@ -90,6 +90,7 @@ component CueButton inherits Rectangle {
                 font-size: 11.5px;
                 font-weight: 700;
                 horizontal-alignment: center; vertical-alignment: center;
+                accessible-role: none;
             }
         }
         if root.show-name : HorizontalLayout {
@@ -104,6 +105,7 @@ component CueButton inherits Rectangle {
                 font-weight: root.pad.populated ? 600 : 500;
                 overflow: elide;
                 vertical-alignment: center;
+                accessible-role: none;
             }
             if root.pad.populated && root.pad.looping : VectorIcon {
                 name: "loop"; size: 13px; tint: Theme.muted;
@@ -115,15 +117,19 @@ component CueButton inherits Rectangle {
                 font-size: 12px;
                 font-weight: 500;
                 vertical-alignment: center;
+                accessible-role: none;
             }
         }
-        if focus.has-focus && !root.by-mouse : Rectangle {
+        if focus.has-focus && Focus.by-keys : Rectangle {
             border-radius: Theme.radius; border-width: 2px; border-color: Theme.focus;
         }
         focus := FocusScope {
             enabled: root.enabled;
-            changed has-focus => { if (!self.has-focus) { root.by-mouse = false; } }
             key-pressed(event) => {
+                if (Focus.asks-menu(event.text, event.modifiers.shift, event.modifiers.meta)) {
+                    Workspace.open-context-menu("pad", "", root.pad.slot, root.absolute-position.x, root.absolute-position.y + root.height + 4px);
+                    return accept;
+                }
                 if (event.text == " " || event.text == Key.Return) {
                     Deck.use-pad(root.pad.slot, event.modifiers.shift, event.modifiers.meta || event.modifiers.control);
                     return accept;
@@ -139,7 +145,6 @@ component CueButton inherits Rectangle {
                 if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
                     self.shift = event.modifiers.shift;
                     self.remove = event.modifiers.meta || event.modifiers.control;
-                    root.by-mouse = true;
                     focus.focus();
                 }
                 if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
@@ -163,6 +168,8 @@ export component Preparation inherits Rectangle {
     private property <bool> tight: root.width < 660px;
     height: root.plot-height + 127px;
     background: Theme.base;
+    accessible-role: region;
+    accessible-label: "Track preparation";
     private property <[float]> spans: [0, 32, 16, 8, 4, 2, 1];
     private property <int> zoom-index: 3;
     private property <bool> follow: true;
@@ -212,6 +219,10 @@ export component Preparation inherits Rectangle {
             clamp((Deck.pinch-x * 1px - plot.absolute-position.x) / max(plot.width, 1px), 0, 1);
     }
 
+    function show-tab(index: int) {
+        Deck.entry-focused = false;
+        Deck.preparation-tab = index;
+    }
     function toggle-follow() {
         Deck.pan-left = root.left;
         root.follow = !root.follow;
@@ -239,7 +250,9 @@ export component Preparation inherits Rectangle {
         }
     }
 
+    FocusEntry { region: 2; }
     FocusScope {
+        focus-on-tab-navigation: false;
         key-pressed(event) => {
             if (event.text == Key.Escape) { root.dismiss(); return accept; }
             if (!Deck.entry-focused && Deck.duration > 0 && !event.modifiers.alt && !event.modifiers.meta && !event.modifiers.control) {
@@ -257,13 +270,24 @@ export component Preparation inherits Rectangle {
         // Tabs and tools
         Rectangle {
             y: 0px; height: 48px;
-            HorizontalLayout {
-                x: Theme.gutter; width: self.preferred-width;
-                spacing: root.tight ? 14px : 20px;
-                for tab[index] in ["Cues", "Beatgrid", "Phrases", "Timeline"] : UnderlineTab {
-                    label: tab; index: index;
-                    active: Deck.preparation-tab == index;
-                    chosen => { Deck.entry-focused = false; Deck.preparation-tab = index; }
+            Rectangle {
+                x: Theme.gutter; width: tab-row.preferred-width;
+                accessible-role: tab-list;
+                accessible-label: "Track preparation";
+                accessible-delegate-focus: Deck.preparation-tab;
+                tab-row := HorizontalLayout {
+                    spacing: root.tight ? 14px : 20px;
+                    for tab[index] in ["Cues", "Beatgrid", "Phrases", "Timeline"] : UnderlineTab {
+                        label: tab; index: index;
+                        active: Deck.preparation-tab == index;
+                        ring: tab-keys.ring;
+                        chosen => { root.show-tab(index); }
+                    }
+                }
+                tab-keys := ChoiceKeys {
+                    count: 4;
+                    current: Deck.preparation-tab;
+                    chosen(index) => { root.show-tab(index); }
                 }
             }
             HorizontalLayout {
@@ -273,6 +297,8 @@ export component Preparation inherits Rectangle {
                 spacing: 6px;
                 if root.width >= 760px : Text {
                     text: plot.playhead-time;
+                    // The waveform says it.
+                    accessible-role: none;
                     font-family: Theme.font-mono;
                     font-size: 11.5px;
                     color: Theme.muted;
@@ -308,7 +334,7 @@ export component Preparation inherits Rectangle {
                     label: "Follow";
                     description: "Follow playhead";
                     tooltip: "Keep the playhead centered while zoomed";
-                    selected: root.follow; keyed: true;
+                    selected: root.follow; keyed: true; checkable: true;
                     clicked => {
                         root.toggle-follow();
                     }
@@ -332,7 +358,7 @@ export component Preparation inherits Rectangle {
                     label: root.labelled ? "Snap to beat" : "Snap";
                     description: "Snap cues and loops to the beatgrid";
                     tooltip: "Snap cues and loops to the beatgrid (Q)";
-                    selected: Deck.snap; keyed: true;
+                    selected: Deck.snap; keyed: true; checkable: true;
                     clicked => { Deck.set-snap(!Deck.snap); }
                 }
                 if root.tight : IconButton {
@@ -437,15 +463,15 @@ export component Preparation inherits Rectangle {
                 ActionButton {
                     label: root.width < 760px ? "Grid" : "Show grid";
                     description: "Show grid";
-                    selected: root.show-grid; keyed: true;
+                    selected: root.show-grid; keyed: true; checkable: true;
                     clicked => { root.show-grid = !root.show-grid; }
                 }
                 ActionButton {
                     label: "Click";
-                    description: "Toggle beatgrid metronome";
+                    description: "Beatgrid metronome";
                     tooltip: "Hear the beatgrid against the track during playback";
                     enabled: Deck.has-grid;
-                    selected: Deck.grid-click; keyed: true;
+                    selected: Deck.grid-click; keyed: true; checkable: true;
                     clicked => {
                         Deck.grid-click = !Deck.grid-click;
                         Deck.sync-grid-click();
@@ -479,7 +505,7 @@ export component Preparation inherits Rectangle {
                     icon: "waveform"; label: root.roomy ? "Waveform look" : "Look";
                     description: "Waveform look";
                     tooltip: "Style, shape, and colors";
-                    selected: Deck.look-open;
+                    selected: Deck.look-open; checkable: true;
                     clicked => { Deck.look-open = !Deck.look-open; }
                 }
             }
