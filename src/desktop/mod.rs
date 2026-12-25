@@ -6,6 +6,7 @@ mod mixes;
 mod panes;
 mod playback;
 mod table;
+mod tags;
 mod tint;
 mod wave_image;
 mod workflows;

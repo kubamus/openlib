@@ -1,0 +1,192 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Sheet, VectorIcon } from "theme.slint";
+import { Workspace } from "workspace-data.slint";
+
+// ⌘K. No motion: this opens from the keyboard dozens of times a day.
+export component CommandPalette inherits Sheet {
+    in property <length> available-height;
+    private property <int> active;
+    private property <length> last-x;
+    private property <length> last-y;
+    private property <length> row-height: 34px;
+    private property <length> heading: 30px;
+    private property <int> count: Workspace.command-items.length;
+    private property <length> total: root.count == 0 ? root.row-height : root.end-of(root.count - 1);
+    private property <length> list-height: min(root.total, 408px, max(root.row-height, root.available-height - 68px));
+
+    pure function end-of(index: int) -> length {
+        return Workspace.command-items[index].top + root.row-height + (Workspace.command-items[index].heading != "" ? root.heading : 0px);
+    }
+    public function activate() {
+        root.active = 0;
+        list.content-y = 0px;
+        input.focus();
+    }
+    function step(by: int) {
+        if (root.count == 0) { return; }
+        root.active = Math.mod(root.active + by + root.count, root.count);
+        // Scroll only as far as it takes to show the row, and its heading when it has one.
+        if (Workspace.command-items[root.active].top < -list.content-y) {
+            list.content-y = -Workspace.command-items[root.active].top;
+        } else if (root.end-of(root.active) > root.list-height - list.content-y) {
+            list.content-y = root.list-height - root.end-of(root.active);
+        }
+    }
+
+    height: root.list-height + 68px;
+    accessible-role: groupbox;
+    accessible-label: "Commands and playlists";
+    TouchArea {}
+
+    VectorIcon { x: 20px; y: 21px; name: "search"; size: 16px; tint: Theme.muted; }
+    Text {
+        x: 48px; y: 8px; width: parent.width - 68px; height: 42px;
+        visible: input.text == "" && input.preedit-text == "";
+        text: "Go to a playlist or do something";
+        color: Theme.faint; font-size: 17px; vertical-alignment: center; overflow: elide;
+        accessible-role: none;
+    }
+    FocusScope {
+        x: 48px; y: 8px; width: parent.width - 68px; height: 42px;
+        capture-key-pressed(event) => {
+            if (event.text == Key.DownArrow) { root.step(1); return accept; }
+            if (event.text == Key.UpArrow) { root.step(-1); return accept; }
+            return reject;
+        }
+        Rectangle {
+            clip: true;
+            input := TextInput {
+                width: 100%; height: 100%;
+                text <=> Workspace.command-query;
+                single-line: true;
+                vertical-alignment: center;
+                color: Theme.fg;
+                font-size: 17px;
+                selection-background-color: #ffffff3c;
+                selection-foreground-color: #ffffff;
+                accessible-role: text-input;
+                accessible-label: "Search commands and playlists";
+                edited => {
+                    root.active = 0;
+                    list.content-y = 0px;
+                    Workspace.filter-commands(self.text);
+                }
+                accepted => { if (root.count > 0) { Workspace.choose-command(root.active); } }
+            }
+        }
+    }
+
+    list := ScrollView {
+        x: 8px; y: 56px;
+        width: parent.width - 16px;
+        height: root.list-height;
+        content-width: self.visible-width;
+        content-height: root.total;
+        horizontal-scrollbar-policy: always-off;
+        for item[index] in Workspace.command-items : Rectangle {
+            private property <length> above: item.heading != "" ? root.heading : 0px;
+            private property <bool> lit: index == root.active;
+            x: 0px; y: item.top;
+            width: list.visible-width;
+            height: root.row-height + self.above;
+            if item.heading != "" : Text {
+                x: 12px; y: 6px; width: parent.width - 24px; height: 22px;
+                text: item.heading;
+                color: Theme.faint; font-size: 12px; font-weight: 600;
+                vertical-alignment: center; overflow: elide;
+            }
+            Rectangle {
+                y: parent.above; height: root.row-height;
+                border-radius: Theme.radius;
+                background: parent.lit ? Theme.key-fill : transparent;
+                accessible-role: list-item;
+                accessible-label: item.label + (item.hint == "" ? "" : ", " + item.hint);
+                accessible-item-index: index;
+                accessible-item-count: root.count;
+                accessible-item-selected: parent.lit;
+                accessible-action-default => { Workspace.choose-command(index); }
+                HorizontalLayout {
+                    padding-left: 12px; padding-right: 12px; spacing: 12px;
+                    VectorIcon {
+                        y: (parent.height - self.height) / 2;
+                        name: item.icon; size: 15px;
+                        tint: index == root.active ? Theme.key-text : Theme.muted;
+                    }
+                    Text {
+                        horizontal-stretch: 1; min-width: 0px;
+                        text: item.label;
+                        color: Theme.fg; font-size: 13.5px; font-weight: 550;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                    if item.category != "" : Text {
+                        text: item.category;
+                        color: index == root.active ? Theme.muted : Theme.faint; font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    if item.shortcut != "" : Text {
+                        text: item.shortcut;
+                        color: index == root.active ? Theme.key-text : Theme.muted; font-size: 12.5px;
+                        vertical-alignment: center;
+                    }
+                }
+                hit := TouchArea {
+                    // Rows also slide under a resting pointer. Only a moving one takes the highlight.
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.move) {
+                            if (self.absolute-position.x + self.mouse-x != root.last-x || self.absolute-position.y + self.mouse-y != root.last-y) {
+                                root.last-x = self.absolute-position.x + self.mouse-x;
+                                root.last-y = self.absolute-position.y + self.mouse-y;
+                                root.active = index;
+                            }
+                        }
+                    }
+                    clicked => { Workspace.choose-command(index); }
+                }
+            }
+        }
+    }
+    if root.count == 0 : Text {
+        x: 20px; y: 56px; width: parent.width - 40px; height: root.row-height;
+        text: "Nothing matches “" + Workspace.command-query + "”";
+        color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide;
+    }
+}
+
+component ShortcutColumn inherits VerticalLayout {
+    in property <int> column;
+    alignment: start;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    for section in Workspace.form-shortcuts : VerticalLayout {
+        // Both columns walk the same list and leave out what belongs to the other.
+        if section.column == root.column : VerticalLayout {
+            // Inside the section, so a section left out leaves no gap.
+            padding-bottom: 14px;
+            spacing: 1px;
+            Text { height: 24px; text: section.title; color: Theme.faint; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+            for row in section.rows : HorizontalLayout {
+                height: 24px; spacing: 10px;
+                Text { horizontal-stretch: 1; min-width: 0px; text: row.label; color: Theme.fg; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                Text { text: row.keys; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; horizontal-alignment: right; }
+            }
+        }
+    }
+}
+
+export component ShortcutList inherits ScrollView {
+    private property <bool> wide: self.width >= 560px;
+    content-width: self.visible-width;
+    horizontal-scrollbar-policy: always-off;
+    preferred-height: root.wide ? both.preferred-height : first.preferred-height + second.preferred-height;
+    content-height: self.preferred-height;
+    both := HorizontalLayout {
+        visible: root.wide;
+        x: 0px; y: 0px;
+        width: root.visible-width - 14px;
+        spacing: 40px;
+        ShortcutColumn { column: 0; }
+        ShortcutColumn { column: 1; }
+    }
+    first := ShortcutColumn { visible: !root.wide; x: 0px; y: 0px; width: root.visible-width - 14px; column: 0; }
+    second := ShortcutColumn { visible: !root.wide; x: 0px; y: first.preferred-height; width: root.visible-width - 14px; column: 1; }
+}

@@ -1,0 +1,245 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, ActionButton, TextField, VectorIcon, TipBody } from "theme.slint";
+import { Workspace, TagOption } from "workspace-data.slint";
+
+// A tag as a switch. Size and text weight stay the same in every state, so nothing moves.
+component TagCell inherits Rectangle {
+    in property <string> name;
+    in property <int> state;
+    // The last cell while a new name is typed.
+    in property <bool> creates;
+    callback chosen();
+    private property <bool> by-mouse;
+    border-radius: Theme.radius-nav;
+    background: root.state == 2 ? Theme.key-fill : hit.pressed ? Theme.press : hit.has-hover ? Theme.surface-hi : root.creates ? transparent : Theme.surface;
+    border-width: focus.has-focus && !root.by-mouse ? 2px : root.state == 1 || root.creates ? 1px : 0px;
+    border-color: focus.has-focus && !root.by-mouse ? Theme.focus : root.state == 1 ? Theme.key-line : Theme.line-hi;
+    accessible-role: checkbox;
+    accessible-label: root.creates ? "Create tag " + root.name : root.state == 1 ? root.name + " (on some of the tracks)" : root.name;
+    accessible-checkable: !root.creates;
+    accessible-checked: root.state == 2;
+    accessible-action-default => { root.chosen(); }
+    forward-focus: focus;
+    label := Text {
+        x: 10px; width: parent.width - 20px; height: 100%;
+        text: root.creates ? "Create “" + root.name + "”" : root.name;
+        color: root.state == 2 ? Theme.key-text : root.state == 1 || root.creates || hit.has-hover ? Theme.fg : Theme.muted;
+        font-size: 12.5px; font-weight: 550;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    focus := FocusScope {
+        changed has-focus => { if (!self.has-focus) { root.by-mouse = false; } }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { root.chosen(); return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea { clicked => { root.by-mouse = true; root.chosen(); } }
+    if label.preferred-width > label.width : Tooltip { TipBody { text: root.name; } }
+}
+
+// Every tag of the library in alphabetical order. Each keeps its place when it is switched.
+export component TagGrid inherits Rectangle {
+    in property <[TagOption]> options;
+    // Tags in the library, so the grid keeps its height while the list is filtered.
+    in property <int> total;
+    in property <int> max-rows: 12;
+    // The typed name, when no tag has it yet.
+    in property <string> create;
+    callback toggled(string, int);
+    callback created();
+
+    private property <length> pitch: 32px;
+    private property <int> columns: max(2, floor((root.width + 4px) / 128px));
+    private property <int> cells: root.options.length + (root.create != "" ? 1 : 0);
+    private property <int> rows: ceil(root.cells / root.columns);
+    private property <int> all-rows: max(1, ceil(root.total / root.columns));
+    private property <bool> scrolls: root.rows > root.max-rows;
+    private property <length> cell: (root.width - (root.scrolls ? 10px : 0px) + 4px) / root.columns - 4px;
+    height: min(root.all-rows, root.max-rows) * root.pitch - 4px;
+    vertical-stretch: 0;
+    clip: true;
+    accessible-role: groupbox;
+    accessible-label: "Tags";
+
+    if root.cells == 0 : Text {
+        width: 100%; height: 28px;
+        text: root.total == 0 ? "Type a name to make the first tag." : "";
+        color: Theme.faint; font-size: 12.5px; vertical-alignment: center; overflow: elide;
+    }
+    ScrollView {
+        width: 100%; height: 100%;
+        horizontal-scrollbar-policy: always-off;
+        content-width: root.width;
+        content-height: max(self.height, root.rows * root.pitch - 4px);
+        for option[index] in root.options : TagCell {
+            x: Math.mod(index, root.columns) * (root.cell + 4px);
+            y: floor(index / root.columns) * root.pitch;
+            width: root.cell; height: root.pitch - 4px;
+            name: option.name;
+            state: option.state;
+            chosen => { root.toggled(option.name, option.state); }
+        }
+        if root.create != "" : TagCell {
+            x: Math.mod(root.options.length, root.columns) * (root.cell + 4px);
+            y: floor(root.options.length / root.columns) * root.pitch;
+            width: root.cell; height: root.pitch - 4px;
+            name: root.create;
+            creates: true;
+            chosen => { root.created(); }
+        }
+    }
+}
+
+export component InspectorTags inherits VerticalLayout {
+    callback focus-changed(bool);
+    spacing: 6px;
+    function clear() { Workspace.inspector-tag-query = ""; Workspace.filter-inspector-tags(""); }
+    HorizontalLayout {
+        Text { text: "Tags"; color: Theme.muted; font-size: 12px; font-weight: 500; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+        ActionButton {
+            label: "Manage"; quiet: true;
+            description: "Manage tags";
+            tooltip: "Create, rename, or delete tags";
+            min-height: 20px; preferred-height: 20px; max-height: 20px;
+            horizontal-padding: 6px; text-size: 12px;
+            clicked => { Workspace.command("manage-tags"); }
+        }
+    }
+    TextField {
+        accessible-label: "Find or create a tag";
+        icon: "search";
+        placeholder-text: "Find or create a tag";
+        clearable: true;
+        text <=> Workspace.inspector-tag-query;
+        changed has-focus => { root.focus-changed(self.has-focus); }
+        edited(value) => { Workspace.filter-inspector-tags(value); }
+        cleared => { root.clear(); }
+        accepted => {
+            if (Workspace.inspector-tag-query != "") {
+                if (Workspace.inspector-tag-options.length > 0) {
+                    Workspace.change-track-tag(Workspace.inspector-tag-options[0].name, Workspace.inspector-tag-options[0].state != 2);
+                } else {
+                    Workspace.change-track-tag(Workspace.inspector-tag-create, true);
+                }
+                root.clear();
+            }
+        }
+    }
+    TagGrid {
+        options: Workspace.inspector-tag-options;
+        total: Workspace.inspector-tag-total;
+        create: Workspace.inspector-tag-create;
+        toggled(name, state) => { Workspace.change-track-tag(name, state != 2); }
+        created => { Workspace.change-track-tag(Workspace.inspector-tag-create, true); root.clear(); }
+    }
+}
+
+// The tags part of a form. Only the tags that are switched here change.
+export component FormTags inherits VerticalLayout {
+    spacing: 6px;
+    init => { if (Workspace.form-fields.length == 0) { search.focus(); } }
+    function clear() { Workspace.form-tag-query = ""; Workspace.filter-form-tags(""); }
+    Text { text: "Tags"; color: Theme.muted; font-size: 12px; font-weight: 500; }
+    search := TextField {
+        accessible-label: "Find or create a tag";
+        icon: "search";
+        placeholder-text: "Find or create a tag";
+        clearable: true;
+        text <=> Workspace.form-tag-query;
+        edited(value) => { Workspace.filter-form-tags(value); }
+        cleared => { root.clear(); }
+        accepted => {
+            if (Workspace.form-tag-query == "") {
+                if (Workspace.form-submit-label != "" && !Workspace.busy) { Workspace.submit-form(); }
+            } else {
+                Workspace.toggle-form-tag(Workspace.form-tags.length > 0 ? Workspace.form-tags[0].name : Workspace.form-tag-create);
+                root.clear();
+            }
+        }
+    }
+    TagGrid {
+        options: Workspace.form-tags;
+        total: Workspace.form-tag-total;
+        create: Workspace.form-tag-create;
+        max-rows: Workspace.form-fields.length > 0 ? 5 : 10;
+        toggled(name, state) => { Workspace.toggle-form-tag(name); }
+        created => { Workspace.toggle-form-tag(Workspace.form-tag-create); root.clear(); }
+    }
+}
+
+component ManagedTag inherits Rectangle {
+    in property <TagOption> tag;
+    private property <bool> changed-name: input.text != "" && input.text != root.tag.name;
+    height: 34px;
+    border-radius: Theme.radius;
+    background: hover.has-hover ? Theme.hover : transparent;
+    hover := TouchArea {}
+    HorizontalLayout {
+        spacing: 8px; padding-top: 2px; padding-bottom: 2px;
+        input := TextField {
+            accessible-label: "Name of " + root.tag.name;
+            text: root.tag.name;
+            // Typing replaces the binding above, so later values are copied in.
+            private property <string> source: root.tag.name;
+            changed source => { self.text = self.source; }
+            accepted => { if (root.changed-name) { Workspace.manage-tag("rename", root.tag.name, self.text); } }
+        }
+        Text {
+            visible: !root.changed-name;
+            width: root.changed-name ? 0px : 66px;
+            text: root.tag.state == 1 ? "1 track" : root.tag.state + " tracks";
+            color: Theme.faint; font-size: 12px;
+            horizontal-alignment: right; vertical-alignment: center;
+        }
+        if root.changed-name : ActionButton {
+            width: 66px; horizontal-padding: 4px;
+            label: "Rename"; primary: true;
+            enabled: !Workspace.busy;
+            clicked => { Workspace.manage-tag("rename", root.tag.name, input.text); }
+        }
+        ActionButton {
+            icon: "close"; icon-size: 11px; width: 28px; horizontal-padding: 0px;
+            quiet: true;
+            description: "Delete tag " + root.tag.name;
+            tooltip: "Delete tag…";
+            enabled: !Workspace.busy;
+            clicked => { Workspace.manage-tag("delete", root.tag.name, ""); }
+        }
+    }
+}
+
+// Every tag with its name to edit in place.
+export component TagManager inherits VerticalLayout {
+    spacing: 10px;
+    HorizontalLayout {
+        spacing: 8px;
+        fresh := TextField {
+            icon: "plus";
+            accessible-label: "New tag";
+            placeholder-text: "New tag";
+            accepted => { root.create(); }
+        }
+        ActionButton { label: "Create"; enabled: fresh.text != "" && !Workspace.busy; clicked => { root.create(); } }
+    }
+    function create() {
+        if (fresh.text != "" && !Workspace.busy) {
+            Workspace.manage-tag("create", fresh.text, "");
+            fresh.text = "";
+        }
+    }
+    if Workspace.managed-tags.length > 0 : list := ScrollView {
+        preferred-height: min(Workspace.managed-tags.length * 34px, 374px);
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        VerticalLayout {
+            x: 0px;
+            width: list.visible-width - (Workspace.managed-tags.length > 11 ? 12px : 0px);
+            alignment: start;
+            for tag in Workspace.managed-tags : ManagedTag { tag: tag; }
+        }
+    }
+}

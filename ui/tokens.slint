@@ -7,11 +7,12 @@ export global Theme {
     // Only where digits change many times a second and must not jitter.
     out property <string> font-mono: "Menlo";
 
-    // Surfaces. One continuous sheet: areas are separated by 1px lines, not by boxes.
-    out property <brush> base: #0b0c10;
-    out property <brush> sidebar: #0e0f14;
+    // Surfaces. One continuous sheet, lit from above by the loaded track. Areas are told
+    // apart by space, alignment and light, not by rules.
+    out property <color> base: #0b0c10;
+    out property <color> base-clear: #0b0c1000;
     out property <brush> well: #08090c;
-    out property <brush> panel: #14151b;
+    out property <color> panel: #14151b;
     out property <brush> over: #1a1c23;
     out property <brush> scrim: #000000a6;
 
@@ -24,8 +25,8 @@ export global Theme {
     out property <brush> stage-control: #ffffff17;
     out property <brush> stage-control-hi: #ffffff24;
 
+    // Edges of things that float, and tick marks. Never a divider between areas.
     out property <brush> line: #ffffff12;
-    out property <brush> line-row: #ffffff0a;
     out property <brush> line-hi: #ffffff1f;
 
     // Text. `faint` is the quietest tone that may carry real text.

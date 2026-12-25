@@ -526,7 +526,7 @@ impl Run {
             }
             ensure!(
                 layout
-                    .invoke_wave(row.id.clone(), layout.get_wave_revision())
+                    .invoke_wave(row.id.clone(), layout.get_wave_revision(), 0, false)
                     .size()
                     .width
                     > 0,
@@ -545,6 +545,9 @@ impl Run {
     }
 
     fn check_drawn(&self, ui: &MainWindow) -> Result<()> {
+        // A mouse resting on a row would put the play button over its cover.
+        ui.window()
+            .dispatch_event_with_result(WindowEvent::PointerExited)?;
         let pixels = ui.window().take_snapshot()?;
         let scale = pixels.width() as f32 / WINDOW.0;
         let at = |x: f32, y: f32| {

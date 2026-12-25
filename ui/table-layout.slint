@@ -1,5 +1,5 @@
 import { ListView } from "std-widgets.slint";
-import { Theme, ActionButton, IconButton, StyledCheckBox, Divider, Subtle, VectorIcon } from "theme.slint";
+import { Theme, Sheet, ActionButton, IconButton, StyledCheckBox, Subtle, VectorIcon } from "theme.slint";
 
 export struct TrackColumn {
     id: string,
@@ -32,7 +32,8 @@ export global TableLayout {
     in property <bool> artist-inline;
     // Bumped whenever new row waveforms arrive; passing it to wave() re-reads them.
     in property <int> wave-revision;
-    pure callback wave(string, int) -> image;
+    // Id, revision, style, and whether it stands on the bottom edge.
+    pure callback wave(string, int, int, bool) -> image;
     in-out property <string> preview-column;
     in-out property <length> preview-width;
     in-out property <length> preview-original;
@@ -67,13 +68,9 @@ export component TrackColumnEditor inherits Rectangle {
             if (event.text == Key.Escape) { TableLayout.cancel-editor(); return accept; }
             return reject;
         }
-        Rectangle {
+        Sheet {
             width: min(parent.width - 48px, 472px);
             height: min(parent.height - 40px, 632px);
-            background: Theme.panel;
-            border-radius: Theme.radius-sheet;
-            border-color: Theme.line-hi;
-            border-width: 1px;
             TouchArea {}
 
             VerticalLayout {
@@ -91,7 +88,6 @@ export component TrackColumnEditor inherits Rectangle {
                     checked: TableLayout.compact;
                     toggled => { TableLayout.set-compact(self.checked); }
                 }
-                Divider {}
                 ListView {
                     vertical-stretch: 1;
                     for option[index] in TableLayout.options : Rectangle {
@@ -148,7 +144,6 @@ export component TrackColumnEditor inherits Rectangle {
                         }
                     }
                 }
-                Divider {}
                 HorizontalLayout {
                     spacing: 8px;
                     ActionButton { label: "Reset defaults"; quiet: true; clicked => { TableLayout.reset-editor(); } }

@@ -1,0 +1,233 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, VectorIcon } from "theme.slint";
+import { Workspace, MenuOption } from "workspace-data.slint";
+
+component MenuRow inherits Rectangle {
+    in property <MenuOption> option;
+    in property <bool> first;
+    in property <bool> lit;
+    callback hovered(length);
+    callback chosen(length);
+    private property <length> gap: root.first || !root.option.section ? 0px : root.option.heading == "" ? 9px : 6px;
+    private property <length> lead: root.gap + (root.option.section && root.option.heading != "" ? 22px : 0px);
+    private property <brush> ink: root.option.danger ? Theme.danger : Theme.fg;
+    // The row's own top on screen, where a submenu lines up.
+    out property <length> top: body.absolute-position.y;
+    height: root.lead + 28px;
+
+    if root.option.section && root.option.heading != "" : Text {
+        x: 10px; y: root.gap; width: parent.width - 20px; height: 22px;
+        text: root.option.heading;
+        color: Theme.faint; font-size: 11.5px; font-weight: 600;
+        vertical-alignment: center; overflow: elide;
+    }
+    body := Rectangle {
+        y: root.lead; height: 28px;
+        border-radius: Theme.radius-nav;
+        opacity: root.option.disabled ? 0.38 : 1;
+        background: !root.lit || root.option.disabled ? transparent : root.option.danger ? #ff6e6426 : Theme.press;
+        accessible-role: button;
+        accessible-label: root.option.label;
+        accessible-enabled: !root.option.disabled;
+        accessible-expandable: root.option.opens;
+        accessible-action-default => { root.chosen(root.top); }
+        VectorIcon {
+            x: 10px; y: 7px; size: 14px;
+            name: root.option.icon;
+            tint: root.option.danger ? Theme.danger : root.lit ? Theme.fg : Theme.muted;
+        }
+        Text {
+            x: 34px; width: parent.width - 34px - (note.visible ? note.width + 18px : root.option.opens ? 28px : 10px); height: 100%;
+            text: root.option.label;
+            color: root.ink; font-size: 13px; font-weight: 500;
+            vertical-alignment: center; overflow: elide;
+        }
+        note := Text {
+            visible: root.option.shortcut != "";
+            x: parent.width - self.width - 10px; height: 100%;
+            text: root.option.shortcut;
+            color: Theme.faint; font-size: 12px;
+            vertical-alignment: center;
+        }
+        if root.option.opens : VectorIcon {
+            x: parent.width - 21px; y: 8px; size: 12px;
+            name: "chevron-right"; tint: Theme.muted;
+        }
+        TouchArea {
+            changed has-hover => { if (self.has-hover) { root.hovered(root.top); } }
+            clicked => { root.chosen(root.top); }
+        }
+    }
+}
+
+component MenuCard inherits Rectangle {
+    in property <length> room;
+    in property <[MenuOption]> options;
+    in property <string> title;
+    in property <int> active;
+    callback hovered(int, length);
+    callback chosen(int, length);
+    height: min(rows.preferred-height, root.room);
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Theme.line-hi;
+    background: Theme.over;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: Theme.shadow;
+    drop-shadow-offset-y: 8px;
+    TouchArea {}
+    ScrollView {
+        width: parent.width; height: parent.height;
+        content-width: self.width;
+        content-height: rows.preferred-height;
+        horizontal-scrollbar-policy: always-off;
+        vertical-scrollbar-policy: rows.preferred-height > root.room ? as-needed : always-off;
+        rows := VerticalLayout {
+            width: parent.width;
+            padding: 6px;
+            if root.title != "" : Rectangle {
+                height: 28px;
+                Text {
+                    x: 10px; width: parent.width - 20px; height: 100%;
+                    text: root.title;
+                    color: Theme.muted; font-size: 12px; font-weight: 600;
+                    vertical-alignment: center; overflow: elide;
+                }
+            }
+            for option[index] in root.options : MenuRow {
+                option: option;
+                first: index == 0;
+                lit: index == root.active;
+                hovered(top) => { root.hovered(index, top); }
+                chosen(top) => { root.chosen(index, top); }
+                changed lit => { if (self.lit) { root.hovered(-1, self.top); } }
+            }
+        }
+    }
+}
+
+// Every menu of the app: under a button, or at the pointer after a right click.
+export component AppMenu inherits Rectangle {
+    in property <length> viewport-width;
+    in property <length> viewport-height;
+    private property <int> active: Workspace.menu-at-pointer ? -1 : 0;
+    private property <int> sub-active: -1;
+    private property <bool> sub-open;
+    private property <bool> in-sub;
+    private property <length> active-top;
+    private property <length> sub-top;
+    private property <length> sub-width: 220px;
+
+    width: root.viewport-width;
+    height: root.viewport-height;
+    background: transparent;
+    accessible-role: groupbox;
+    accessible-label: Workspace.menu-title;
+
+    init => { keys.focus(); }
+
+    function open-sub(top: length) {
+        root.sub-top = top;
+        root.sub-open = true;
+        leaving.running = false;
+    }
+    function close-sub() {
+        root.sub-open = false;
+        root.in-sub = false;
+        root.sub-active = -1;
+        leaving.running = false;
+    }
+    function pick(index: int, top: length) {
+        if (index < 0 || Workspace.menu-items[index].disabled) { return; }
+        if (Workspace.menu-items[index].opens) { root.open-sub(top); }
+        else { Workspace.choose-menu-option(index); }
+    }
+
+    TouchArea {
+        // The press that opened the menu is still down, so only a new one closes it.
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button != PointerEventButton.left) { Workspace.close-menu(); }
+        }
+        clicked => { Workspace.close-menu(); }
+    }
+
+    // The pointer may cross other rows on its way to the submenu.
+    leaving := Timer {
+        interval: 300ms;
+        running: false;
+        triggered => { root.close-sub(); }
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (root.in-sub) { root.close-sub(); } else { Workspace.close-menu(); }
+                return accept;
+            }
+            if (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+                let step = event.text == Key.UpArrow ? -1 : 1;
+                if (root.in-sub) {
+                    root.sub-active = Workspace.menu-step(true, root.sub-active, step);
+                } else {
+                    root.close-sub();
+                    root.active = Workspace.menu-step(false, root.active, step);
+                }
+                return accept;
+            }
+            if (event.text == Key.LeftArrow) { root.close-sub(); return accept; }
+            if (!root.in-sub && root.active >= 0 && Workspace.menu-items[root.active].opens
+                && (event.text == Key.RightArrow || event.text == Key.Return || event.text == " ")) {
+                root.open-sub(root.active-top);
+                root.in-sub = true;
+                root.sub-active = Workspace.menu-step(true, -1, 1);
+                return accept;
+            }
+            if (event.text == Key.Return || event.text == " ") {
+                if (root.in-sub) { Workspace.choose-sub-option(root.sub-active); }
+                else { root.pick(root.active, root.active-top); }
+                return accept;
+            }
+            return accept;
+        }
+        card := MenuCard {
+            private property <length> wanted-x: Workspace.menu-align-end && !Workspace.menu-at-pointer ? Workspace.menu-anchor-x - self.width : Workspace.menu-anchor-x;
+            private property <bool> flip: !Workspace.menu-at-pointer && Workspace.menu-anchor-y + self.height > root.viewport-height - 12px;
+            private property <length> wanted-y: self.flip ? Workspace.menu-anchor-y - self.height - 34px : Workspace.menu-anchor-y;
+            x: clamp(self.wanted-x, 8px, max(8px, root.viewport-width - self.width - 8px));
+            y: clamp(self.wanted-y, 8px, max(8px, root.viewport-height - self.height - 8px));
+            width: 240px;
+            room: root.viewport-height - 16px;
+            options: Workspace.menu-items;
+            // Under a button, the button already says what the menu is for.
+            title: Workspace.menu-at-pointer ? Workspace.menu-title : "";
+            active: root.active;
+            hovered(index, top) => {
+                root.active-top = top;
+                if (index < 0) { return; }
+                root.active = index;
+                root.in-sub = false;
+                root.sub-active = -1;
+                if (Workspace.menu-items[index].opens) { root.open-sub(top); }
+                else if (root.sub-open) { leaving.running = false; leaving.running = true; }
+            }
+            chosen(index, top) => { root.pick(index, top); }
+        }
+        if root.sub-open : MenuCard {
+            private property <length> right: card.x + card.width - 5px;
+            x: self.right + self.width > root.viewport-width - 8px ? card.x - self.width + 5px : self.right;
+            y: clamp(root.sub-top - 6px, 8px, max(8px, root.viewport-height - self.height - 8px));
+            width: root.sub-width;
+            room: root.viewport-height - 16px;
+            options: Workspace.menu-sub-items;
+            active: root.sub-active;
+            hovered(index, top) => {
+                if (index < 0) { return; }
+                leaving.running = false;
+                root.active = Workspace.menu-opener();
+                root.in-sub = true;
+                root.sub-active = index;
+            }
+            chosen(index, top) => { Workspace.choose-sub-option(index); }
+        }
+    }
+}

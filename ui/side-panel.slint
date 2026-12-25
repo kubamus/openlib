@@ -23,17 +23,7 @@ component MixTrack inherits Rectangle {
         border-width: focus.has-focus && !root.by-mouse ? 2px : 0px;
         border-color: Theme.focus;
     }
-    ContextMenuArea {
-        Menu {
-            MenuItem { title: "Play"; activated => { root.act("play"); } }
-            MenuItem { title: "Load in deck"; activated => { root.act("load"); } }
-            MenuSeparator {}
-            MenuItem { title: "Play next"; activated => { root.act("play-next"); } }
-            MenuItem { title: "Add to queue"; activated => { root.act("queue"); } }
-            MenuItem { title: "Add to playlist…"; activated => { root.act("add-to-playlist"); } }
-            MenuSeparator {}
-            MenuItem { title: "Show in library"; activated => { root.act("show"); } }
-        }
+    Rectangle {
         focus := FocusScope {
             changed has-focus => { if (!self.has-focus) { root.by-mouse = false; } }
             key-pressed(event) => {
@@ -44,6 +34,11 @@ component MixTrack inherits Rectangle {
         hit := TouchArea {
             clicked => { root.by-mouse = true; focus.focus(); }
             double-clicked => { root.act("play"); }
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                    Workspace.open-context-menu("mix", root.entry.id, 0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
         }
         CoverArt { x: 0px; y: 6px; width: 34px; height: 34px; cover: root.entry.cover; has-cover: root.entry.has-cover; }
         Text {
@@ -71,6 +66,7 @@ component MixTrack inherits Rectangle {
             background: Theme.art-scrim;
             description: "Play " + root.entry.title;
             clicked => { root.act("play"); }
+            right-clicked(x, y) => { Workspace.open-context-menu("mix", root.entry.id, 0, x, y); }
         }
         add := IconButton {
             x: parent.width - 30px; y: 8px; width: 30px; height: 30px; horizontal-padding: 0px;
@@ -79,6 +75,7 @@ component MixTrack inherits Rectangle {
             description: "Add " + root.entry.title + " to the queue";
             tooltip: "Add to queue";
             clicked => { root.act("queue"); }
+            right-clicked(x, y) => { Workspace.open-context-menu("mix", root.entry.id, 0, x, y); }
         }
     }
 }
@@ -130,19 +127,27 @@ component QueueRow inherits Rectangle {
     private property <bool> active: hover.has-hover || grip.has-hover || play.hovered || up.hovered || down.hovered || remove.hovered;
     height: 46px;
     background: target.has-drag ? Theme.selection : root.active ? Theme.hover : transparent;
-    ContextMenuArea {
-        Menu {
-            MenuItem { title: "Play"; activated => { Deck.play-queued(root.index); } }
-            MenuItem { title: "Move up"; enabled: root.index > 0; activated => { Deck.move-queued(root.index, -1); } }
-            MenuItem { title: "Move down"; enabled: root.index + 1 < Deck.queue.length; activated => { Deck.move-queued(root.index, 1); } }
-            MenuItem { title: "Remove from queue"; activated => { Deck.remove-queued(root.index); } }
+    Rectangle {
+        hover := TouchArea {
+            double-clicked => { Deck.play-queued(root.index); }
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                    Workspace.open-context-menu("queue", "", root.index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
         }
-        hover := TouchArea { double-clicked => { Deck.play-queued(root.index); } }
         DragArea {
             x: 12px; width: 24px;
             allow-move: true;
             data: Deck.queue-drag(root.track.id);
-            grip := TouchArea { mouse-cursor: grab; }
+            grip := TouchArea {
+                mouse-cursor: grab;
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                        Workspace.open-context-menu("queue", "", root.index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
+                }
+            }
             VectorIcon { visible: root.active; name: "grip"; size: 14px; tint: Theme.muted; x: 5px; y: (parent.height - 14px) / 2; }
             Text {
                 visible: !root.active;
@@ -163,10 +168,10 @@ component QueueRow inherits Rectangle {
         HorizontalLayout {
             x: parent.width - 112px; y: 8px; width: 100px; height: 30px;
             opacity: root.active ? 1 : 0;
-            play := IconButton { icon: "play"; icon-size: 12px; width: 25px; horizontal-padding: 0px; quiet: true; description: "Play \{root.track.title}"; clicked => { Deck.play-queued(root.index); } }
-            up := IconButton { icon: "arrow-up"; icon-size: 13px; width: 25px; horizontal-padding: 0px; quiet: true; description: "Move \{root.track.title} up"; enabled: root.index > 0; clicked => { Deck.move-queued(root.index, -1); } }
-            down := IconButton { icon: "arrow-down"; icon-size: 13px; width: 25px; horizontal-padding: 0px; quiet: true; description: "Move \{root.track.title} down"; enabled: root.index + 1 < Deck.queue.length; clicked => { Deck.move-queued(root.index, 1); } }
-            remove := IconButton { icon: "close"; icon-size: 13px; width: 25px; horizontal-padding: 0px; quiet: true; description: "Remove \{root.track.title} from queue"; tooltip: "Remove from queue"; clicked => { Deck.remove-queued(root.index); } }
+            play := IconButton { icon: "play"; icon-size: 12px; width: 25px; horizontal-padding: 0px; quiet: true; description: "Play \{root.track.title}"; clicked => { Deck.play-queued(root.index); } right-clicked(x, y) => { Workspace.open-context-menu("queue", "", root.index, x, y); } }
+            up := IconButton { icon: "arrow-up"; icon-size: 13px; width: 25px; horizontal-padding: 0px; quiet: true; description: "Move \{root.track.title} up"; enabled: root.index > 0; clicked => { Deck.move-queued(root.index, -1); } right-clicked(x, y) => { Workspace.open-context-menu("queue", "", root.index, x, y); } }
+            down := IconButton { icon: "arrow-down"; icon-size: 13px; width: 25px; horizontal-padding: 0px; quiet: true; description: "Move \{root.track.title} down"; enabled: root.index + 1 < Deck.queue.length; clicked => { Deck.move-queued(root.index, 1); } right-clicked(x, y) => { Workspace.open-context-menu("queue", "", root.index, x, y); } }
+            remove := IconButton { icon: "close"; icon-size: 13px; width: 25px; horizontal-padding: 0px; quiet: true; description: "Remove \{root.track.title} from queue"; tooltip: "Remove from queue"; clicked => { Deck.remove-queued(root.index); } right-clicked(x, y) => { Workspace.open-context-menu("queue", "", root.index, x, y); } }
         }
     }
     target := DropArea {
@@ -206,7 +211,6 @@ component QueuePanel inherits Rectangle {
         }
         if Deck.queue-source != "" : Rectangle {
             y: parent.height - 34px; height: 34px;
-            Rectangle { y: 0px; height: 1px; background: Theme.line; }
             Text {
                 x: 18px; width: parent.width - 36px; height: parent.height;
                 text: "Continues from " + Deck.queue-source;
@@ -221,10 +225,11 @@ export component SidePanel inherits Rectangle {
     in property <int> tab;
     callback show(string);
     callback hide();
-    background: Theme.base;
+    background: Theme.panel;
+    border-radius: Theme.radius-sheet;
     clip: true;
     Rectangle {
-        height: 32px; y: 0px;
+        height: 32px; y: 6px;
         HorizontalLayout {
             x: 18px; width: self.preferred-width;
             spacing: 16px;
@@ -244,20 +249,18 @@ export component SidePanel inherits Rectangle {
             drop := TrackDropZone { queue: true; }
         }
         IconButton {
-            x: parent.width - 34px; y: 3px; width: 26px; height: 26px;
+            x: parent.width - 38px; y: 3px; width: 26px; height: 26px;
             horizontal-padding: 0px;
             icon: "inspector"; icon-size: 15px; icon-tint: self.hovered ? Theme.fg : Theme.faint;
             quiet: true;
             description: "Hide panel"; tooltip: "Hide panel";
             clicked => { root.hide(); }
         }
-        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
     }
     Rectangle {
-        y: 32px; height: parent.height - 32px;
+        y: 42px; height: parent.height - 42px;
         if root.tab == 0 : MixesPanel {}
         if root.tab == 1 : Inspector { width: 100%; height: 100%; }
         if root.tab == 2 : QueuePanel {}
     }
-    Rectangle { x: 0px; width: 1px; background: Theme.line; }
 }

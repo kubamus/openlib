@@ -14,6 +14,7 @@ use slint::{ComponentHandle, DataTransfer};
 
 use super::{
     ColumnOption, MainWindow, TableLayout, TrackColumn, TrackRow, Workspace, legacy_storage, tint,
+    wave_image::{Look, Style},
     workspace::{Controller, fold, model, shown, string, tags},
 };
 
@@ -712,7 +713,13 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
         save_preferences(&this, prefs);
     });
     let this = controller.clone();
-    global.on_wave(move |id, _revision| this.table().waves.image(&id));
+    global.on_wave(move |id, _revision, style, upright| {
+        let style = usize::try_from(style)
+            .ok()
+            .and_then(|style| Style::ALL.get(style).copied())
+            .unwrap_or_default();
+        this.table().waves.image(&id, Look { style, upright })
+    });
     global.on_cue_color(|colors, slot| {
         let encoded = colors
             .split(',')

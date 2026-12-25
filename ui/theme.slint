@@ -77,6 +77,8 @@ export component ActionButton inherits Rectangle {
     in property <length> horizontal-padding: root.label == "" ? 7px : 12px;
     in property <length> text-size: 12.5px;
     callback clicked;
+    // Where in the window, for controls inside something with a menu of its own.
+    callback right-clicked(length, length);
     out property <bool> hovered: hit.has-hover;
     out property <bool> pressed: hit.pressed;
     private property <bool> clicked-by-mouse;
@@ -148,6 +150,11 @@ export component ActionButton inherits Rectangle {
     hit := TouchArea {
         enabled: root.enabled;
         clicked => { root.clicked-by-mouse = true; root.clicked(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.right-clicked(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
     }
 
     if root.tooltip != "" : Tooltip { TipBody { text: root.tooltip; } }
@@ -155,6 +162,18 @@ export component ActionButton inherits Rectangle {
 
 // An icon with an optional label. Icon-only buttons always need a description.
 export component IconButton inherits ActionButton { }
+
+// Everything that floats over the window: dialogs and the ⌘K list. Lit from above by the
+// loaded track, like the window itself.
+export component Sheet inherits Rectangle {
+    background: @linear-gradient(180deg, Theme.stage-mid 0%, Theme.panel 38%, Theme.panel 100%);
+    border-width: 1px;
+    border-color: Theme.line-hi;
+    border-radius: Theme.radius-sheet;
+    drop-shadow-blur: 40px;
+    drop-shadow-color: Theme.shadow;
+    drop-shadow-offset-y: 14px;
+}
 
 // Two to four mutually exclusive views of the same thing.
 export component Segments inherits Rectangle {
@@ -165,13 +184,12 @@ export component Segments inherits Rectangle {
     vertical-stretch: 0;
     border-radius: Theme.radius;
     background: Theme.surface;
-    HorizontalLayout {
-        padding: 2px;
-        spacing: 2px;
+    // Equal shares, whatever the labels. A layout would add the spare width to each label's own.
+    private property <length> share: (root.width - 2px) / max(1, root.labels.length);
+    Rectangle {
         for label[index] in root.labels : Rectangle {
-            horizontal-stretch: 1;
-            preferred-width: 0px;
-            min-width: caption.preferred-width + 20px;
+            x: 2px + index * root.share; y: 2px;
+            width: root.share - 2px; height: parent.height - 4px;
             border-radius: Theme.radius-art;
             border-width: focus.has-focus && !self.by-mouse ? 2px : 0px;
             border-color: Theme.focus;
@@ -325,7 +343,7 @@ export component StyledCheckBox inherits Rectangle {
     private property <bool> keyboard-focus: focus.has-focus && !root.clicked-by-mouse;
     private property <bool> clicked-by-mouse;
 
-    function flip() {
+    public function flip() {
         if (!root.enabled) { return; }
         root.checked = !root.checked;
         root.toggled();
@@ -400,11 +418,6 @@ export component Subtle inherits Text {
     font-size: 12px;
     vertical-alignment: center;
     overflow: elide;
-}
-
-export component Divider inherits Rectangle {
-    height: 1px;
-    background: Theme.line;
 }
 
 // A musical key in its wheel colour. Neighbouring keys mix and look alike.

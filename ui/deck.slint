@@ -51,6 +51,13 @@ export struct GridLabel {
     downbeat: bool,
 }
 
+export struct WavePalette {
+    name: string,
+    low: color,
+    mid: color,
+    high: color,
+}
+
 export struct RulerTick {
     label: string,
     time: float,
@@ -121,7 +128,15 @@ export global Deck {
     in property <[WaveBin]> detail-bins;
     in property <[WaveBin]> overview-bins;
     in property <float> detail-resolution;
+    // How waveforms look: the colours, the style, and the two shapes.
     in property <int> waveform-mode;
+    in property <int> wave-style;
+    in property <bool> wave-upright;
+    in property <bool> wave-smooth;
+    in property <[image]> style-previews;
+    in property <[WavePalette]> palettes;
+    in-out property <bool> look-open;
+    changed look-open => { if (self.look-open) { self.refresh-previews(); } }
     in property <[BeatSegment]> segments;
     in property <int> memory-count;
     in property <bool> has-grid;
@@ -185,6 +200,9 @@ export global Deck {
     callback adjust-volume(float);
     callback set-snap(bool);
     callback set-palette(int);
+    // Style, standing on the bottom edge, and smooth when zoomed in.
+    callback set-wave-look(int, bool, bool);
+    callback refresh-previews();
     callback add-loop();
     callback edit-cue(string, int);
     callback edit-grid(string);
@@ -212,15 +230,10 @@ export global Deck {
         if (!Deck.preparation-open && (Deck.track-id == "" || Deck.auditioning)) { return; }
         Deck.preparation-open = !Deck.preparation-open;
         Deck.entry-focused = false;
-        if (Deck.preparation-open) { Deck.queue-open = false; }
     }
 
     public function toggle-queue() {
         Deck.queue-open = !Deck.queue-open;
-        if (Deck.queue-open) {
-            Deck.preparation-open = false;
-            Deck.entry-focused = false;
-        }
     }
 
     public function handle-shortcut(text: string, shift: bool, alt: bool, control: bool, meta: bool, repeat: bool) -> bool {

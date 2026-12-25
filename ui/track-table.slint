@@ -11,6 +11,7 @@ component SelectionBox inherits Rectangle {
     out property <bool> hovered: press.has-hover;
     in property <string> label;
     callback activated();
+    callback right-clicked(length, length);
 
     accessible-role: checkbox;
     accessible-label: root.mixed ? root.label + " (partially selected)" : root.label;
@@ -40,7 +41,14 @@ component SelectionBox inherits Rectangle {
             return reject;
         }
     }
-    press := TouchArea { clicked => { root.activated(); } }
+    press := TouchArea {
+        clicked => { root.activated(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.right-clicked(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
 }
 
 component ColumnHeader inherits Rectangle {
@@ -312,6 +320,11 @@ component RowCell inherits Rectangle {
                 tint: parent.lit ? Theme.star : root.hover-star > 0 || root.row-hovered ? Theme.line-hi : Theme.star-off;
             }
             star-hit := TouchArea {
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                        Workspace.open-context-menu("track", root.track.id, root.index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
+                }
                 accessible-role: button;
                 accessible-label: "Rate " + root.track.title + " " + (s + 1) + " out of 5";
                 accessible-action-default => {
@@ -333,7 +346,7 @@ component RowCell inherits Rectangle {
         x: 10px; width: max(0px, root.width - 20px);
         height: min(26px, parent.height - 6px);
         y: (parent.height - self.height) / 2;
-        source: TableLayout.wave(root.track.id, TableLayout.wave-revision);
+        source: TableLayout.wave(root.track.id, TableLayout.wave-revision, Deck.wave-style, Deck.wave-upright);
         image-fit: fill;
     }
     // The loaded track wears its key's colours and fills up as it plays.
@@ -398,6 +411,11 @@ component RowCell inherits Rectangle {
             }
         }
         quick := TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                    Workspace.open-context-menu("track", root.track.id, root.index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
             clicked => { root.edit(); }
         }
     }
@@ -442,6 +460,11 @@ component RowPlayButton inherits Rectangle {
     hit := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.activate(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                Workspace.open-context-menu("track", "", root.index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
     }
 }
 
@@ -592,7 +615,6 @@ export component TrackTable inherits Rectangle {
             column.width + (column.flexible ? root.flex-space : 0px);
                     }
                 }
-                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
             }
 
             list := ListView {
@@ -605,7 +627,6 @@ export component TrackTable inherits Rectangle {
                     private property <bool> drop-after;
                     width: root.content-width;
                     height: TableLayout.row-height;
-                    background: track-drop.has-drag ? Theme.hover : track.selected && Workspace.selection-count > 1 ? Theme.selection : row.is-playing ? Theme.key-row : track.selected ? Theme.selection : row.hovered ? Theme.hover : transparent;
                     accessible-role: list-item;
                     accessible-label: track.title + ", " + track.artist + (track.cue-count > 0 ? ", " + track.cue-count + " cues" : "");
                     accessible-item-index: index;
@@ -613,13 +634,18 @@ export component TrackTable inherits Rectangle {
                     accessible-item-selected: track.selected;
                     accessible-action-default => { Workspace.select(index, false, false); }
 
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line-row; }
-                    if row.is-playing : Rectangle { x: -list.content-x; width: 2px; height: parent.height; background: Theme.key-line; }
-                    if row.is-playing && track.selected : Rectangle { background: Theme.hover; }
+                    // The highlight stays inside the window while the columns scroll sideways.
+                    Rectangle {
+                        x: 4px - list.content-x; y: 1px;
+                        width: list.visible-width - 8px; height: parent.height - 2px;
+                        border-radius: Theme.radius;
+                        background: track-drop.has-drag ? Theme.hover : track.selected && Workspace.selection-count > 1 ? Theme.selection : row.is-playing ? Theme.key-row : track.selected ? Theme.selection : row.hovered ? Theme.hover : transparent;
+                        if row.is-playing && track.selected : Rectangle { border-radius: parent.border-radius; background: Theme.hover; }
+                    }
                     // The keyboard's place, when it differs from what is selected or loaded.
                     if index == Workspace.cursor-index && table-focus.has-focus && (!track.selected || Workspace.selection-count > 1) : Rectangle {
-                        x: 3px; y: 2px; width: parent.width - 6px; height: parent.height - 5px;
-                        border-radius: Theme.radius-nav; border-width: 1px; border-color: Theme.line-hi;
+                        x: 4px - list.content-x; y: 1px; width: list.visible-width - 8px; height: parent.height - 2px;
+                        border-radius: Theme.radius; border-width: 1px; border-color: Theme.line-hi;
                     }
 
                     // Before/After drag-reorder insertion indicator lines
@@ -637,6 +663,9 @@ export component TrackTable inherits Rectangle {
                         touch := TouchArea {
                             property <bool> preserve-selection;
                             pointer-event(event) => {
+                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                    Workspace.open-context-menu("track", track.id, index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                }
                                 if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
                                     table-focus.focus();
                                     self.preserve-selection = track.selected && Workspace.selection-count > 1
@@ -657,6 +686,7 @@ export component TrackTable inherits Rectangle {
                         checked: track.selected;
                         label: (self.checked ? "Deselect " : "Select ") + track.title;
                         activated => { Workspace.select(index, false, true); }
+                        right-clicked(x, y) => { Workspace.open-context-menu("track", track.id, index, x, y); }
                     }
                     play := RowPlayButton {
                         x: 24px; y: (parent.height - self.height) / 2;
@@ -675,40 +705,20 @@ export component TrackTable inherits Rectangle {
                             return DragAction.move;
                         }
                     }
-                    ContextMenuArea {
-                        Menu {
-                            MenuItem {
-                                title: row.is-playing && Deck.playing ? "Pause" : "Play";
-                                enabled: !track.missing;
-                                activated => { if (row.is-playing && Deck.playing) { Deck.toggle(); } else { Workspace.play(index); } }
-                            }
-                            MenuItem { title: "Load in deck"; enabled: !track.missing; activated => { Workspace.context-command(index, "load-deck"); } }
-                            MenuItem { title: "Track details"; activated => { Workspace.context-command(index, "inspect"); } }
-                            MenuSeparator {}
-                            MenuItem { title: "Play next"; enabled: !track.missing; activated => { Workspace.context-command(index, "play-next"); } }
-                            MenuItem { title: "Add to queue"; enabled: !track.missing; activated => { Workspace.context-command(index, "queue"); } }
-                            MenuItem { title: "Add to playlist…"; activated => { Workspace.context-command(index, "add-to-playlist"); } }
-                            if Workspace.manual-playlist : MenuItem { title: "Remove from this playlist"; activated => { Workspace.context-command(index, "playlist-remove"); } }
-                            MenuSeparator {}
-                            MenuItem { title: "Bulk edit…"; activated => { Workspace.context-command(index, "bulk-edit"); } }
-                            MenuItem { title: "Tag tracks…"; activated => { Workspace.context-command(index, "tag-selection"); } }
-                            MenuItem { title: "Analyze tracks…"; enabled: !track.missing; activated => { Workspace.context-command(index, "analyze"); } }
-                            MenuItem { title: "Find mixable tracks…"; activated => { Workspace.context-command(index, "workflow:mix"); } }
-                            MenuItem { title: "Phrase Prep…"; activated => { Workspace.context-command(index, "workflow:phrases"); } }
-                            MenuItem { title: "View spectrogram"; enabled: !track.missing; activated => { Workspace.context-command(index, "spectrogram"); } }
-                            MenuItem { title: "Write audio tags…"; enabled: !track.missing; activated => { Workspace.context-command(index, "workflow:write-tags"); } }
-                            MenuItem { title: "Organize audio files…"; enabled: !track.missing; activated => { Workspace.context-command(index, "workflow:organize"); } }
-                            MenuItem { title: "Copy titles"; activated => { Workspace.context-command(index, "copy-titles"); } }
-                            MenuSeparator {}
-                            MenuItem { title: "Reveal in Finder"; enabled: !track.missing; activated => { Workspace.context-command(index, "reveal"); } }
-                            MenuItem { title: "Copy path"; activated => { Workspace.context-command(index, "copy-track-path"); } }
-                            MenuItem { title: "Relink audio…"; enabled: track.missing; activated => { Workspace.context-command(index, "relink"); } }
-                            MenuItem { title: Workspace.view == "archive" ? "Restore to library" : "Archive from library"; activated => { Workspace.context-command(index, "archive"); } }
-                            MenuItem { title: "Remove from library…"; activated => { Workspace.context-command(index, "delete-tracks"); } }
-                        }
-                    }
                 }
             }
+        }
+        // Columns that go on past the edge fade out there.
+        Rectangle {
+            x: parent.width - self.width; width: 40px;
+            opacity: clamp((root.content-width + list.content-x - list.visible-width) / 40px, 0, 1);
+            background: @linear-gradient(90deg, Theme.base-clear 0%, Theme.base 100%);
+        }
+        // Rows slip under the header instead of meeting a line.
+        Rectangle {
+            y: 32px; height: 18px;
+            opacity: clamp(-list.content-y / 18px, 0, 1);
+            background: @linear-gradient(180deg, Theme.base 0%, Theme.base-clear 100%);
         }
     }
 }

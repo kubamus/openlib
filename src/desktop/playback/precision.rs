@@ -8,6 +8,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Timer, TimerMode};
 
+use super::super::wave_image::{Look, Style};
 use super::{Deck, Playback, waveform_render::MATCH_KEY};
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -16,6 +17,11 @@ pub(super) struct Preferences {
     pub volume: f32,
     pub snap: bool,
     pub palette: usize,
+    /// An index into `Style::ALL`.
+    pub wave_style: usize,
+    pub wave_upright: bool,
+    /// Close up, keep the envelope instead of showing the wave itself.
+    pub wave_smooth: bool,
     /// 0 in files written before "Match the key" became the default palette.
     #[serde(default)]
     version: u32,
@@ -29,12 +35,22 @@ impl Default for Preferences {
             volume: 0.8,
             snap: true,
             palette: MATCH_KEY,
+            wave_style: 0,
+            wave_upright: false,
+            wave_smooth: false,
             version: PREFERENCES_VERSION,
         }
     }
 }
 
 impl Preferences {
+    pub(super) fn look(self) -> Look {
+        Look {
+            style: Style::ALL[self.wave_style],
+            upright: self.wave_upright,
+        }
+    }
+
     pub(super) fn load(path: &Path, migrate_legacy: bool) -> Self {
         match fs::read(path) {
             Ok(raw) => serde_json::from_slice::<Self>(&raw).map_or_else(
@@ -46,6 +62,7 @@ impl Preferences {
                     let mut preferences = Self {
                         volume: saved.volume.clamp(0.0, 1.0),
                         palette: saved.palette.min(MATCH_KEY),
+                        wave_style: saved.wave_style.min(Style::ALL.len() - 1),
                         ..saved
                     };
                     // Palette 0 was the unchosen default. Move it on exactly once, so
@@ -89,6 +106,15 @@ impl Preferences {
                 Self::default()
             }
         }
+    }
+}
+
+impl Preferences {
+    pub(super) fn publish_look(self, deck: &Deck<'_>) {
+        deck.set_waveform_mode(self.palette as i32);
+        deck.set_wave_style(self.wave_style as i32);
+        deck.set_wave_upright(self.wave_upright);
+        deck.set_wave_smooth(self.wave_smooth);
     }
 }
 
@@ -166,21 +192,34 @@ impl Playback {
         let Ok(index) = usize::try_from(index) else {
             return;
         };
-        if index > MATCH_KEY {
-            return;
+        if index <= MATCH_KEY {
+            self.change_look(|preferences| preferences.palette = index);
         }
+    }
+
+    pub(super) fn set_wave_look(&self, style: i32, upright: bool, smooth: bool) {
+        let Some(style) = usize::try_from(style).ok().filter(|&style| style < Style::ALL.len())
+        else {
+            return;
+        };
+        self.change_look(|preferences| {
+            preferences.wave_style = style;
+            preferences.wave_upright = upright;
+            preferences.wave_smooth = smooth;
+        });
+    }
+
+    /// Redraws every waveform with changed preferences, and saves them.
+    fn change_look(&self, change: impl FnOnce(&mut Preferences)) {
         let preferences = {
             let mut state = self.0.state.borrow_mut();
-            if state.preferences.palette == index {
-                return;
-            }
-            state.preferences.palette = index;
+            change(&mut state.preferences);
             state.detail_revision = state.detail_revision.wrapping_add(1);
             state.detail_pending = None;
             state.preferences
         };
         if let Some(ui) = self.0.ui.upgrade() {
-            ui.global::<Deck>().set_waveform_mode(index as i32);
+            preferences.publish_look(&ui.global::<Deck>());
         }
         self.refresh_overview_images();
         self.refresh_detail_image();
@@ -275,6 +314,26 @@ mod tests {
         assert_eq!(load(r#"{"palette":0,"version":1}"#)?.palette, 0);
         assert_eq!(Preferences::load(&path, false).palette, 0);
         assert_eq!(load(r#"{"volume":0.5}"#)?.palette, MATCH_KEY);
+        Ok(())
+    }
+
+    #[test]
+    fn a_waveform_look_survives_a_restart_and_an_unknown_style() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("deck-settings.json");
+        let default = Look { style: Style::Layers, upright: false };
+        fs::write(&path, r#"{"palette":3,"version":1}"#)?;
+        let old = Preferences::load(&path, false);
+        assert!(old.look() == default && !old.wave_smooth);
+
+        write_settings(&path, Preferences { wave_style: 2, wave_upright: true, wave_smooth: true, ..old });
+        let saved = Preferences::load(&path, false);
+        assert!(saved.look() == Look { style: Style::Bars, upright: true } && saved.wave_smooth);
+        assert_eq!(saved.palette, 3);
+
+        // A style from a newer version must not stop the app from opening.
+        fs::write(&path, r#"{"wave_style":99,"version":1}"#)?;
+        let _ = Preferences::load(&path, false).look();
         Ok(())
     }
 }

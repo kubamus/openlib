@@ -50,7 +50,7 @@ component CueButton inherits Rectangle {
     private property <bool> by-mouse;
     // Narrow pads drop the time first, then the name. The number always stays.
     private property <bool> show-time: root.pad.populated && root.width >= 112px;
-    private property <bool> show-name: root.width >= 66px;
+    private property <bool> show-name: root.width >= (root.pad.populated ? 66px : 92px);
     forward-focus: focus;
     accessible-role: button;
     accessible-label: root.pad.description;
@@ -76,28 +76,7 @@ component CueButton inherits Rectangle {
         }
     }
 
-    ContextMenuArea {
-        enabled: root.enabled;
-        Menu {
-            MenuItem {
-                title: "Edit cue…";
-                enabled: root.pad.populated;
-                activated => { Deck.edit-cue(Deck.track-id, root.pad.index); }
-            }
-            MenuItem {
-                title: root.pad.populated ? "Move to playhead" : "Set cue at playhead";
-                activated => { Deck.set-cue(root.pad.slot, false); }
-            }
-            MenuItem {
-                title: "Set 4-beat loop at playhead";
-                activated => { Deck.set-cue(root.pad.slot, true); }
-            }
-            MenuItem {
-                title: "Clear slot";
-                enabled: root.pad.populated;
-                activated => { Deck.remove-cue(root.pad.slot); }
-            }
-        }
+    Rectangle {
         Rectangle {
             x: root.show-name ? 10px : (parent.width - 18px) / 2;
             y: 11px;
@@ -163,6 +142,9 @@ component CueButton inherits Rectangle {
                     root.by-mouse = true;
                     focus.focus();
                 }
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                    Workspace.open-context-menu("pad", "", root.pad.slot, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
             }
             clicked => { Deck.use-pad(root.pad.slot, self.shift, self.remove); }
         }
@@ -178,6 +160,7 @@ export component Preparation inherits Rectangle {
     callback dismiss();
     callback show-filters();
     private property <bool> roomy: root.width >= 1000px;
+    private property <bool> labelled: root.width >= 800px;
     // Panning and the switches move into a menu.
     private property <bool> tight: root.width < 660px;
     height: root.plot-height + 127px;
@@ -348,14 +331,14 @@ export component Preparation inherits Rectangle {
                 }
                 ActionButton {
                     icon: "loop"; icon-size: 14px;
-                    label: root.roomy ? "4-beat loop" : "";
+                    label: root.labelled ? "4-beat loop" : "";
                     description: "4-beat loop";
                     tooltip: "Set a 4-beat loop at the playhead";
                     enabled: Deck.ready-for-cues && !Deck.saving-cues && Deck.beat-period > 0;
                     clicked => { Deck.add-loop(); }
                 }
                 ActionButton {
-                    label: root.roomy ? "Snap to beat" : "Snap";
+                    label: root.labelled ? "Snap to beat" : "Snap";
                     description: "Snap cues and loops to the beatgrid";
                     tooltip: "Snap cues and loops to the beatgrid (Q)";
                     selected: Deck.snap; keyed: true;
@@ -386,7 +369,6 @@ export component Preparation inherits Rectangle {
                     clicked => { root.dismiss(); }
                 }
             }
-            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
         }
 
         plot := Waveform {
@@ -502,13 +484,12 @@ export component Preparation inherits Rectangle {
                 ActionButton { label: root.roomy ? "+10 ms" : "+10"; description: "+10 ms"; tooltip: "Right arrow (Shift: 1 ms)"; clicked => { Deck.nudge(0.01); } }
                 if root.roomy : Text { text: "Beats"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
                 for amount in [-16, -4, 4, 16] : BeatJumpButton { beats: amount; horizontal-padding: 9px; quiet: false; }
-                if root.roomy : Text { text: "Waveform colors"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
-                Select {
-                    accessible-label: "Waveform colors";
-                    fit: root.width >= 700px;
-                    model: ["Red, amber, ice", "Red, green, blue", "Blue, orange, white", "Lilac, cyan, white", "Blue", "Monochrome", "Match the key"];
-                    current-index: Deck.waveform-mode;
-                    chosen(index, value) => { Deck.set-palette(index); }
+                ActionButton {
+                    icon: "waveform"; label: root.roomy ? "Waveform look" : "Look";
+                    description: "Waveform look";
+                    tooltip: "Style, shape, and colors";
+                    selected: Deck.look-open;
+                    clicked => { Deck.look-open = !Deck.look-open; }
                 }
             }
             if Deck.preparation-tab != 0 && (Deck.message != "" || (Deck.preparation-tab == 1 && Deck.grid-status != "")) : Text {
@@ -525,6 +506,5 @@ export component Preparation inherits Rectangle {
                 overflow: elide;
             }
         }
-        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
     }
 }

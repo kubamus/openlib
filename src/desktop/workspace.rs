@@ -17,8 +17,8 @@ use serde_json::{Map, Value, json};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use super::{
-    Deck, EditorField, MainWindow, MarkerRow, NavigationRow, TableLayout, TagChipRow, TrackRow, Workflows,
-    Workspace, actions::Form, jobs::Jobs, mixes, playback::Playback, workflows,
+    Deck, EditorField, MainWindow, MarkerRow, NavigationRow, TableLayout, TagOption, TrackRow, Workflows,
+    Workspace, actions::{Form, MenuTarget, analysis_fields as fields_for}, jobs::Jobs, mixes, playback::Playback, tags as tagging, workflows,
 };
 
 const METADATA: &[(&str, &str, &str)] = &[
@@ -182,7 +182,7 @@ pub(super) struct State {
     pub view: String,
     nav_back: Vec<String>,
     nav_forward: Vec<String>,
-    pub menu_actions: Vec<String>,
+    pub menu_target: MenuTarget,
     collection_views: HashMap<String, ViewState>,
     pub visible: Vec<String>,
     pub selected: HashSet<String>,
@@ -200,6 +200,7 @@ pub(super) struct State {
     saving: HashSet<String>,
     inspection: Option<String>,
     inspector_tag_query: String,
+    tag_edits: tagging::Edits,
     pub form: Option<Form>,
     pub ready: bool,
     refresh_pending: bool,
@@ -226,7 +227,7 @@ impl State {
             view: "library".into(),
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
-            menu_actions: Vec::new(),
+            menu_target: MenuTarget::default(),
             collection_views: HashMap::new(),
             visible: Vec::new(),
             selected: HashSet::new(),
@@ -244,6 +245,7 @@ impl State {
             saving: HashSet::new(),
             inspection: None,
             inspector_tag_query: String::new(),
+            tag_edits: tagging::Edits::default(),
             form: None,
             ready: false,
             refresh_pending: false,
@@ -376,6 +378,8 @@ struct Inner {
     table: super::table::Table,
     mixes: mixes::Mixes,
     metadata: Rc<VecModel<EditorField>>,
+    inspector_tags: Rc<VecModel<TagOption>>,
+    form_tags: Rc<VecModel<TagOption>>,
     playback: RefCell<Option<Playback>>,
     draft_path: PathBuf,
     tick: Timer,
@@ -416,6 +420,8 @@ impl Controller {
             table,
             mixes: mixes::Mixes::default(),
             metadata: Rc::new(VecModel::default()),
+            inspector_tags: Rc::new(VecModel::default()),
+            form_tags: Rc::new(VecModel::default()),
             playback: RefCell::new(None),
             draft_path,
             tick: Timer::default(),
@@ -439,6 +445,8 @@ impl Controller {
             }
         });
         view.set_metadata(controller.0.metadata.clone().into());
+        view.set_inspector_tag_options(controller.0.inspector_tags.clone().into());
+        view.set_form_tags(controller.0.form_tags.clone().into());
         let this = controller.clone();
         view.on_navigate(move |id| this.navigate(id.as_str()));
         let this = controller.clone();
@@ -971,6 +979,7 @@ impl Controller {
             state.phrase_candidates.clear();
         }
         state.catalog = catalog;
+        state.tag_edits.snapshot();
         state.revision += 1;
         state.analysis_candidates = analysis_candidates(&state);
         if state.view.starts_with("playlist:") && state.current_playlist().is_none() {
@@ -1710,40 +1719,18 @@ impl Controller {
             .or_else(|| track["rating"].as_f64().map(|value| value as i32))
             .unwrap_or_default();
         view.set_inspector_rating(rating);
-        let tag_text = draft
-            .and_then(|draft| draft.values.get("tags"))
-            .cloned()
-            .unwrap_or_else(|| tags(track));
-        let applied = tag_text
-            .split(',')
-            .map(str::trim)
-            .filter(|tag| !tag.is_empty())
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        let available: Vec<SharedString> = state
-            .catalog
-            .tag_names
-            .iter()
-            .filter(|tag| !applied.iter().any(|name| fold(tag) == fold(name)))
-            .map(|tag| tag.as_str().into())
-            .collect();
-        let query_folded = fold(state.inspector_tag_query.trim());
-        let known_filtered: Vec<SharedString> = available
-            .iter()
-            .filter(|tag| query_folded.is_empty() || fold(tag.as_str()).contains(&query_folded))
-            .take(24)
-            .cloned()
-            .collect();
-        let applied_shared: Vec<SharedString> = applied.iter().map(|tag| tag.as_str().into()).collect();
-        view.set_inspector_tags(model(applied_shared.clone()));
-        view.set_inspector_tag_rows(model(pack_tag_rows(&applied_shared, 236)));
-        view.set_inspector_known_tags(model(known_filtered.clone()));
-        view.set_inspector_known_tag_rows(model(pack_tag_rows(&known_filtered, 218)));
-        view.set_inspector_tag_choices(model(
-            std::iter::once("Add existing tag…".into())
-                .chain(available)
-                .collect::<Vec<SharedString>>(),
-        ));
+        let mut applied = tagging::split_names(
+            &draft
+                .and_then(|draft| draft.values.get("tags"))
+                .cloned()
+                .unwrap_or_else(|| tags(track)),
+        );
+        state.tag_edits.apply(&id, &mut applied);
+        let options = tagging::options(&state.catalog.tag_names, &[applied]);
+        let (found, create) = tagging::search(&options, &state.inspector_tag_query);
+        view.set_inspector_tag_total(options.len() as i32);
+        view.set_inspector_tag_create(create.into());
+        tagging::show(&self.0.inspector_tags, found);
         if let Some(history) = state
             .catalog
             .history
@@ -1899,34 +1886,63 @@ impl Controller {
         self.render_inspector(false);
     }
 
+    pub fn form_tags(&self) -> &VecModel<TagOption> {
+        &self.0.form_tags
+    }
+
     pub fn change_inspector_tag(&self, tag: &str, add: bool) {
-        let tag = tag.trim();
-        if tag.is_empty() || tag == "Add existing tag…" {
-            return;
-        }
         let Some(id) = self.state().borrow().inspection.clone() else {
             return;
         };
-        let tag_owned = tag.to_owned();
-        // Atomic immediate tag update via setTrackTag (queued so rapid clicks never drop).
-        self.queue_quick_edit(
-            "setTrackTag",
-            json!({"id": id, "tag": tag_owned, "assigned": add}),
-        );
+        for tag in tagging::split_names(tag) {
+            let serial = self.state().borrow_mut().tag_edits.start(&id, &tag, add);
+            let this = self.clone();
+            // Queued, so rapid clicks are all saved.
+            self.queue_edit(
+                "setTrackTag",
+                json!({"id": id, "tag": tag, "assigned": add}),
+                move |saved| {
+                    this.state().borrow_mut().tag_edits.finish(serial, saved);
+                    if !saved {
+                        this.render_inspector(false);
+                    }
+                },
+            );
+        }
+        self.render_inspector(false);
     }
 
     fn queue_quick_edit(&self, action: &'static str, payload: Value) {
+        self.queue_edit(action, payload, |_| {});
+    }
+
+    /// `done` learns whether the edit was saved, before the catalog is read again.
+    fn queue_edit(
+        &self,
+        action: &'static str,
+        payload: Value,
+        done: impl Fn(bool) + Clone + 'static,
+    ) {
         if self.0.closing.get() {
+            done(false);
             return;
         }
         let this = self.clone();
+        let settle = done.clone();
         if let Err(error) = self.0.jobs.submit(
             move |backend| backend.run(action, payload),
             move |result| match result {
-                Ok(_) => this.refresh(),
-                Err(error) => this.notice(&format!("{error:#}"), true),
+                Ok(_) => {
+                    settle(true);
+                    this.refresh();
+                }
+                Err(error) => {
+                    settle(false);
+                    this.notice(&format!("{error:#}"), true);
+                }
             },
         ) {
+            done(false);
             self.notice(&format!("{error:#}"), true);
         }
     }
@@ -2299,7 +2315,7 @@ impl Controller {
         }
     }
 
-    pub fn run_analysis(&self, ids: Vec<String>, fields: Vec<&'static str>, missing_key: bool) {
+    pub fn run_analysis(&self, ids: Vec<String>, again: Vec<String>, missing_key: bool) {
         let mut state = self.state().borrow_mut();
         if state.manual_analysis.is_some() {
             drop(state);
@@ -2312,7 +2328,10 @@ impl Controller {
                 state
                     .catalog
                     .track(&id)
-                    .map(|track| (id, title(track).to_owned()))
+                    .map(|track| {
+                        let unseen = track["hasPeaks"] != true || track["waveformVersion"] != 1;
+                        (id, title(track).to_owned(), fields_for(track, &again), unseen)
+                    })
             })
             .collect::<Vec<_>>();
         let count = targets.len();
@@ -2334,14 +2353,21 @@ impl Controller {
         self.set_analysis_status(&format!("Analyzing · 0 of {count} tracks"));
         let this = self.clone();
         let running = progress.clone();
-        let reanalyze_fields: Vec<String> = fields.iter().map(|s| (*s).to_owned()).collect();
-        let analyzed: Vec<String> = targets.iter().map(|(id, _)| id.clone()).collect();
+        let analyzed: Vec<String> = targets.iter().map(|(id, ..)| id.clone()).collect();
         let queued = self.0.analysis.submit(move |backend| {
             let mut failed = Vec::new();
             let mut unresolved = 0;
             let mut preserved_grids = 0;
-            for (id, name) in targets {
+            for (id, name, fields, unseen) in targets {
                 if running.cancel.load(Ordering::Relaxed) { break; }
+                // Detecting only the key never reads the waveform, so that takes its own pass.
+                if fields == ["key"] && unseen
+                    && let Err(error) = backend.run("analyzeTrack", json!({"id":id, "recordUndo":true}))
+                {
+                    failed.push(json!({"id": id, "label": format!("{name} · {error:#}")}));
+                    running.done.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
                 let mut payload = json!({"id":id, "recordUndo":true});
                 if missing_key { payload["missingKeyOnly"] = json!(true); }
                 else if !fields.is_empty() { payload["reanalyze"] = json!(fields); }
@@ -2368,7 +2394,7 @@ impl Controller {
                         state.analysis_failures.push(AnalysisFailure {
                             id: string(item, "id").to_owned(),
                             label: string(item, "label").to_owned(),
-                            reanalyze: reanalyze_fields.clone(),
+                            reanalyze: again.clone(),
                             missing_key,
                             phrases: false,
                         });
@@ -2455,19 +2481,11 @@ impl Controller {
             return;
         }
         self.publish_activity();
-        let mode = if failure.missing_key {
-            "Missing keys only"
-        } else if failure.reanalyze.is_empty() {
-            ""
+        if failure.missing_key {
+            self.analyze_missing_keys(vec![failure.id]);
         } else {
-            match failure.reanalyze.as_slice() {
-                [a] if a == "bpm" => "BPM",
-                [a] if a == "key" => "Musical key",
-                [a] if a == "grid" => "Beat grid",
-                _ => "BPM, key and grid",
-            }
-        };
-        self.analyze_selection(vec![failure.id], mode);
+            self.analyze_selection(vec![failure.id], failure.reanalyze);
+        }
     }
 
     fn retry_phrase(&self, id: String) {
@@ -2501,7 +2519,7 @@ impl Controller {
             }
         }
         if !retry_ids.is_empty() {
-            self.analyze_selection(retry_ids, "");
+            self.analyze_selection(retry_ids, Vec::new());
         }
     }
 
@@ -2922,33 +2940,6 @@ pub(super) fn metadata_change(key: &str, value: &str) -> Result<Value> {
 
 pub(super) fn manual(playlist: &Value) -> bool {
     playlist["isFolder"] != true && playlist["smartRules"].is_null()
-}
-
-fn pack_tag_rows(tags: &[SharedString], max_width: usize) -> Vec<TagChipRow> {
-    let mut rows = Vec::new();
-    let mut current: Vec<SharedString> = Vec::new();
-    let mut used = 0usize;
-    for tag in tags {
-        let chip_w = 34 + tag.chars().count() * 7;
-        let gap = if current.is_empty() { 0 } else { 4 };
-        if !current.is_empty() && used + gap + chip_w > max_width {
-            rows.push(TagChipRow {
-                tags: model(std::mem::take(&mut current)),
-            });
-            used = 0;
-        }
-        if !current.is_empty() {
-            used += 4;
-        }
-        used += chip_w;
-        current.push(tag.clone());
-    }
-    if !current.is_empty() {
-        rows.push(TagChipRow {
-            tags: model(current),
-        });
-    }
-    rows
 }
 
 fn clock(seconds: Option<f64>, detailed: bool) -> String {

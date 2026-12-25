@@ -183,7 +183,6 @@ component Metric inherits Rectangle {
     in property <brush> tone: Theme.fg;
     in property <length> span: 100px;
     width: root.span + (root.small ? 0px : 20px);
-    Rectangle { visible: !root.small; x: 20px; y: (parent.height - 52px) / 2; width: 1px; height: 52px; background: Theme.line-hi; }
     Text {
         x: root.small ? 6px : 41px; y: (parent.height - 52px) / 2;
         width: parent.width - self.x; height: 34px;
@@ -214,7 +213,18 @@ component PrepareButton inherits StageButton {
     description: Deck.preparation-open ? "Close track preparation" : "Prepare cues, beatgrid, and phrases";
     tooltip: self.description;
     enabled: Deck.track-id != "" && !Deck.auditioning;
+    selected: Deck.preparation-open; keyed: true;
     clicked => { root.prepare(); }
+}
+
+component AddButton inherits StageButton {
+    in property <bool> brief;
+    icon: "plus";
+    label: root.brief ? "" : "Add to playlist";
+    description: "Add loaded track to a playlist";
+    tooltip: root.brief ? "Add to playlist" : "";
+    enabled: Deck.track-id != "" && !Deck.auditioning;
+    clicked => { Workspace.mix-command(Deck.track-id, "add-to-playlist"); }
 }
 
 component Stretch inherits Rectangle {
@@ -268,6 +278,7 @@ component SectionStrip inherits Rectangle {
 }
 
 // The loaded track. It stays in place in every view and takes its colours from the key.
+// The window paints the light behind it, which reaches across the sidebar.
 export component Stage inherits Rectangle {
     in property <StageSize> size;
     // The cue editor is open below, so the waveform shows the part it is zoomed to.
@@ -283,13 +294,14 @@ export component Stage inherits Rectangle {
     private property <bool> roomy: root.width >= 960px;
     private property <length> art: root.full ? 96px : root.compact ? 40px : 72px;
     private property <length> text-x: Theme.gutter + root.art + (root.compact ? 12px : 18px);
+    // In the shorter sizes a narrow window has room for one of the two buttons.
+    private property <bool> can-add: root.editing || root.width >= 760px;
     // Tempo and key move next to the artist when there is no room for the large numbers.
     private property <string> facts: root.roomy && !root.compact ? "" :
         (Deck.tempo != "" ? " · " + Deck.bpm-label : "") + (Deck.key-label != "" ? " · " + Deck.key-label : "");
 
     height: root.full ? 252px : root.compact ? 64px : 204px;
     clip: true;
-    background: @linear-gradient(180deg, Theme.stage-top 0%, Theme.stage-mid 58%, Theme.stage-low 100%);
     accessible-role: groupbox;
     accessible-label: "Loaded track";
 
@@ -319,13 +331,7 @@ export component Stage inherits Rectangle {
         x: root.text-x; y: 86px;
         width: self.preferred-width; height: 30px;
         spacing: 6px;
-        StageButton {
-            icon: "plus"; label: root.width >= 760px ? "Add to playlist" : "";
-            description: "Add loaded track to a playlist";
-            tooltip: root.width >= 760px ? "" : "Add to playlist";
-            enabled: root.loaded && !Deck.auditioning;
-            clicked => { Workspace.mix-command(Deck.track-id, "add-to-playlist"); }
-        }
+        AddButton { brief: root.width < 760px; }
         PrepareButton { brief: root.width < 760px; prepare => { root.prepare(); } }
         Happening { brief: !root.roomy; }
     }
@@ -351,6 +357,9 @@ export component Stage inherits Rectangle {
         height: root.compact ? 40px : root.art;
         spacing: root.width < 720px ? 8px : 14px;
         if root.size == StageSize.medium : Happening { brief: true; }
+        if root.size == StageSize.medium && root.can-add : HorizontalLayout {
+            AddButton { y: (parent.height - self.height) / 2; brief: root.width < 1100px; }
+        }
         if root.size == StageSize.medium && !root.editing : HorizontalLayout {
             PrepareButton { y: (parent.height - self.height) / 2; brief: root.width < 1100px; prepare => { root.prepare(); } }
         }
@@ -385,6 +394,7 @@ export component Stage inherits Rectangle {
         if root.compact : HorizontalLayout {
             spacing: 6px;
             Volume { slider: root.width >= 1100px; }
+            if root.loaded && root.can-add : AddButton { y: (parent.height - self.height) / 2; brief: true; }
             if root.loaded && !root.editing : PrepareButton { y: (parent.height - self.height) / 2; brief: root.width < 1100px; prepare => { root.prepare(); } }
         }
     }
@@ -412,5 +422,4 @@ export component Stage inherits Rectangle {
         background: Theme.selection;
         border-width: 2px; border-color: Theme.key-line;
     }
-    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.key-fill; }
 }

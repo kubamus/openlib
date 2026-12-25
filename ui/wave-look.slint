@@ -1,0 +1,150 @@
+import { Theme, Sheet, IconButton, Segments } from "theme.slint";
+import { Deck, WavePalette } from "deck.slint";
+
+component StyleTile inherits Rectangle {
+    in property <string> name;
+    in property <image> preview;
+    in property <bool> active;
+    callback chosen();
+    private property <bool> by-mouse;
+    border-radius: Theme.radius;
+    background: root.active ? Theme.press : hit.has-hover ? Theme.surface : Theme.hover;
+    border-width: focus.has-focus && !root.by-mouse ? 2px : 0px;
+    border-color: Theme.focus;
+    accessible-role: radio-button;
+    accessible-label: root.name;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    accessible-action-default => { root.chosen(); }
+    forward-focus: focus;
+    Image {
+        x: 10px; y: 9px; width: parent.width - 20px; height: 38px;
+        source: root.preview;
+        image-fit: fill;
+    }
+    Text {
+        x: 10px; y: 51px; width: parent.width - 20px; height: 18px;
+        text: root.name;
+        color: root.active || hit.has-hover ? Theme.fg : Theme.muted;
+        font-size: 12.5px; font-weight: 600;
+        vertical-alignment: center;
+    }
+    focus := FocusScope {
+        changed has-focus => { if (!self.has-focus) { root.by-mouse = false; } }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { root.chosen(); return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea { clicked => { root.by-mouse = true; root.chosen(); } }
+}
+
+component PaletteSwatch inherits Rectangle {
+    in property <WavePalette> palette;
+    in property <bool> active;
+    callback chosen();
+    private property <bool> by-mouse;
+    width: 36px; height: 30px;
+    border-radius: Theme.radius;
+    background: root.active ? Theme.press : hit.has-hover ? Theme.surface : transparent;
+    border-width: focus.has-focus && !root.by-mouse ? 2px : 0px;
+    border-color: Theme.focus;
+    accessible-role: radio-button;
+    accessible-label: root.palette.name;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    accessible-action-default => { root.chosen(); }
+    forward-focus: focus;
+    // The three bands, nested as the waveform nests them.
+    Rectangle {
+        width: 22px; height: 16px; border-radius: 4px; background: root.palette.low;
+        Rectangle { width: 22px; height: 9px; background: root.palette.mid; }
+        Rectangle { width: 22px; height: 3px; background: root.palette.high; }
+    }
+    focus := FocusScope {
+        changed has-focus => { if (!self.has-focus) { root.by-mouse = false; } }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { root.chosen(); return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        clicked => { root.by-mouse = true; root.chosen(); }
+    }
+}
+
+component Caption inherits Text {
+    color: Theme.muted;
+    font-size: 12.5px;
+    vertical-alignment: center;
+}
+
+// How waveforms look. It floats beside them, so every choice shows at once.
+export component WaveLook inherits Sheet {
+    width: 348px;
+    height: content.preferred-height;
+    accessible-role: groupbox;
+    accessible-label: "Waveform look";
+
+    TouchArea {
+        // The wheel must not scroll the library underneath.
+        scroll-event(event) => { return accept; }
+    }
+    content := VerticalLayout {
+        padding: 16px;
+        spacing: 14px;
+        HorizontalLayout {
+            height: 26px;
+            Text { text: "Waveform look"; color: Theme.fg; font-size: 15px; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; }
+            IconButton {
+                icon: "close"; icon-size: 12px;
+                description: "Close waveform look"; tooltip: "Close  Esc"; quiet: true;
+                width: 26px; min-height: 26px; preferred-height: 26px; max-height: 26px;
+                horizontal-padding: 0px;
+                clicked => { Deck.look-open = false; }
+            }
+        }
+        Rectangle {
+            height: 164px;
+            for name[index] in ["Layers", "Blend", "Bars", "Outline"] : StyleTile {
+                x: Math.mod(index, 2) * (parent.width + 8px) / 2;
+                y: floor(index / 2) * 86px;
+                width: (parent.width - 8px) / 2; height: 78px;
+                name: name;
+                preview: Deck.style-previews[index];
+                active: Deck.wave-style == index;
+                chosen => { Deck.set-wave-look(index, Deck.wave-upright, Deck.wave-smooth); }
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            Caption { text: "Colors · " + Deck.palettes[Deck.waveform-mode].name; }
+            HorizontalLayout {
+                spacing: 10px;
+                for palette[index] in Deck.palettes : PaletteSwatch {
+                    palette: palette;
+                    active: Deck.waveform-mode == index;
+                    chosen => { Deck.set-palette(index); }
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            Caption { text: "Shape"; }
+            Segments {
+                labels: ["Mirrored", "From the bottom"];
+                current: Deck.wave-upright ? 1 : 0;
+                chosen(index) => { Deck.set-wave-look(Deck.wave-style, index == 1, Deck.wave-smooth); }
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            Caption { text: "Zoomed in to 2 s or closer"; }
+            Segments {
+                labels: ["Sound wave", "Smooth shape"];
+                current: Deck.wave-smooth ? 1 : 0;
+                chosen(index) => { Deck.set-wave-look(Deck.wave-style, Deck.wave-upright, index == 1); }
+            }
+        }
+    }
+}

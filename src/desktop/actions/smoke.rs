@@ -113,6 +113,27 @@ pub(in crate::desktop) fn run_smoke(
                         "Metadata was not saved."
                     );
                     view.invoke_command("clear-filters".into());
+                    // A new style redraws the waveform, and the panel previews every style.
+                    view.invoke_command("waveform-look".into());
+                    ensure!(deck.get_look_open(), "The waveform look did not open.");
+                    let drawn = deck.get_overview_played();
+                    deck.invoke_set_wave_look(2, true, false);
+                    ensure!(
+                        deck.get_wave_style() == 2 && deck.get_wave_upright(),
+                        "The waveform look did not change."
+                    );
+                    ensure!(
+                        drawn.to_rgba8().context("No waveform.")?.as_bytes()
+                            != deck.get_overview_played().to_rgba8().context("No waveform.")?.as_bytes(),
+                        "The waveform kept its old look."
+                    );
+                    deck.invoke_refresh_previews();
+                    ensure!(
+                        deck.get_style_previews().row_count() == 4 && deck.get_palettes().row_count() == 7,
+                        "The waveform look has no previews."
+                    );
+                    deck.invoke_set_wave_look(0, false, false);
+                    deck.set_look_open(false);
                     if let Some(path) = std::env::var_os("OPENLIB_SMOKE_SCREENSHOT") {
                         let pixels = ui.window().take_snapshot()?;
                         image::save_buffer(
@@ -138,7 +159,7 @@ pub(in crate::desktop) fn run_smoke(
                     view.set_command_query("new playlist".into());
                     view.invoke_filter_commands("new playlist".into());
                     ensure!(
-                        view.get_commands().row_count() == 1,
+                        view.get_command_items().row_count() == 1,
                         "Command search did not return New playlist."
                     );
                     view.invoke_choose_command(0);
@@ -234,7 +255,7 @@ pub(in crate::desktop) fn run_smoke(
                     view.invoke_navigate("library".into());
                     view.invoke_select(0, false, false);
                     view.invoke_command("tag-selection".into());
-                    view.invoke_change_form(0, "Readiness check".into());
+                    view.invoke_toggle_form_tag("Readiness check".into());
                     view.invoke_submit_form();
                     phase.set(11);
                 }
@@ -267,9 +288,9 @@ pub(in crate::desktop) fn run_smoke(
                     ensure!(deck.get_queue_open(), "The queue did not open.");
                     deck.invoke_toggle_preparation();
                     ensure!(
-                        deck.get_preparation_open() && !deck.get_queue_open()
+                        deck.get_preparation_open() && deck.get_queue_open()
                             && deck.get_preparation_tab() == 0 && deck.get_pads().row_count() == 8,
-                        "Prepare did not open its Cues tab and replace the queue."
+                        "Prepare did not open its Cues tab beside the queue."
                     );
                     phase.set(13);
                 }
@@ -297,12 +318,13 @@ pub(in crate::desktop) fn run_smoke(
                     }
                     deck.invoke_toggle_queue();
                     ensure!(
-                        deck.get_queue_open() && !deck.get_preparation_open(),
-                        "Queue and Prepare were both open."
+                        !deck.get_queue_open() && deck.get_preparation_open(),
+                        "Closing the queue closed Prepare."
                     );
                     deck.invoke_toggle_preparation();
+                    deck.invoke_toggle_preparation();
                     ensure!(
-                        deck.get_preparation_tab() == 1 && !deck.get_queue_open(),
+                        deck.get_preparation_open() && deck.get_preparation_tab() == 1,
                         "Prepare did not remember its active tab."
                     );
                     deck.invoke_toggle_preparation();
@@ -322,6 +344,25 @@ pub(in crate::desktop) fn run_smoke(
                     );
                     view.invoke_close_menu();
                     ensure!(!view.get_menu_open(), "Anchored menu did not close.");
+                    // A right click selects the row, then its menu acts on it.
+                    view.invoke_command("clear-selection".into());
+                    let clicked = view.get_tracks().row_data(0).context("No row to right-click.")?;
+                    view.invoke_open_context_menu("track".into(), clicked.id.clone(), 0, 600.0, 400.0);
+                    let items = view.get_menu_items();
+                    ensure!(
+                        view.get_menu_open() && view.get_menu_at_pointer() && view.get_selection_count() == 1
+                            && view.get_menu_title() == clicked.title
+                            && view.get_menu_sub_items().row_count() >= 5,
+                        "The track menu did not open for the right-clicked row."
+                    );
+                    let queued = deck.get_queue().row_count();
+                    let add = items.iter().position(|item| item.action == "queue");
+                    view.invoke_choose_menu_option(add.context("The track menu cannot queue.")? as i32);
+                    ensure!(
+                        !view.get_menu_open() && deck.get_queue().row_count() == queued + 1,
+                        "The track menu did not add the track to the queue."
+                    );
+                    deck.invoke_remove_queued(queued as i32);
                     // Verify deck mute/unmute round-trip
                     let prev_vol = deck.get_volume();
                     deck.invoke_toggle_mute();
@@ -387,8 +428,11 @@ pub(in crate::desktop) fn run_smoke(
                     let rated = track["rating"].as_f64() == Some(4.0);
                     if !has_tag
                         || !rated
-                        || view.get_inspector_known_tag_rows().row_count() < 3
-                        || view.get_inspector_tag_rows().row_count() < 1
+                        || view.get_inspector_tag_options().row_count() < 16
+                        || !view
+                            .get_inspector_tag_options()
+                            .iter()
+                            .any(|tag| tag.name == "Party Rap" && tag.state == 2)
                     {
                         return Ok(false);
                     }
@@ -421,6 +465,29 @@ pub(in crate::desktop) fn run_smoke(
                         view.get_inspector_id() == target.borrow().as_str(),
                         "inspect-playing did not focus playing track."
                     );
+                    view.invoke_command("manage-tags".into());
+                    phase.set(40);
+                }
+                40 if !view.get_busy() && view.get_managed_tags().row_count() > 0 => {
+                    ensure!(
+                        view.get_managed_tags().iter().any(|tag| tag.name == "Party Rap" && tag.state == 1),
+                        "Manage tags does not count the tagged track."
+                    );
+                    view.invoke_manage_tag("rename".into(), "Party Rap".into(), "Party Rap 2".into());
+                    phase.set(41);
+                }
+                41 if !view.get_busy()
+                    && view.get_managed_tags().iter().any(|tag| tag.name == "Party Rap 2") =>
+                {
+                    let track = backend.run("getTrack", json!({"id": target.borrow().as_str()}))?;
+                    ensure!(
+                        track["tags"].as_array().is_some_and(|tags| {
+                            tags.iter().any(|tag| tag == "Party Rap 2")
+                                && !tags.iter().any(|tag| tag == "Party Rap")
+                        }),
+                        "Renaming a tag did not reach its track."
+                    );
+                    view.invoke_cancel_form();
                     // Now test Spectrogram modal
                     view.invoke_command("spectrogram".into());
                     phase.set(17);

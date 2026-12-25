@@ -3,18 +3,27 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer};
 
 use openlib::DetailWave;
 
-use super::super::{BeatSegment, GridLabel, RulerTick, WaveBin, tint::Tint, wave_image};
+use super::super::{
+    BeatSegment, GridLabel, RulerTick, WaveBin, WavePalette,
+    tint::Tint,
+    wave_image::{self, Brush, Canvas, Column, Look, Style},
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Palette {
-    low: [u8; 3],
-    mid: [u8; 3],
-    high: [u8; 3],
-    mono: bool,
+    pub low: [u8; 3],
+    pub mid: [u8; 3],
+    pub high: [u8; 3],
+}
+
+impl Palette {
+    pub(super) fn layers(self) -> wave_image::Layers {
+        [self.low, self.mid, self.high]
+    }
 }
 
 const PALETTES: [Palette; 6] = [
@@ -23,42 +32,36 @@ const PALETTES: [Palette; 6] = [
         low: [232, 86, 62],
         mid: [246, 174, 72],
         high: [176, 224, 255],
-        mono: false,
     },
     // 1: Red, green, blue
     Palette {
         low: [232, 74, 66],
         mid: [76, 206, 124],
         high: [92, 168, 250],
-        mono: false,
     },
     // 2: Blue, orange, white
     Palette {
         low: [72, 146, 250],
         mid: [246, 156, 70],
         high: [242, 244, 248],
-        mono: false,
     },
     // 3: Lilac, cyan, white
     Palette {
         low: [176, 124, 248],
         mid: [82, 214, 224],
         high: [240, 244, 252],
-        mono: false,
     },
     // 4: Blue
     Palette {
         low: [96, 170, 250],
         mid: [96, 170, 250],
-        high: [152, 204, 255],
-        mono: true,
+        high: [96, 170, 250],
     },
     // 5: Monochrome (OpenLib warm amber)
     Palette {
         low: [247, 181, 143],
         mid: [247, 181, 143],
-        high: [255, 220, 196],
-        mono: true,
+        high: [247, 181, 143],
     },
 ];
 
@@ -70,8 +73,69 @@ pub(super) fn palette(mode: usize, tint: &Tint) -> Palette {
         low: tint.wave_low,
         mid: tint.wave_mid,
         high: tint.wave_high,
-        mono: false,
     })
+}
+
+/// Every palette with its name, in the order of their numbers.
+pub(super) fn choices(tint: &Tint) -> Vec<WavePalette> {
+    [
+        "Red, amber, ice",
+        "Red, green, blue",
+        "Blue, orange, white",
+        "Lilac, cyan, white",
+        "Blue",
+        "Amber",
+        "Match the key",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(mode, name)| {
+        let [low, mid, high] = palette(mode, tint)
+            .layers()
+            .map(|[r, g, b]| Color::from_rgb_u8(r, g, b));
+        WavePalette {
+            name: name.into(),
+            low,
+            mid,
+            high,
+        }
+    })
+    .collect()
+}
+
+/// A few seconds of the loaded track, or of a made-up beat, in every style.
+pub(super) fn previews(bins: &[WaveBin], palette: Palette, upright: bool) -> Vec<Image> {
+    const LENGTH: usize = 400;
+    let start = bins.len() * 2 / 5;
+    let levels: Vec<[f32; 4]> = match bins.get(start..start + LENGTH) {
+        Some(bins) => bins
+            .iter()
+            .map(|bin| [bin.peak, bin.low, bin.mid, bin.high])
+            .collect(),
+        None => (0..LENGTH)
+            .map(|index| {
+                let fade = |period: usize, offset: usize, speed: f32| {
+                    (-(((index + offset) % period) as f32) / speed).exp()
+                };
+                let kick = fade(50, 0, 14.0);
+                let snare = fade(100, 50, 9.0) * 0.8;
+                let hat = fade(25, 12, 4.0) * 0.5;
+                [
+                    kick.max(snare).max(hat).max(0.12),
+                    kick + 0.1,
+                    snare + 0.15,
+                    hat,
+                ]
+            })
+            .collect(),
+    };
+    Style::ALL
+        .into_iter()
+        .map(|style| {
+            let look = Look { style, upright };
+            Image::from_rgba8(wave_image::render(&levels, 560, 76, palette.layers(), look))
+        })
+        .collect()
 }
 
 fn put_pixel(
@@ -126,6 +190,7 @@ pub(super) fn render_overview_pair(
     peaks: &[f32],
     detail_bins: &[WaveBin],
     palette: Palette,
+    look: Look,
     width: u32,
     height: u32,
 ) -> (Image, Image) {
@@ -142,13 +207,9 @@ pub(super) fn render_overview_pair(
     if levels.is_empty() {
         return (Image::default(), Image::default());
     }
-    let colors = if palette.mono {
-        [palette.low; 3]
-    } else {
-        [palette.low, palette.mid, palette.high]
-    };
-    let played = wave_image::render(&levels, width, height, colors);
-    let unplayed = wave_image::render_unplayed(&levels, width, height, colors);
+    let colors = palette.layers();
+    let played = wave_image::render(&levels, width, height, colors, look);
+    let unplayed = wave_image::render_unplayed(&levels, width, height, colors, look);
     (Image::from_rgba8(played), Image::from_rgba8(unplayed))
 }
 
@@ -243,6 +304,9 @@ pub(super) struct DetailRequest {
     pub duration: f64,
     pub segments: Arc<[BeatSegment]>,
     pub palette: Palette,
+    pub look: Look,
+    /// Close up, keep the envelope instead of showing the wave itself.
+    pub smooth: bool,
 }
 
 pub(super) struct DetailRenderer {
@@ -337,15 +401,6 @@ fn saved_levels(
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * fraction)
 }
 
-/// What one column shows, in samples between -1 and 1.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Column {
-    top: f32,
-    bottom: f32,
-    /// Low, mid and high.
-    bands: [f32; 3],
-}
-
 /// 0 draws the mirrored envelope, 1 the wave itself. The wave takes over while a column
 /// shrinks from 2 to 1 ms. Wider columns would cut it into a flickering comb.
 fn wave_share(rate: f32) -> f32 {
@@ -391,90 +446,11 @@ fn wave_column(wave: &DetailWave, column: i64, rate: f32, share: f32) -> Column 
     }
 }
 
-/// Fills one column between two heights, softening the partly covered pixels at its ends.
-fn draw_span(
-    pixels: &mut [Rgba8Pixel],
-    width: usize,
-    height: usize,
-    x: usize,
-    (top, bottom): (f32, f32),
-    color: [u8; 3],
-) {
-    let first = top.max(0.0).floor() as usize;
-    let last = (bottom.ceil() as usize).min(height);
-    for y in first..last {
-        let covered = (bottom.min((y + 1) as f32) - top.max(y as f32)).clamp(0.0, 1.0);
-        let alpha = (covered * 255.0).round() as u8;
-        if alpha > 0 {
-            put_pixel(pixels, width, height, x, y, color, alpha);
-        }
-    }
-}
-
-fn mix(a: [u8; 3], b: [u8; 3], share: f32) -> [u8; 3] {
-    std::array::from_fn(|i| {
-        (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * share).round() as u8
-    })
-}
-
 /// The loudest peak ends this share of the half height from the center line.
 const FULL_SCALE: f32 = 0.94;
 
-fn draw_column(
-    pixels: &mut [Rgba8Pixel],
-    (width, height): (usize, usize),
-    x: usize,
-    column: Column,
-    palette: Palette,
-    share: f32,
-) {
-    let center = height as f32 / 2.0;
-    let scale = center * FULL_SCALE;
-    let middle = center - (column.top + column.bottom) / 2.0 * scale;
-    // Never thinner than the line that silence leaves.
-    let half = ((column.top - column.bottom) / 2.0 * scale).max(1.0);
-    let mut span = |half: f32, color| {
-        draw_span(
-            pixels,
-            width,
-            height,
-            x,
-            (middle - half, middle + half),
-            color,
-        );
-    };
-    let [low, mid, high] = column.bands;
-    let sum = low + mid + high;
-    if palette.mono || sum <= 0.0 {
-        span(half, palette.low);
-        return;
-    }
-    // Nested like the overview: the envelope, then the share of the mid and high bands,
-    // then the high band alone at the core. Layers would hide the wave, so its
-    // color is their mixture, squared so that the loudest band stands out.
-    let weights = [low * low, mid * mid, high * high];
-    let total: f32 = weights.iter().sum();
-    let blend: [u8; 3] = std::array::from_fn(|i| {
-        let layers = [palette.low, palette.mid, palette.high];
-        let mixture: f32 = layers
-            .iter()
-            .zip(weights)
-            .map(|(c, w)| f32::from(c[i]) * w)
-            .sum();
-        (mixture / total).round() as u8
-    });
-    if share >= 1.0 {
-        span(half, blend);
-        return;
-    }
-    let shares = [1.0, (mid + high) / sum, high / sum];
-    for (layer, color) in shares
-        .into_iter()
-        .zip([palette.low, palette.mid, palette.high])
-    {
-        span(half * layer, mix(color, blend, share));
-    }
-}
+/// Bars take this many columns, and leave two of them empty.
+const BAR: i64 = 6;
 
 /// Renders the zoomed waveform and the beatgrid lines. The time ruler is drawn separately
 /// from the returned ticks, and so is the playhead: a moving view shifts this image by
@@ -489,6 +465,8 @@ fn render_detail_window(request: &DetailRequest) -> DetailRender {
         duration,
         segments,
         palette,
+        look,
+        smooth,
     } = request;
     let duration = *duration;
     let view = window.view;
@@ -501,19 +479,24 @@ fn render_detail_window(request: &DetailRequest) -> DetailRender {
     let pixels = buffer.make_mut_slice();
 
     // Subtle center baseline
+    let baseline = if look.upright { height - 1 } else { height / 2 };
     fill_rect(
         pixels,
         width,
         height,
         0,
-        height / 2,
+        baseline,
         width,
         1,
         [255, 255, 255],
         24,
     );
 
-    let share = wave.as_ref().map_or(0.0, |_| wave_share(view.rate));
+    let share = if wave.is_some() && !smooth {
+        wave_share(view.rate)
+    } else {
+        0.0
+    };
     let saved = |column: i64| {
         let [peak, low, mid, high] = if !detail_bins.is_empty() && *bins_per_second > 0.0 {
             let bins = f64::from(*bins_per_second) / rate;
@@ -536,16 +519,54 @@ fn render_detail_window(request: &DetailRequest) -> DetailRender {
             bands: [low, mid, high],
         })
     };
-    let first = window.start.max(0);
-    let last = window.end().min((duration * rate).ceil() as i64);
-    for column in first..last {
-        let levels = match wave {
+    let end = (duration * rate).ceil() as i64;
+    let shape = |column: i64| {
+        if !(0..end).contains(&column) {
+            return Some(Column::default());
+        }
+        match wave {
             Some(wave) => Some(wave_column(wave, column, view.rate, share)),
             None => saved(column),
-        };
-        if let Some(levels) = levels {
-            let x = (column - window.start) as usize;
-            draw_column(pixels, (width, height), x, levels, *palette, share);
+        }
+    };
+    let brush = Brush {
+        look: *look,
+        colors: palette.layers(),
+        opacity: 1.0,
+        mixed: share,
+        scale: FULL_SCALE,
+        // Never thinner than the line that silence leaves.
+        line: 2.0,
+    };
+    let mut canvas = Canvas {
+        pixels: &mut *pixels,
+        width,
+        height,
+    };
+    let first = window.start.max(0);
+    let mut previous = shape(first - 1).unwrap_or_default();
+    let mut bar = None;
+    for column in first..window.end().min(end) {
+        let x = (column - window.start) as usize;
+        if look.style == Style::Bars {
+            // Bars count from the start of the track too, or they would change with the view.
+            let index = column.div_euclid(BAR);
+            if column.rem_euclid(BAR) >= BAR - 2 {
+                continue;
+            }
+            let levels = match bar {
+                Some((current, levels)) if current == index => levels,
+                _ => (index * BAR..(index + 1) * BAR)
+                    .filter_map(shape)
+                    .reduce(Column::merge),
+            };
+            bar = Some((index, levels));
+            if let Some(levels) = levels {
+                brush.paint(&mut canvas, x, levels, levels);
+            }
+        } else if let Some(levels) = shape(column) {
+            brush.paint(&mut canvas, x, levels, previous);
+            previous = levels;
         }
     }
 
@@ -804,6 +825,8 @@ mod tests {
                 beat: 1,
             }]),
             palette: PALETTES[0],
+            look: Look::default(),
+            smooth: false,
         }
     }
 
@@ -817,27 +840,53 @@ mod tests {
 
     #[test]
     fn a_column_looks_the_same_from_every_window() {
-        for wave in [None, Some(noise())] {
-            // Awkward rates, on both sides of every switch in how columns are made.
-            for rate in [41.3, 99.7, 187.77, 733.1, 2399.9, 5120.0] {
-                let a = request(view((2.0 * rate) as i64, rate), wave.clone());
-                let first = render_detail_window(&a);
-                for shift in [1, 137, 350] {
-                    let b = request(view((2.0 * rate) as i64 + shift, rate), wave.clone());
-                    let second = render_detail_window(&b);
-                    let offset = (b.window.start - a.window.start) as usize;
-                    let width = a.window.width;
-                    for (a, b) in first
-                        .pixels
-                        .as_slice()
-                        .chunks_exact(width)
-                        .zip(second.pixels.as_slice().chunks_exact(width))
-                    {
-                        assert!(a[offset..] == b[..width - offset], "{rate} {shift}");
+        let looks = Style::ALL
+            .into_iter()
+            .flat_map(|style| [false, true].map(|upright| Look { style, upright }));
+        for look in looks {
+            for wave in [None, Some(noise())] {
+                // Awkward rates, on both sides of every switch in how columns are made.
+                for rate in [41.3, 99.7, 187.77, 733.1, 2399.9, 5120.0] {
+                    let render = |left| {
+                        let mut request = request(view(left, rate), wave.clone());
+                        request.look = look;
+                        (request.window, render_detail_window(&request))
+                    };
+                    let left = (2.0 * rate) as i64;
+                    let (window, first) = render(left);
+                    for shift in [1, 137, 350] {
+                        let (shifted, second) = render(left + shift);
+                        let offset = (shifted.start - window.start) as usize;
+                        let width = window.width;
+                        for (a, b) in first
+                            .pixels
+                            .as_slice()
+                            .chunks_exact(width)
+                            .zip(second.pixels.as_slice().chunks_exact(width))
+                        {
+                            assert!(
+                                a[offset..] == b[..width - offset],
+                                "{look:?} {rate} {shift}"
+                            );
+                        }
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_smooth_shape_stays_an_envelope_close_up() {
+        let mut request = request(view(5000, 2000.0), Some(noise()));
+        let wave = render_detail_window(&request).pixels;
+        request.smooth = true;
+        let smooth = render_detail_window(&request).pixels;
+        let (width, height) = (request.window.width, request.window.view.rows);
+        let mirrored = |pixels: &SharedPixelBuffer<Rgba8Pixel>| {
+            let at = |x: usize, y: usize| pixels.as_slice()[y * width + x].a == 255;
+            (0..width).all(|x| (0..height / 2).all(|y| at(x, y) == at(x, height - 1 - y)))
+        };
+        assert!(mirrored(&smooth) && !mirrored(&wave));
     }
 
     #[test]
@@ -941,9 +990,25 @@ mod tests {
         let column = wave_column(&wave, 500, 100.0, wave_share(100.0));
         assert!(near(column.top, 0.75) && near(column.bottom, -0.75));
 
+        let paint = |pixels: &mut [Rgba8Pixel], column| {
+            let brush = Brush {
+                look: Look::default(),
+                colors: PALETTES[0].layers(),
+                opacity: 1.0,
+                mixed: 1.0,
+                scale: FULL_SCALE,
+                line: 2.0,
+            };
+            let mut canvas = Canvas {
+                pixels,
+                width: 1,
+                height: 100,
+            };
+            brush.paint(&mut canvas, 0, column, column);
+        };
         let mut pixels = vec![Rgba8Pixel::default(); 100];
         let column = wave_column(&wave, 5000, 1000.0, 1.0);
-        draw_column(&mut pixels, (1, 100), 0, column, PALETTES[0], 1.0);
+        paint(&mut pixels, column);
         let filled = |y: usize| pixels[y].a == 255;
         // The center is row 50 and full scale 47 rows, so it spans 14.75 to 61.75.
         assert!(!filled(14) && filled(15) && filled(60) && !filled(61));
@@ -954,7 +1019,7 @@ mod tests {
             bottom: -1.0,
             bands: [1.0; 3],
         };
-        draw_column(&mut pixels, (1, 100), 0, full, PALETTES[0], 1.0);
+        paint(&mut pixels, full);
         assert!(
             pixels[..3]
                 .iter()

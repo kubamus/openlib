@@ -1,9 +1,34 @@
-use super::{Controller, Form, FormKind, manual, string};
+use anyhow::Result;
+use slint::ComponentHandle;
+
+use super::super::{CommandItem, ShortcutRow, ShortcutSection, Workspace};
+use super::{Controller, Form, FormKind, fold, icons, manual, model, string};
+
+/// The heights in `ui/command-palette.slint`.
+const ROW: f32 = 34.0;
+const HEADING: f32 = 30.0;
+/// Playlists listed before anything is typed. The sidebar shows them all, and typing finds the rest.
+const PLAYLISTS_AT_REST: usize = 8;
+const MOST_MATCHES: usize = 100;
+/// The groups in the order they appear. What is selected or open comes first.
+const GROUPS: [&str; 10] = [
+    "Selected tracks",
+    "Current playlist",
+    "Library",
+    "Playlists",
+    "Track prep",
+    "Library health",
+    "Tools",
+    "Import",
+    "Export & sync",
+    "Settings & help",
+];
 
 #[derive(Clone)]
 pub(super) struct CommandEntry {
     pub label: String,
     pub hint: String,
+    pub shortcut: String,
     pub category: String,
     pub keywords: String,
     pub action: String,
@@ -11,9 +36,11 @@ pub(super) struct CommandEntry {
 
 impl CommandEntry {
     fn full(label: &str, hint: &str, category: &str, keywords: &str, action: &str) -> Self {
+        let (hint, shortcut) = split_shortcut(hint);
         Self {
             label: label.into(),
             hint: hint.into(),
+            shortcut: shortcut.into(),
             category: category.into(),
             keywords: keywords.into(),
             action: action.into(),
@@ -87,6 +114,7 @@ impl Controller {
         add("Clean up", "File and metadata tools", "Tools", "library tools hub utilities missing duplicates health", "shelf:cleanup");
         add("Import & export", "Bring music in, send libraries out, and back up", "Tools", "library tools hub utilities transfer", "shelf:transfer");
         add("Settings…", "Configure Watch folder, Key analysis, Local API, and Backups (⌘,)", "Settings & help", "preferences settings config", "workflow:settings");
+        add("Waveform look…", "Style, shape, and colors of every waveform", "Settings & help", "waveform style colors theme bars outline appearance", "waveform-look");
         add("Key analysis settings…", "Switch between Drone-v2 and KeyMyna key detection engines", "Settings & help", "drone keymyna key engine", "workflow:key");
         add("Local API settings…", "Enable and inspect the local HTTP API and bearer token", "Settings & help", "http api token curl automation", "workflow:api");
         add("Keyboard shortcuts", "View all keyboard shortcuts", "Settings & help", "hotkeys keybindings help", "shortcuts");
@@ -187,43 +215,232 @@ impl Controller {
         ));
     }
 
+    pub(super) fn filter_commands(&self, query: &str) {
+        let Some(ui) = self.ui() else { return };
+        let state = self.state().borrow();
+        let Some(Form { kind: FormKind::Commands(entries), .. }) = &state.form else {
+            return;
+        };
+        ui.global::<Workspace>()
+            .set_command_items(model(palette_rows(entries, query)));
+    }
+
+    pub(super) fn choose_command(&self, index: usize) -> Result<()> {
+        let Some(ui) = self.ui() else { return Ok(()) };
+        let query = ui.global::<Workspace>().get_command_query();
+        let command = {
+            let state = self.state().borrow();
+            let Some(Form { kind: FormKind::Commands(entries), .. }) = &state.form else {
+                return Ok(());
+            };
+            listed_commands(entries, &query)
+                .get(index)
+                .map(|entry| entry.action.clone())
+        };
+        if let Some(command) = command {
+            self.dismiss_form();
+            self.command(&command)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn keyboard_shortcuts(&self) {
-        self.report(
-            "Keyboard shortcuts",
-            concat!(
-                "WORKSPACE & COMMANDS\n",
-                "⌘K   Go to anything\n",
-                "⌘F   Search the current collection (Esc to clear)\n",
-                "⌘I   Show or hide Track details\n",
-                "⌘J   Jump to and inspect playing track\n",
-                "⌃⌘S   Show or hide the sidebar\n",
-                "⌘[ / ⌘]   Navigate back / forward\n",
-                "⌘O   Import audio files\n",
-                "⌘E   Export DJ library\n",
-                "⌘N   New playlist\n",
-                "⌘,   Settings\n",
-                "⌘Z   Undo last library edit\n",
-                "⌘A   Select all visible tracks\n",
-                "Esc  Clear search, close menu, modal, workflow, or Track details\n\n",
-                "TRACK TABLE\n",
-                "↑ / ↓   Move selection (hold Shift for range)\n",
-                "Home / End / PgUp / PgDn   Jump through table\n",
-                "Space   Play / pause deck\n",
-                "Enter   Play focused track\n",
-                "F2   Open Track details for focused track\n",
-                "⌫   Remove from manual playlist (or library)\n",
-                "⌥↑ / ⌥↓   Move selected tracks up/down in manual playlist\n\n",
-                "DECK & CUES\n",
-                "⌘⌥↑ / ⌘⌥↓   Previous / next track\n",
-                "⌥← / ⌥→   Beat jump ±4 beats\n",
-                "⌘← / ⌘→   Beat jump ±16 beats\n",
-                "Pinch / ⌘+Scroll   Zoom detail waveform\n",
-                "← / → / ↑ / ↓   Nudge ±10 ms while editing cues (Shift: ±1 ms)\n",
-                "1–8   Set or jump to hot cue\n",
-                "Shift + 1–8   Move hot cue to playhead\n",
-                "⌘ + 1–8   Clear hot cue\n",
-                "Q   Toggle beat snapping"
+        self.show_form(Form::new(FormKind::Shortcuts, "Keyboard shortcuts", "", ""));
+    }
+}
+
+/// "Add audio files (⌘O)" is the hint "Add audio files" and the shortcut "⌘O".
+fn split_shortcut(hint: &str) -> (&str, &str) {
+    hint.strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" ("))
+        .filter(|(_, keys)| keys.contains(['⌘', '⌥', '⇧', '⌃']))
+        .unwrap_or((hint, ""))
+}
+
+/// What ⌘K lists, in order. Both the rows and the choice come from here.
+fn listed_commands<'a>(entries: &'a [CommandEntry], query: &str) -> Vec<&'a CommandEntry> {
+    let query = fold(query.trim());
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.is_empty() {
+        let group = |entry: &CommandEntry| {
+            GROUPS
+                .iter()
+                .position(|name| *name == entry.category)
+                .unwrap_or(GROUPS.len())
+        };
+        let mut playlists = 0;
+        let mut listed: Vec<_> = entries
+            .iter()
+            .filter(|entry| {
+                playlists += usize::from(entry.category == "Playlists");
+                entry.category != "Playlists" || playlists <= PLAYLISTS_AT_REST
+            })
+            .collect();
+        listed.sort_by_key(|entry| group(entry));
+        return listed;
+    }
+    let mut ranked: Vec<(u8, &CommandEntry)> = entries
+        .iter()
+        .filter_map(|entry| {
+            let label = fold(&entry.label);
+            let rest = [&entry.hint, &entry.keywords, &entry.category].map(|text| fold(text));
+            if !words
+                .iter()
+                .all(|word| label.contains(word) || rest.iter().any(|text| text.contains(word)))
+            {
+                return None;
+            }
+            let rank = if label == query {
+                0
+            } else if label.starts_with(&query) {
+                1
+            } else if words.iter().all(|word| label.contains(word)) {
+                2
+            } else {
+                3
+            };
+            Some((rank, entry))
+        })
+        .collect();
+    ranked.sort_by_key(|&(rank, _)| rank);
+    ranked.truncate(MOST_MATCHES);
+    ranked.into_iter().map(|(_, entry)| entry).collect()
+}
+
+/// Groups have headings until something is typed. Then each row names its own group.
+fn palette_rows(entries: &[CommandEntry], query: &str) -> Vec<CommandItem> {
+    let grouped = query.trim().is_empty();
+    let mut group = "";
+    let mut top = 0.0;
+    listed_commands(entries, query)
+        .into_iter()
+        .map(|entry| {
+            let starts = grouped && entry.category != group;
+            group = &entry.category;
+            let item = CommandItem {
+                label: entry.label.as_str().into(),
+                hint: entry.hint.as_str().into(),
+                shortcut: entry.shortcut.as_str().into(),
+                icon: icons::icon(&entry.action).into(),
+                category: if grouped { "" } else { group }.into(),
+                heading: if starts { group } else { "" }.into(),
+                top,
+            };
+            top += ROW + if starts { HEADING } else { 0.0 };
+            item
+        })
+        .collect()
+}
+
+pub(super) fn shortcut_sections() -> Vec<ShortcutSection> {
+    SHORTCUTS
+        .iter()
+        .map(|(title, column, rows)| ShortcutSection {
+            title: (*title).into(),
+            column: *column,
+            rows: model(
+                rows.iter()
+                    .map(|(keys, label)| ShortcutRow {
+                        label: (*label).into(),
+                        keys: (*keys).into(),
+                    })
+                    .collect(),
             ),
-        );
+        })
+        .collect()
+}
+
+type ShortcutGroup = (&'static str, i32, &'static [(&'static str, &'static str)]);
+
+/// Title, column, and the keys with what they do.
+const SHORTCUTS: &[ShortcutGroup] = &[
+    ("Anywhere", 0, &[
+        ("⌘K", "Go to anything"),
+        ("⌘F", "Search this list"),
+        ("⌘I", "Show or hide Track details"),
+        ("⌘J", "Show the playing track"),
+        ("⌃⌘S", "Show or hide the sidebar"),
+        ("⌘[  ⌘]", "Back and forward"),
+        ("⌘O", "Import audio files"),
+        ("⌘E", "Export DJ library"),
+        ("⌘N", "New playlist"),
+        ("⌘,", "Settings"),
+        ("⌘Z", "Undo the last library edit"),
+        ("⌘A", "Select every visible track"),
+        ("Esc", "Close what is in front"),
+    ]),
+    ("Track table", 1, &[
+        ("↑  ↓", "Move, with ⇧ to select a range"),
+        ("Home  End  PgUp  PgDn", "Jump through the table"),
+        ("Space", "Play or pause"),
+        ("Return", "Play the focused track"),
+        ("F2", "Open Track details"),
+        ("⌫", "Remove from playlist or library"),
+        ("⌥↑  ⌥↓", "Move tracks in a manual playlist"),
+    ]),
+    ("Deck and cues", 1, &[
+        ("⌘⌥↑  ⌘⌥↓", "Previous and next track"),
+        ("⌥←  ⌥→", "Jump 4 beats"),
+        ("⌘←  ⌘→", "Jump 16 beats"),
+        ("Pinch  ⌘ scroll", "Zoom the detail waveform"),
+        ("←  →  ↑  ↓", "Nudge 10 ms in cues, with ⇧ 1 ms"),
+        ("1–8", "Set or jump to a hot cue"),
+        ("⇧1–8", "Move a hot cue to the playhead"),
+        ("⌘1–8", "Clear a hot cue"),
+        ("Q", "Snap to beats"),
+    ]),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entries() -> Vec<CommandEntry> {
+        let mut all = vec![
+            CommandEntry::full("Import music…", "Add audio files (⌘O)", "Import", "open", "import"),
+            CommandEntry::full("New playlist…", "Create one (⌘N)", "Library", "smartlist", "new-playlist"),
+            CommandEntry::full("Track columns…", "Show or hide (table only)", "Library", "layout", "track-columns"),
+            CommandEntry::full("Analyze selected tracks…", "BPM and key", "Selected tracks", "", "analyze"),
+        ];
+        all.extend((0..12).map(|n| {
+            CommandEntry::full(&format!("Set {n}"), "Open Manual playlist", "Playlists", "", &format!("playlist:{n}"))
+        }));
+        all
+    }
+
+    #[test]
+    fn shortcuts_leave_the_hint_and_other_brackets_stay() {
+        let all = entries();
+        assert_eq!((all[0].hint.as_str(), all[0].shortcut.as_str()), ("Add audio files", "⌘O"));
+        assert_eq!((all[2].hint.as_str(), all[2].shortcut.as_str()), ("Show or hide (table only)", ""));
+    }
+
+    #[test]
+    fn at_rest_groups_follow_their_order_and_rows_stack() {
+        let rows = palette_rows(&entries(), " ");
+        let headings: Vec<_> = rows
+            .iter()
+            .filter(|row| !row.heading.is_empty())
+            .map(|row| row.heading.as_str())
+            .collect();
+        assert_eq!(headings, ["Selected tracks", "Library", "Playlists", "Import"]);
+        assert_eq!(rows.len(), 4 + PLAYLISTS_AT_REST);
+        assert_eq!(rows[1].top, ROW + HEADING);
+        assert_eq!(rows[2].top, 2.0 * (ROW + HEADING));
+        assert!(rows.iter().all(|row| row.category.is_empty()));
+    }
+
+    #[test]
+    fn typing_ranks_labels_first_and_the_choice_matches_the_rows() {
+        let all = entries();
+        let rows = palette_rows(&all, "playlist");
+        assert_eq!(rows[0].label, "New playlist…");
+        assert_eq!(rows.len(), 13);
+        assert!(rows.iter().all(|row| row.heading.is_empty() && !row.category.is_empty()));
+        for (row, entry) in rows.iter().zip(listed_commands(&all, "playlist")) {
+            assert_eq!(row.label.as_str(), entry.label);
+        }
+        assert_eq!(listed_commands(&all, "NEW playlist").len(), 1);
+        assert!(listed_commands(&all, "nothing like this").is_empty());
     }
 }

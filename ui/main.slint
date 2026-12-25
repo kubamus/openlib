@@ -1,11 +1,13 @@
 import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
-import { Theme, TipBody, ActionButton, IconButton, Subtle, VectorIcon, TextField, Select } from "theme.slint";
+import { WaveLook } from "wave-look.slint";
+import { Theme, Sheet, TipBody, ActionButton, IconButton, Subtle, VectorIcon, TextField, Select } from "theme.slint";
 import { Workspace, CommandItem, MenuOption } from "workspace-data.slint";
 import { Sidebar } from "sidebar.slint";
 import { Shelf } from "shelf.slint";
 import { TrackTable } from "track-table.slint";
 import { TableLayout, TrackColumnEditor } from "table-layout.slint";
 import { PaneHandle } from "pane-handle.slint";
+import { AppMenu } from "app-menu.slint";
 import { EditOverlay } from "editor.slint";
 import { Deck } from "deck.slint";
 import { Stage, StageSize } from "stage.slint";
@@ -15,9 +17,9 @@ import { Workflows, WorkflowPanel } from "workflows.slint";
 import { SpectrogramState, SpectrogramOverlay, SpectrogramTick } from "spectrogram.slint";
 
 export { Theme } from "tokens.slint";
-export { Workspace, TrackRow, MixRow, NavigationRow, EditorField, MarkerRow, CommandItem, MenuOption, TagChipRow } from "workspace-data.slint";
+export { Workspace, TrackRow, MixRow, NavigationRow, EditorField, MarkerRow, CommandItem, ShortcutSection, ShortcutRow, MenuOption, TagOption } from "workspace-data.slint";
 export { TableLayout, TrackColumn, ColumnOption } from "table-layout.slint";
-export { Deck, CueMark, CuePad, DeckPhrase, DeckSection, QueueTrack, WaveBin, BeatSegment, GridLabel, RulerTick } from "deck.slint";
+export { Deck, WavePalette, CueMark, CuePad, DeckPhrase, DeckSection, QueueTrack, WaveBin, BeatSegment, GridLabel, RulerTick } from "deck.slint";
 export { Workflows, WorkflowField, WorkflowMarker, WorkflowRow, WorkflowAction } from "workflows.slint";
 export { WorkflowPhraseMark } from "phrase-timeline.slint";
 export { SpectrogramState, SpectrogramTick } from "spectrogram.slint";
@@ -52,16 +54,9 @@ component BrandMark inherits Rectangle {
     }
 }
 
-component ActivityPopover inherits Rectangle {
+component ActivityPopover inherits Sheet {
     width: 390px;
     height: min(content.preferred-height, 440px);
-    border-radius: Theme.radius-sheet;
-    border-width: 1px;
-    border-color: Theme.line-hi;
-    background: Theme.over;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: Theme.shadow;
-    drop-shadow-offset-y: 8px;
     accessible-role: groupbox;
     accessible-label: "Library activity";
 
@@ -170,99 +165,6 @@ component ActivityPopover inherits Rectangle {
     }
 }
 
-component AnchoredMenu inherits Rectangle {
-    in property <length> viewport-width;
-    in property <length> viewport-height;
-    private property <int> active-index: 0;
-    private property <length> panel-width: 244px;
-    private property <length> panel-height: min(menu-list.preferred-height + 12px, 420px);
-    private property <length> preferred-x: Workspace.menu-align-end ? (Workspace.menu-anchor-x - self.panel-width) : Workspace.menu-anchor-x;
-    private property <bool> flip-up: Workspace.menu-anchor-y + self.panel-height > root.viewport-height - 12px;
-    private property <length> preferred-y: self.flip-up ? (Workspace.menu-anchor-y - self.panel-height - 34px) : Workspace.menu-anchor-y;
-
-    width: root.viewport-width;
-    height: root.viewport-height;
-    background: transparent;
-    accessible-role: groupbox;
-    accessible-label: Workspace.menu-title;
-
-    init => { menu-focus.focus(); }
-
-    TouchArea {
-        clicked => { Workspace.close-menu(); }
-    }
-
-    menu-focus := FocusScope {
-        key-pressed(event) => {
-            if (event.text == Key.Escape) { Workspace.close-menu(); return accept; }
-            if (Workspace.menu-items.length > 0) {
-                if (event.text == Key.DownArrow || event.text == Key.UpArrow) {
-                    let count = Workspace.menu-items.length;
-                    root.active-index = Math.mod(root.active-index + (event.text == Key.UpArrow ? count - 1 : 1), count);
-                    return accept;
-                }
-                if (event.text == Key.Return || event.text == " ") {
-                    Workspace.choose-menu-option(root.active-index);
-                    return accept;
-                }
-            }
-            return reject;
-        }
-        Rectangle {
-            x: clamp(root.preferred-x, 8px, max(8px, root.viewport-width - self.width - 8px));
-            y: clamp(root.preferred-y, 8px, max(8px, root.viewport-height - self.height - 8px));
-            width: root.panel-width;
-            height: root.panel-height;
-            border-radius: Theme.radius-card;
-            border-width: 1px;
-            border-color: Theme.line-hi;
-            background: Theme.over;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: Theme.shadow;
-            drop-shadow-offset-y: 6px;
-            TouchArea {}
-            ScrollView {
-                x: 0px; y: 6px;
-                width: parent.width;
-                height: parent.height - 12px;
-                content-width: self.width;
-                horizontal-scrollbar-policy: always-off;
-                menu-list := VerticalLayout {
-                    width: parent.width;
-                    padding-left: 5px;
-                    padding-right: 5px;
-                    spacing: 2px;
-                    for option[index] in Workspace.menu-items : Rectangle {
-                        height: 29px;
-                        border-radius: Theme.radius;
-                        background: item-hit.has-hover || index == root.active-index ?
-                            (option.danger ? #ff6e6426 : Theme.press) : transparent;
-                        accessible-role: button;
-                        accessible-label: option.label;
-                        accessible-action-default => { Workspace.choose-menu-option(index); }
-                        Text {
-                            x: 10px;
-                            width: parent.width - 20px;
-                            height: parent.height;
-                            text: option.label;
-                            color: option.danger ? Theme.danger :
-                                item-hit.has-hover || index == root.active-index ? Theme.fg : Theme.fg.transparentize(0.1);
-                            font-size: 13px;
-                            font-weight: 500;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        item-hit := TouchArea {
-                            changed has-hover => { if (self.has-hover) { root.active-index = index; } }
-                            clicked => { Workspace.choose-menu-option(index); }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 // Fades and lifts a pointer-opened surface into place. Interruptible and short.
 component Arrive inherits Rectangle {
     in property <length> from: 4px;
@@ -301,8 +203,9 @@ export component MainWindow inherits Window {
     // The right panel. It docks beside the table while both fit; otherwise it slides over it.
     private property <bool> docks: root.content-width >= 892px;
     private property <int> panel-tab: Deck.queue-open ? 2 : Workspace.inspector-open ? 1 : 0;
-    private property <bool> panel-shown: !root.tools-open && (root.panel-tab > 0 || Workspace.mixes-open || (root.docks && Workspace.panel-open && !root.editing));
+    private property <bool> panel-shown: !root.tools-open && (root.panel-tab > 0 || Workspace.mixes-open || (root.docks && Workspace.panel-open));
     private property <bool> panel-docked: root.panel-shown && root.docks;
+    private property <length> panel-top: root.editing && root.docks ? 8px : workspace.y;
     private property <length> max-panel-width: max(270px, min(420px, root.content-width - 604px));
     private property <length> panel-width: (Workspace.inspector-size > 0 ? Workspace.inspector-size * 1px : 288px).clamp(270px, root.max-panel-width);
     changed docks => { Workspace.mixes-open = false; }
@@ -314,13 +217,14 @@ export component MainWindow inherits Window {
     private property <bool> view-row: root.has-view-actions && !root.tools-open && !root.editing;
     private property <length> rows-height: (root.filter-row ? 50px : 0px) + (root.view-row ? 42px : 0px) + 32px;
     private property <length> plot-extra: Deck.phrase-ready ? 32px : 0px;
-    private property <length> table-under-full: root.below-strip - 252px - root.rows-height;
-    private property <length> table-under-medium: root.below-strip - 204px - root.rows-height - (root.editing ? 303px + root.plot-extra : 0px);
+    // Room for the editor's waveform and the table. The waveform gives way before the stage does.
+    private property <length> under-stage: root.below-strip - root.rows-height - (root.editing ? 127px : 0px);
+    private property <length> least-plot: root.editing ? 132px + root.plot-extra : 0px;
+    private property <length> stage-height: root.stage-size == StageSize.full ? 252px : root.stage-size == StageSize.medium ? 204px : 64px;
     private property <StageSize> stage-size: !root.loaded || root.tools-open ? StageSize.compact :
-        !root.editing && root.table-under-full >= 336px ? StageSize.full :
-        root.table-under-medium >= 240px ? StageSize.medium : StageSize.compact;
-    private property <length> plot-height: root.stage-size == StageSize.medium ? 176px + root.plot-extra :
-        clamp(root.below-strip - 64px - 127px - root.rows-height - 240px, 132px + root.plot-extra, 176px + root.plot-extra);
+        root.under-stage - 252px - root.least-plot >= (root.editing ? 240px : 336px) ? StageSize.full :
+        root.under-stage - 204px - root.least-plot >= 240px ? StageSize.medium : StageSize.compact;
+    private property <length> plot-height: clamp(root.under-stage - root.stage-height - 240px, 132px + root.plot-extra, 176px + root.plot-extra);
     // Search and filters fold away while cues are edited, until someone asks for them.
     private property <bool> find-open;
     changed editing => { root.find-open = false; table.reveal-cursor(); }
@@ -368,7 +272,11 @@ export component MainWindow inherits Window {
         search.select-all();
     }
     function toggle-preparation() {
-        Workspace.mixes-open = false;
+        // A panel that slides over the table would leave nothing of it under the editor.
+        if (!root.docks) {
+            Workspace.mixes-open = false;
+            if (Deck.queue-open && !Deck.preparation-open) { Deck.toggle-queue(); }
+        }
         if (root.tools-open) {
             if (Workflows.busy) { return; }
             Workspace.command("leave-tools");
@@ -438,6 +346,7 @@ export component MainWindow inherits Window {
             MenuSeparator {}
             MenuItem { title: "Search Library"; shortcut: @keys(Control + F); enabled: root.can-run-menu && !root.tools-open; activated => { root.find(); } }
             MenuItem { title: "Commands…"; shortcut: @keys(Control + K); enabled: !TableLayout.editor-open && !root.about-open && !SpectrogramState.open && (!root.editor-open || Workspace.command-mode) && !Workspace.busy; activated => { Workspace.close-menu(); Workspace.command("commands"); } }
+            MenuItem { title: "Waveform Look…"; enabled: root.can-run-menu; activated => { Workspace.command("waveform-look"); } }
             MenuItem { title: "Track Columns…"; enabled: root.can-run-menu; activated => { Workspace.command("track-columns"); } }
             MenuItem { title: root.panel-shown && root.panel-tab == 0 ? "Hide Mixes Next" : "Show Mixes Next"; enabled: root.can-run-menu && !Workflows.busy; activated => { if (root.panel-shown && root.panel-tab == 0) { root.toggle-panel(); } else { Workspace.command("panel:mixes"); } } }
             MenuItem { title: root.panel-shown && root.panel-tab == 2 ? "Hide Playback Queue" : "Show Playback Queue"; enabled: root.can-run-menu && !Workflows.busy; activated => { Workspace.command(root.panel-shown && root.panel-tab == 2 ? "panel:dismiss" : "panel:queue"); } }
@@ -481,6 +390,7 @@ export component MainWindow inherits Window {
                 Workspace.cancel-form();
                 return accept;
             }
+            if (event.text == Key.Escape && Deck.look-open) { Deck.look-open = false; return accept; }
             if (event.text == Key.Escape && Workspace.activity-open) { Workspace.activity-open = false; return accept; }
             if (event.text == Key.Escape && root.panel-shown && !root.panel-docked) { Workspace.command("panel:dismiss"); return accept; }
             if (event.text == Key.Escape && search.has-focus) {
@@ -520,6 +430,16 @@ export component MainWindow inherits Window {
         }
         background-focus := FocusScope {
             enabled: !root.modal-open;
+            // The loaded track lights the whole window from above, and fades before the library.
+            Rectangle {
+                x: 0px; y: 0px;
+                height: root.strip-height + stage.height;
+                background: @linear-gradient(180deg, Theme.stage-top 0%, Theme.stage-mid 55%, Theme.base 100%);
+                if root.sidebar-width > 0px : Rectangle {
+                    x: 0px; width: root.sidebar-width;
+                    background: @linear-gradient(90deg, Theme.base.with-alpha(0.62) 0%, Theme.base-clear 100%);
+                }
+            }
             sidebar := Sidebar {
                 visible: !Workspace.sidebar-hidden;
                 x: 0px; y: 0px;
@@ -539,7 +459,6 @@ export component MainWindow inherits Window {
                 // Without the sidebar the window controls need a home of their own.
                 if Workspace.sidebar-hidden : Rectangle {
                     height: 36px; y: 0px;
-                    background: Theme.stage-top;
                     TouchArea {
                         pointer-event(event) => {
                             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) { Workspace.drag-window(); }
@@ -593,7 +512,7 @@ export component MainWindow inherits Window {
 
                     if root.editing : Preparation {
                         x: 0px; y: 0px;
-                        width: parent.width;
+                        width: workspace.width;
                         plot-height: root.plot-height;
                         scrubbing: stage.dragging;
                         playhead: stage.playhead;
@@ -621,7 +540,6 @@ export component MainWindow inherits Window {
                             Text { text: Workflows.open ? Workflows.title : shelf-text.heading; color: Theme.fg; font-size: 15px; font-weight: 650; vertical-alignment: center; }
                             Text { min-width: 0px; text: Workflows.open ? (Workflows.busy ? "Working…" : "") : shelf-text.caption; color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; }
                         }
-                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
                     }
                     shelf-text := Shelf {
                         visible: Workspace.shelf != "" && !Workflows.open;
@@ -638,7 +556,8 @@ export component MainWindow inherits Window {
                     // Find on the left, what you are looking at and what you can add on the right.
                     filters := Rectangle {
                         visible: root.filter-row;
-                        y: root.editing ? 127px + root.plot-height : 0px;
+                        x: 0px; y: root.editing ? 127px + root.plot-height : 0px;
+                        width: root.editing ? workspace.width : parent.width;
                         height: root.filter-row ? 50px : 0px;
                         private property <bool> tight: self.width < 960px;
                         // Active filters show their value; together they get what the rest of the row leaves.
@@ -837,7 +756,6 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
-                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
                     }
 
                     if root.view-row : Rectangle {
@@ -883,7 +801,6 @@ export component MainWindow inherits Window {
                                     }
                                 }
                         }
-                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
                     }
 
                     workspace := Rectangle {
@@ -969,11 +886,12 @@ export component MainWindow inherits Window {
                         background: Theme.scrim;
                         TouchArea { clicked => { Workspace.command("panel:dismiss"); } }
                     }
+                    // Docked, it stands beside the cue editor as well as the table.
                     if root.panel-shown : SidePanel {
-                        x: parent.width - self.width;
-                        y: workspace.y;
-                        width: min(root.panel-width, parent.width - 36px);
-                        height: workspace.height;
+                        x: parent.width - self.width - 8px;
+                        y: root.panel-top;
+                        width: min(root.panel-width, parent.width - 36px) - 8px;
+                        height: parent.height - self.y - 8px;
                         tab: root.panel-tab;
                         show(which) => { Workspace.command("panel:" + which); }
                         hide => { root.toggle-panel(); }
@@ -981,8 +899,8 @@ export component MainWindow inherits Window {
                     }
                     if root.panel-docked : PaneHandle {
                         x: parent.width - root.panel-width - self.width / 2;
-                        y: workspace.y + 32px;
-                        height: workspace.height - 32px;
+                        y: root.panel-top + 32px;
+                        height: parent.height - self.y;
                         label: "Resize track details";
                         drag(x) => { Workspace.inspector-size = (root.width - x).clamp(270px, root.max-panel-width) / 1px; }
                         step(amount) => { Workspace.inspector-size = (root.panel-width - amount * 1px).clamp(270px, root.max-panel-width) / 1px; }
@@ -1067,6 +985,13 @@ export component MainWindow inherits Window {
             }
         }
 
+        if Deck.look-open : Arrive {
+            WaveLook {
+                x: max(12px, parent.width - self.width - 20px);
+                y: max(12px, parent.height - self.height - 20px);
+            }
+        }
+
         if Workspace.notice != "" : Rectangle {
             private property <float> shown: 0;
             init => { self.shown = 1; }
@@ -1101,7 +1026,7 @@ export component MainWindow inherits Window {
             }
         }
 
-        if Workspace.menu-open : AnchoredMenu {
+        if Workspace.menu-open : AppMenu {
             viewport-width: root.width;
             viewport-height: root.height;
         }
@@ -1138,10 +1063,8 @@ export component MainWindow inherits Window {
             background: Theme.scrim;
             TouchArea { clicked => { root.about-open = false; table.activate(); } }
             about-focus := FocusScope {}
-            Rectangle {
+            Sheet {
                 width: 360px; height: 280px;
-                background: Theme.panel;
-                border-radius: Theme.radius-sheet; border-width: 1px; border-color: Theme.line-hi;
                 TouchArea {}
                 VerticalLayout {
                     padding: 24px; spacing: 16px;

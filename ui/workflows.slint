@@ -332,7 +332,7 @@ export component WorkflowPanel inherits Rectangle {
                 }
         }
         }
-        if Workflows.status != "" || Workflows.actions.length > 0: Rectangle { height: 1px; background: Theme.line; }
+        if Workflows.status != "" || Workflows.actions.length > 0: Rectangle { height: 4px; }
         if Workflows.review-effect != "": Text {
             text: Workflows.review-effect;
             color: Theme.fg;

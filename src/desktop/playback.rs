@@ -471,7 +471,7 @@ impl Playback {
             settings: Settings::new(settings_path),
         }));
         let deck = ui.global::<Deck>();
-        deck.set_waveform_mode(preferences.palette as i32);
+        preferences.publish_look(&deck);
         deck.set_snap(preferences.snap);
         deck.set_volume(preferences.volume);
         this.bind(ui);
@@ -558,6 +558,12 @@ impl Playback {
         deck.on_set_snap(move |snap| playback.with(|this| this.set_snap(snap)));
         let playback = self.downgrade();
         deck.on_set_palette(move |palette| playback.with(|this| this.set_palette(palette)));
+        let playback = self.downgrade();
+        deck.on_set_wave_look(move |style, upright, smooth| {
+            playback.with(|this| this.set_wave_look(style, upright, smooth));
+        });
+        let playback = self.downgrade();
+        deck.on_refresh_previews(move || playback.with(Self::refresh_overview_images));
         let playback = self.downgrade();
         deck.on_add_loop(move || playback.with(Self::add_loop));
         let playback = self.downgrade();
@@ -1572,8 +1578,16 @@ impl Playback {
             .as_ref()
             .map_or(&[][..], |waveform| waveform.bins.as_ref());
         let palette = waveform_render::palette(state.preferences.palette, &state.tint);
+        let look = state.preferences.look();
         let pair = |width, height| {
-            waveform_render::render_overview_pair(&state.peaks, detail_bins, palette, width, height)
+            waveform_render::render_overview_pair(
+                &state.peaks,
+                detail_bins,
+                palette,
+                look,
+                width,
+                height,
+            )
         };
         let deck = ui.global::<Deck>();
         let (played, unplayed) = pair(2400, 148);
@@ -1582,6 +1596,16 @@ impl Playback {
         let (played, unplayed) = pair(640, 52);
         deck.set_row_played(played);
         deck.set_row_unplayed(unplayed);
+        if deck.get_look_open() {
+            deck.set_palettes(ModelRc::new(VecModel::from(waveform_render::choices(
+                &state.tint,
+            ))));
+            deck.set_style_previews(ModelRc::new(VecModel::from(waveform_render::previews(
+                detail_bins,
+                palette,
+                look.upright,
+            ))));
+        }
     }
 
     pub(super) fn refresh_detail_image(&self) {
@@ -1622,6 +1646,8 @@ impl Playback {
             duration,
             segments: Arc::clone(&state.segments),
             palette: waveform_render::palette(state.preferences.palette, &state.tint),
+            look: state.preferences.look(),
+            smooth: state.preferences.wave_smooth,
         };
         state.detail_pending = self.0.detail_renderer.submit(request).then_some(window);
     }

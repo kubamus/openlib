@@ -26,7 +26,7 @@ const RATE: u32 = 44_100;
 const SECONDS: u32 = 90;
 const WINDOW: (f32, f32) = (1280.0, 800.0);
 /// The Follow button in a window of that size.
-const FOLLOW: (f32, f32) = (956.0, 228.0);
+const FOLLOW: (f32, f32) = (808.0, 276.0);
 const RUN_LIMIT: Duration = Duration::from_secs(60);
 const STEP_LIMIT: Duration = Duration::from_secs(8);
 /// Long enough after a start for the clock to settle.

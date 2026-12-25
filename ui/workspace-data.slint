@@ -76,20 +76,47 @@ export struct MarkerRow {
     color: color,
 }
 
+export struct ShortcutRow {
+    label: string,
+    keys: string,
+}
+
+export struct ShortcutSection {
+    title: string,
+    column: int,
+    rows: [ShortcutRow],
+}
+
 export struct CommandItem {
     label: string,
     hint: string,
     category: string,
+    icon: string,
+    shortcut: string,
+    // Set on the first row of a group when nothing is typed.
+    heading: string,
+    // Where the row starts in the list, heading included.
+    top: length,
 }
 
 export struct MenuOption {
     label: string,
     action: string,
     danger: bool,
+    icon: string,
+    shortcut: string,
+    disabled: bool,
+    // Starts a new section: a gap above, with these words when there are any.
+    section: bool,
+    heading: string,
+    // Opens `menu-sub-items` beside the menu instead of doing something.
+    opens: bool,
 }
 
-export struct TagChipRow {
-    tags: [string],
+// A tag as a switch. 0 is off, 1 is on for some of the tracks, 2 is on.
+export struct TagOption {
+    name: string,
+    state: int,
 }
 
 export global Workspace {
@@ -101,6 +128,15 @@ export global Workspace {
     in property <[EditorField]> metadata;
     in property <[MarkerRow]> markers;
     in property <[EditorField]> form-fields;
+    // Every library tag, for forms that change tags. Empty hides the section.
+    in property <[TagOption]> form-tags;
+    in property <bool> form-has-tags;
+    // The "Manage tags" dialog. `state` is the number of tracks with the tag.
+    in property <[TagOption]> managed-tags;
+    in property <bool> form-manages-tags;
+    in property <int> form-tag-total;
+    in property <string> form-tag-create;
+    in-out property <string> form-tag-query;
     in property <string> heading: "All tracks";
     in property <string> summary: "Opening your library…";
     in property <string> footer-count;
@@ -170,11 +206,11 @@ export global Workspace {
     in property <string> inspector-path;
     in property <string> inspector-specs;
     in property <int> inspector-rating;
-    in property <[string]> inspector-tags;
-    in property <[TagChipRow]> inspector-tag-rows;
-    in property <[string]> inspector-tag-choices;
-    in property <[string]> inspector-known-tags;
-    in property <[TagChipRow]> inspector-known-tag-rows;
+    // Every library tag in a fixed order, so each keeps its place when it is switched.
+    in property <[TagOption]> inspector-tag-options;
+    in property <int> inspector-tag-total;
+    // The typed name while no tag has it.
+    in property <string> inspector-tag-create;
     in-out property <string> inspector-tag-query;
     in-out property <bool> inspector-preparation;
     in property <image> inspector-cover;
@@ -191,10 +227,8 @@ export global Workspace {
     in property <image> form-image;
     in property <bool> form-has-image;
     in property <[string]> form-actions;
-    in property <[string]> commands;
     in property <[CommandItem]> command-items;
-    in property <[string]> command-categories: ["All commands"];
-    in property <int> command-category-index;
+    in property <[ShortcutSection]> form-shortcuts;
     in property <bool> command-mode;
     in-out property <string> command-query;
     in property <string> analysis-status;
@@ -206,6 +240,9 @@ export global Workspace {
     in-out property <bool> menu-open;
     in property <string> menu-title;
     in property <[MenuOption]> menu-items;
+    in property <[MenuOption]> menu-sub-items;
+    // Opened by a right click: the menu starts at the pointer, not under a button.
+    in-out property <bool> menu-at-pointer;
     in-out property <length> menu-anchor-x;
     in-out property <length> menu-anchor-y;
     in-out property <bool> menu-align-end;
@@ -221,6 +258,14 @@ export global Workspace {
     // Centres the native window buttons on the row of controls beside them.
     callback align-window-buttons();
     callback choose-menu-option(int);
+    callback choose-sub-option(int);
+    // The next row that can be chosen, from a row and a direction. True for the submenu.
+    pure callback menu-step(bool, int, int) -> int;
+    // The row that opens the submenu.
+    pure callback menu-opener() -> int;
+    // What was right-clicked: "track" and "queue" use the index, "playlist" and "mix" the id,
+    // "pad" the index as its slot.
+    callback open-context-menu(string, string, int, length, length);
     callback close-menu();
     callback expand(string);
     callback search(string);
@@ -238,9 +283,12 @@ export global Workspace {
     callback change-track-tag(string, bool);
     callback filter-inspector-tags(string);
     callback change-form(int, string);
+    callback toggle-form-tag(string);
+    // What to do ("create", "rename" or "delete"), the tag, and its new name.
+    callback manage-tag(string, string, string);
+    callback filter-form-tags(string);
     callback form-action(int);
     callback filter-commands(string);
-    callback filter-commands-category(int);
     callback choose-command(int);
     callback submit-form();
     callback cancel-form();

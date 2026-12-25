@@ -1,4 +1,4 @@
-import { Theme, ActionButton, IconButton, Subtle } from "theme.slint";
+import { Theme, Sheet, ActionButton, IconButton, Subtle } from "theme.slint";
 
 export struct SpectrogramTick {
     label: string,
@@ -43,13 +43,9 @@ export component SpectrogramOverlay inherits Rectangle {
         clicked => { SpectrogramState.close(); }
     }
 
-    Rectangle {
+    Sheet {
         width: min(parent.width - 48px, 880px);
         height: min(content.preferred-height, parent.height - 48px);
-        border-radius: Theme.radius-sheet;
-        border-width: 1px;
-        border-color: Theme.line-hi;
-        background: Theme.panel;
 
         TouchArea {}
 

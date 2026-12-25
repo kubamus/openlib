@@ -1,5 +1,8 @@
+mod analyze;
 mod bulk;
 mod commands;
+mod icons;
+mod menus;
 mod markers;
 #[cfg(debug_assertions)]
 mod playback;
@@ -9,7 +12,9 @@ mod scale;
 #[cfg(debug_assertions)]
 mod smoke;
 
+pub(super) use analyze::fields_for as analysis_fields;
 use commands::CommandEntry;
+pub(super) use menus::MenuTarget;
 use playlists::append_rule;
 #[cfg(debug_assertions)]
 pub(super) use playback::{generate as generate_playback_library, run_playback};
@@ -29,7 +34,7 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, Model};
 
 use super::{
-    CommandItem, Deck, EditorField, MainWindow, MenuOption, SpectrogramState, SpectrogramTick,
+    Deck, EditorField, MainWindow, MenuOption, SpectrogramState, SpectrogramTick,
     Workflows, Workspace,
     table::format_specs,
     workspace::{
@@ -66,6 +71,8 @@ enum FormKind {
         session: bool,
     },
     Report,
+    Shortcuts,
+    ManageTags,
 }
 
 #[derive(Clone)]
@@ -75,6 +82,8 @@ pub(super) struct Form {
     description: String,
     fields: Vec<EditorField>,
     actions: Vec<String>,
+    /// Every library tag, when the form can change them.
+    tags: Option<Vec<bulk::TagSwitch>>,
     submit: String,
     danger: bool,
 }
@@ -87,6 +96,7 @@ impl Form {
             description: description.into(),
             fields: Vec::new(),
             actions: Vec::new(),
+            tags: None,
             submit: submit.into(),
             danger: false,
         }
@@ -256,7 +266,7 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
         action.render_inspector(true);
     });
     let action = controller.clone();
-    deck.on_analyze_waveform(move |id| action.analyze_selection(vec![id.to_string()], ""));
+    deck.on_analyze_waveform(move |id| action.analyze_selection(vec![id.to_string()], Vec::new()));
     let this = controller.clone();
     ui.global::<SpectrogramState>().on_close(move || {
         {
@@ -395,6 +405,14 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
         }
     });
     let this = controller.clone();
+    workspace.on_toggle_form_tag(move |name| this.toggle_form_tag(name.as_str()));
+    let this = controller.clone();
+    workspace.on_filter_form_tags(move |query| this.show_form_tags(query.as_str()));
+    let this = controller.clone();
+    workspace.on_manage_tag(move |action, name, renamed| {
+        this.manage_tag(action.as_str(), name.as_str(), renamed.as_str())
+    });
+    let this = controller.clone();
     workspace.on_submit_form(move || {
         if let Err(error) = this.submit_form() {
             this.form_error(&format!("{error:#}"));
@@ -404,15 +422,6 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
     workspace.on_cancel_form(move || this.dismiss_form());
     let this = controller.clone();
     workspace.on_filter_commands(move |query| this.filter_commands(query.as_str()));
-    let this = controller.clone();
-    workspace.on_filter_commands_category(move |cat_idx| {
-        if let Some(ui) = this.ui() {
-            let view = ui.global::<Workspace>();
-            view.set_command_category_index(cat_idx);
-            let query = view.get_command_query();
-            this.filter_commands(query.as_str());
-        }
-    });
     let this = controller.clone();
     workspace.on_choose_command(move |index| {
         if let Err(error) = this.choose_command(index as usize) {
@@ -429,29 +438,7 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
     workspace.on_rate_track(move |rating| this.rate_inspected(rating));
     let this = controller.clone();
     workspace.on_quick_rate(move |index, stars| this.apply_quick_rate(index, stars));
-    let this = controller.clone();
-    workspace.on_choose_menu_option(move |index| {
-        let action = {
-            let state = this.state().borrow();
-            state.menu_actions.get(index.max(0) as usize).cloned()
-        };
-        if let Some(ui) = this.ui() {
-            ui.global::<Workspace>().set_menu_open(false);
-        }
-        if let Some(action) = action
-            && let Err(error) = this.command(&action)
-        {
-            this.notice(&format!("{error:#}"), true);
-        }
-    });
-    let this = controller.clone();
-    workspace.on_close_menu(move || {
-        this.state().borrow_mut().menu_actions.clear();
-        if let Some(ui) = this.ui() {
-            ui.global::<Workspace>().set_menu_open(false);
-            ui.invoke_focus_table();
-        }
-    });
+    menus::bind(&workspace, controller);
     let this = controller.clone();
     workspace.on_close_quick_rate(move || {
         if let Some(ui) = this.ui() {
@@ -501,17 +488,16 @@ impl Controller {
                     .map(|label| label.as_str().into())
                     .collect(),
             ));
-            if let FormKind::Commands(ref entries) = form.kind {
-                let mut cats = vec!["All commands".to_owned()];
-                for entry in entries {
-                    if !entry.category.is_empty() && !cats.contains(&entry.category) {
-                        cats.push(entry.category.clone());
-                    }
-                }
-                view.set_command_categories(model(cats.into_iter().map(Into::into).collect()));
-                view.set_command_category_index(0);
-            }
+            view.set_form_shortcuts(model(if matches!(form.kind, FormKind::Shortcuts) {
+                commands::shortcut_sections()
+            } else {
+                Vec::new()
+            }));
+            view.set_form_tag_query("".into());
+            view.set_form_has_tags(form.tags.is_some());
+            view.set_form_manages_tags(matches!(form.kind, FormKind::ManageTags));
             self.state().borrow_mut().form = Some(form);
+            self.show_form_tags("");
             if command_mode {
                 self.filter_commands("");
             }
@@ -538,101 +524,6 @@ impl Controller {
 
     fn report(&self, title: &str, body: &str) {
         self.show_form(Form::new(FormKind::Report, title, body, ""));
-    }
-
-    fn choice_actions(&self, title: &str, actions: &[(&str, &'static str)]) {
-        if let Some(ui) = self.ui() {
-            let view = ui.global::<Workspace>();
-            let items: Vec<MenuOption> = actions
-                .iter()
-                .map(|(name, command)| MenuOption {
-                    label: (*name).into(),
-                    action: (*command).into(),
-                    danger: matches!(*command, "delete-playlist" | "delete-tracks"),
-                })
-                .collect();
-            self.state().borrow_mut().menu_actions =
-                actions.iter().map(|(_, cmd)| (*cmd).to_owned()).collect();
-            view.set_menu_title(title.into());
-            view.set_menu_items(model(items));
-            view.set_menu_open(true);
-        }
-    }
-
-    fn filter_commands(&self, query: &str) {
-        let Some(ui) = self.ui() else {
-            return;
-        };
-        let view = ui.global::<Workspace>();
-        let cat_idx = view.get_command_category_index().max(0) as usize;
-        let category = if cat_idx == 0 {
-            String::new()
-        } else {
-            view.get_command_categories()
-                .row_data(cat_idx)
-                .map(|s| s.to_string())
-                .unwrap_or_default()
-        };
-        let state = self.state().borrow();
-        let Some(Form {
-            kind: FormKind::Commands(entries),
-            ..
-        }) = &state.form
-        else {
-            return;
-        };
-        let matched = matching_commands(entries, query, &category);
-        view.set_commands(model(
-            matched
-                .iter()
-                .map(|entry| entry.label.as_str().into())
-                .collect(),
-        ));
-        view.set_command_items(model(
-            matched
-                .into_iter()
-                .map(|entry| CommandItem {
-                    label: entry.label.as_str().into(),
-                    hint: entry.hint.as_str().into(),
-                    category: entry.category.as_str().into(),
-                })
-                .collect(),
-        ));
-    }
-
-    fn choose_command(&self, index: usize) -> Result<()> {
-        let Some(ui) = self.ui() else {
-            return Ok(());
-        };
-        let view = ui.global::<Workspace>();
-        let query = view.get_command_query();
-        let cat_idx = view.get_command_category_index().max(0) as usize;
-        let category = if cat_idx == 0 {
-            String::new()
-        } else {
-            view.get_command_categories()
-                .row_data(cat_idx)
-                .map(|s| s.to_string())
-                .unwrap_or_default()
-        };
-        let command = {
-            let state = self.state().borrow();
-            let Some(Form {
-                kind: FormKind::Commands(entries),
-                ..
-            }) = &state.form
-            else {
-                return Ok(());
-            };
-            matching_commands(entries, query.as_str(), &category)
-                .get(index)
-                .map(|entry| entry.action.clone())
-        };
-        if let Some(command) = command {
-            self.dismiss_form();
-            self.command(&command)?;
-        }
-        Ok(())
     }
 
     fn open_workflow(&self, id: &str) -> Result<()> {
@@ -856,39 +747,8 @@ impl Controller {
                 };
                 self.import(paths);
             }
-            "import-options" => self.choice_actions(
-                "Import",
-                &[
-                    ("Import music files…", "import"),
-                    ("Import a folder…", "import-folder"),
-                    ("Import a DJ library…", "workflow:import"),
-                    ("Import tags and ratings…", "workflow:tags"),
-                    ("Load demo library", "demo"),
-                ],
-            ),
-            "export-options" => self.choice_actions(
-                "Export",
-                &[
-                    ("Export DJ library…", "workflow:export"),
-                    ("Update Rekordbox…", "workflow:rekordbox"),
-                    ("Back up library…", "workflow:backup"),
-                ],
-            ),
-            "view-options" => {
-                let can_undo = self.state().borrow().catalog.can_undo;
-                let mut options = vec![
-                    ("Track columns…", "track-columns"),
-                    ("More filters…", "filters"),
-                    ("Show mixes next", "panel:mixes"),
-                    ("Show track details", "panel:details"),
-                    ("Show playback queue", "panel:queue"),
-                    ("Library activity", "activity"),
-                ];
-                if can_undo {
-                    options.push(("Undo last library edit", "undo"));
-                }
-                self.choice_actions("View options", &options);
-            }
+            "import-options" | "export-options" | "view-options" | "playlist-options"
+            | "selection-actions" => self.button_menu(command),
             "demo" => self.change("loadDemo", json!({}), "Demo library ready"),
             "undo" => {
                 self.save_metadata();
@@ -908,31 +768,6 @@ impl Controller {
             }
             "new-playlist" | "edit-playlist" | "smart-from-filter" => {
                 self.playlist_form(command, playlist.as_ref(), None)
-            }
-            "playlist-options" => {
-                let mut options = vec![
-                    ("Edit playlist…", "edit-playlist"),
-                    ("New playlist…", "new-playlist"),
-                    ("Compare or merge playlists…", "compare"),
-                    ("Toggle playlist favorite", "favorite-playlist"),
-                    ("Export playlist…", "workflow:export"),
-                    ("Delete playlist…", "delete-playlist"),
-                ];
-                if playlist.as_ref().is_some_and(manual) {
-                    options.extend([
-                        ("Sort playlist tracks…", "sort-playlist"),
-                        ("Shuffle playlist tracks…", "shuffle-playlist"),
-                        ("Save current sort…", "save-order"),
-                    ]);
-                }
-                if playlist.as_ref().is_some_and(manual) && !ids.is_empty() {
-                    options.extend([
-                        ("Move selection up", "playlist-up"),
-                        ("Move selection down", "playlist-down"),
-                        ("Remove selected tracks", "playlist-remove"),
-                    ]);
-                }
-                self.choice_actions("Playlist actions", &options);
             }
             "delete-playlist" => {
                 let list = playlist.context("Choose a playlist.")?;
@@ -1107,32 +942,6 @@ impl Controller {
                     true,
                 );
             }
-            "selection-actions" => {
-                let mut actions = vec![
-                    ("Add to playlist…", "add-to-playlist"),
-                    ("Export selection…", "workflow:export"),
-                    ("Play next", "play-next"),
-                    ("Add to queue", "queue"),
-                    ("Bulk edit…", "bulk-edit"),
-                    ("Add or remove tags…", "tag-selection"),
-                    ("Analyze selected tracks…", "analyze"),
-                    ("Write audio tags…", "workflow:write-tags"),
-                    ("Organize audio files…", "workflow:organize"),
-                    ("Copy track titles", "copy-titles"),
-                    ("Archive or restore selection", "archive"),
-                    ("Remove from library…", "delete-tracks"),
-                    ("Clear selection", "clear-selection"),
-                ];
-                if playlist.as_ref().is_some_and(manual) {
-                    actions.insert(1, ("Remove from this playlist", "playlist-remove"));
-                }
-                match view.as_str() {
-                    "incoming" => actions.push(("Mark incoming files reviewed", "review-incoming")),
-                    "missing" => actions.push(("Relink from a folder", "workflow:relink")),
-                    _ => {}
-                }
-                self.choice_actions("Track actions", &actions);
-            }
             "set-downbeat" => {
                 let t = track.context("Select a track.")?;
                 let bpm = t["bpm"]
@@ -1158,35 +967,12 @@ impl Controller {
                     "Downbeat saved",
                 );
             }
-            "analyze" => {
-                ensure!(!ids.is_empty(), "Select tracks first.");
-                let mut form = Form::new(
-                    FormKind::Analyze(ids),
-                    "Analyze selected tracks",
-                    "Fill missing values or replace one field.",
-                    "Analyze",
-                );
-                form.fields.push(choice_field(
-                    "Fields",
-                    "Missing fields and waveform",
-                    options(&[
-                        "Missing fields and waveform",
-                        "BPM",
-                        "Musical key",
-                        "Beat grid",
-                        "BPM and key",
-                        "BPM and grid",
-                        "Key and grid",
-                        "BPM, key and grid",
-                    ]),
-                ));
-                self.show_form(form);
-            }
+            "analyze" => self.ask_analysis(ids)?,
             "analyze-inspected" => {
                 let track = track.context("Select a track.")?;
-                self.analyze_selection(vec![string(&track, "id").into()], "");
+                self.ask_analysis(vec![string(&track, "id").into()])?;
             }
-            "analyze-now" => self.analyze_selection(ids, ""),
+            "analyze-now" => self.analyze_selection(ids, Vec::new()),
             "analyze-unanalyzed" => {
                 let state = self.state().borrow();
                 let ids = state
@@ -1201,7 +987,7 @@ impl Controller {
                     .map(|track| string(track, "id").into())
                     .collect();
                 drop(state);
-                self.analyze_selection(ids, "");
+                self.analyze_selection(ids, Vec::new());
             }
             "stop-analysis" => self.stop_analysis(),
             "missing-keys" => {
@@ -1218,7 +1004,7 @@ impl Controller {
                     .map(|track| string(track, "id").into())
                     .collect();
                 drop(state);
-                self.analyze_selection(ids, "Missing keys only");
+                self.analyze_missing_keys(ids);
             }
             "activity" => {
                 if let Some(ui) = self.ui() {
@@ -1254,6 +1040,16 @@ impl Controller {
                         self.navigate(&view);
                     }
                     ui.global::<super::TableLayout>().invoke_open_editor();
+                }
+            }
+            "waveform-look" => {
+                if let Some(ui) = self.ui() {
+                    // The library shows what each choice does.
+                    if ui.global::<Workflows>().get_open() {
+                        self.navigate(&view);
+                    }
+                    ui.global::<Workspace>().set_shelf("".into());
+                    ui.global::<Deck>().set_look_open(true);
                 }
             }
             "shortcuts" => self.keyboard_shortcuts(),
@@ -1462,52 +1258,100 @@ impl Controller {
         self.show_form(form);
     }
 
-    pub(super) fn analyze_selection(&self, ids: Vec<String>, kind: &str) {
-        self.dismiss_form();
-        self.run_analysis(
-            ids,
-            match kind {
-                "BPM" => vec!["bpm"],
-                "Musical key" => vec!["key"],
-                "Beat grid" => vec!["grid"],
-                "BPM and key" => vec!["bpm", "key"],
-                "BPM and grid" => vec!["bpm", "grid"],
-                "Key and grid" => vec!["key", "grid"],
-                "BPM, key and grid" => vec!["bpm", "key", "grid"],
-                _ => Vec::new(),
-            },
-            kind == "Missing keys only",
-        );
-    }
-
     fn manage_tags(&self) {
         let this = self.clone();
         self.run_action("listTags", json!({}), move |result| match result {
             Ok(tags) => {
-                let tags = array(&tags)
-                    .iter()
-                    .filter_map(|tag| tag.as_str().or_else(|| tag["name"].as_str()))
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>();
-                let mut form = Form::new(
-                    FormKind::Actions(vec![]),
-                    "Manage tags",
-                    "Tag updates apply across the OpenLib library.",
-                    "",
+                let Some(ui) = this.ui() else { return };
+                let rows = {
+                    let state = this.state().borrow();
+                    let mut counts = std::collections::HashMap::<String, i32>::new();
+                    for tag in state
+                        .catalog
+                        .tracks
+                        .iter()
+                        .flat_map(|track| array(&track["tags"]))
+                        .filter_map(Value::as_str)
+                    {
+                        *counts.entry(fold(tag)).or_default() += 1;
+                    }
+                    let mut names: Vec<&str> = array(&tags)
+                        .iter()
+                        .filter_map(|tag| tag.as_str().or_else(|| tag["name"].as_str()))
+                        .collect();
+                    names.sort_by_key(|name| fold(name));
+                    names
+                        .into_iter()
+                        .map(|name| super::TagOption {
+                            name: name.into(),
+                            state: counts.get(&fold(name)).copied().unwrap_or_default(),
+                        })
+                        .collect()
+                };
+                let open = matches!(
+                    this.state().borrow().form,
+                    Some(Form { kind: FormKind::ManageTags, .. })
                 );
-                form.fields = vec![
-                    choice_field(
-                        "Existing tag",
+                if !open {
+                    this.show_form(Form::new(
+                        FormKind::ManageTags,
+                        "Manage tags",
+                        "Changes apply to every track with the tag.",
                         "",
-                        std::iter::once("Choose a tag".into()).chain(tags).collect(),
-                    ),
-                    text_field("New name", "", "Enter a tag name"),
-                ];
-                form.actions = options(&["Create", "Rename", "Delete"]);
-                this.show_form(form);
+                    ));
+                }
+                this.form_error("");
+                ui.global::<Workspace>().set_managed_tags(model(rows));
             }
             Err(error) => this.notice(&format!("{error:#}"), true),
         });
+    }
+
+    fn manage_tag(&self, action: &str, name: &str, renamed: &str) {
+        let (name, renamed) = (name.trim().to_owned(), renamed.trim().to_owned());
+        let this = self.clone();
+        match action {
+            "create" if !name.is_empty() => {
+                self.run_action("createTag", json!({"name": name}), move |result| {
+                    this.tags_changed(result.map(|_| ()));
+                });
+            }
+            "rename" if !renamed.is_empty() => {
+                self.run_action(
+                    "renameTag",
+                    json!({"name": name, "newName": renamed}),
+                    move |result| {
+                        if result.is_ok() {
+                            let mut state = this.state().borrow_mut();
+                            if fold(&state.filters.tag) == fold(&name) {
+                                state.filters.tag = renamed;
+                            }
+                        }
+                        this.tags_changed(result.map(|_| ()));
+                    },
+                );
+            }
+            "delete" => self.confirm_styled(
+                "Delete tag?",
+                &format!("“{name}” will be removed from all tracks."),
+                "deleteTag",
+                json!({"name": name, "removeFromTracks": true}),
+                "Delete tag",
+                "Tag deleted",
+                true,
+            ),
+            _ => {}
+        }
+    }
+
+    fn tags_changed(&self, result: Result<()>) {
+        match result {
+            Ok(()) => {
+                self.refresh();
+                self.manage_tags();
+            }
+            Err(error) => self.form_error(&format!("{error:#}")),
+        }
     }
 
     fn submit_form(&self) -> Result<()> {
@@ -1564,9 +1408,11 @@ impl Controller {
             FormKind::Change(action, payload, success) => {
                 self.change(action, payload.clone(), success)
             }
-            FormKind::Analyze(ids) => self.analyze_selection(ids.clone(), form.value(0)),
+            FormKind::Analyze(ids) => self.submit_analysis(&form, ids),
             FormKind::Compare(choices) => self.submit_comparison(&form, choices)?,
-            FormKind::Commands(_) | FormKind::Report => self.dismiss_form(),
+            FormKind::Commands(_) | FormKind::Report | FormKind::Shortcuts | FormKind::ManageTags => {
+                self.dismiss_form()
+            }
         }
         Ok(())
     }
@@ -1588,7 +1434,6 @@ impl Controller {
                 }
                 self.show_form(form);
             }
-            FormKind::Bulk(_) => self.bulk_tag_choice(form, index)?,
             FormKind::SavePlayback { session: true, .. } => {
                 self.dismiss_form();
                 self.command("end-set-session")?;
@@ -1617,58 +1462,6 @@ impl Controller {
                     self.save_marker(&form, track, *grid, *marker_index, true)?;
                 }
             }
-            FormKind::Actions(actions) if form.title == "Manage tags" && actions.is_empty() => {
-                let name = form.value(1).to_owned();
-                let old = form.value(0).to_owned();
-                if index == 0 {
-                    ensure!(!name.is_empty(), "Enter the new tag name.");
-                    let this = self.clone();
-                    self.run_action("createTag", json!({"name": name}), move |result| match result {
-                        Ok(_) => {
-                            this.notice("Tag created", false);
-                            this.refresh();
-                            this.manage_tags();
-                        }
-                        Err(error) => this.form_error(&format!("{error:#}")),
-                    });
-                } else {
-                    ensure!(old != "Choose a tag", "Choose an existing tag.");
-                    if index == 1 {
-                        ensure!(!name.is_empty(), "Enter the new tag name.");
-                        let this = self.clone();
-                        let old_filter = old.clone();
-                        let new_filter = name.clone();
-                        self.run_action(
-                            "renameTag",
-                            json!({"name": old, "newName": name}),
-                            move |result| match result {
-                                Ok(_) => {
-                                    {
-                                        let mut state = this.state().borrow_mut();
-                                        if fold(&state.filters.tag) == fold(&old_filter) {
-                                            state.filters.tag = new_filter.clone();
-                                        }
-                                    }
-                                    this.notice("Tag renamed", false);
-                                    this.refresh();
-                                    this.manage_tags();
-                                }
-                                Err(error) => this.form_error(&format!("{error:#}")),
-                            },
-                        );
-                    } else {
-                        self.confirm_styled(
-                            "Delete tag?",
-                            &format!("“{old}” will be removed from all tracks."),
-                            "deleteTag",
-                            json!({"name": old, "removeFromTracks": true}),
-                            "Delete tag",
-                            "Tag deleted",
-                            true,
-                        );
-                    }
-                }
-            }
             FormKind::Actions(actions) => {
                 let (_, command) = actions.get(index).context("Choose an action.")?;
                 self.dismiss_form();
@@ -1680,47 +1473,6 @@ impl Controller {
         }
         Ok(())
     }
-}
-
-fn matching_commands<'a>(
-    entries: &'a [CommandEntry],
-    query: &str,
-    category: &str,
-) -> Vec<&'a CommandEntry> {
-    let folded_query = fold(query.trim());
-    let words: Vec<&str> = folded_query.split_whitespace().collect();
-    let mut scored: Vec<(u8, usize, &'a CommandEntry)> = entries
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| category.is_empty() || entry.category == category)
-        .filter_map(|(pos, entry)| {
-            if words.is_empty() {
-                return Some((0, pos, entry));
-            }
-            let label = fold(&entry.label);
-            let hint = fold(&entry.hint);
-            let kw = fold(&entry.keywords);
-            let cat = fold(&entry.category);
-            let matched = words.iter().all(|w| {
-                label.contains(w) || hint.contains(w) || kw.contains(w) || cat.contains(w)
-            });
-            if !matched {
-                return None;
-            }
-            let rank = if label == folded_query {
-                0
-            } else if label.starts_with(&folded_query) {
-                1
-            } else if words.iter().all(|w| label.contains(w)) {
-                2
-            } else {
-                3
-            };
-            Some((rank, pos, entry))
-        })
-        .collect();
-    scored.sort_by_key(|&(rank, pos, _)| (rank, pos));
-    scored.into_iter().map(|(_, _, entry)| entry).collect()
 }
 
 fn copy_text(value: &str) -> Result<()> {

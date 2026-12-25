@@ -247,6 +247,8 @@ export component Waveform inherits Rectangle {
         height: root.image-height;
         source: Deck.overview-played;
         image-fit: fill;
+        // Stretched this far, bars and outlines turn into slabs, so they only hint at the shape.
+        opacity: Deck.wave-style >= 2 ? 0.3 : 1;
     }
     // At its own zoom the image maps to the screen pixel for pixel. A picture of another zoom
     // is stretched for the moment it takes to replace it.

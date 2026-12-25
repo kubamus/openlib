@@ -2,11 +2,13 @@ use std::collections::HashSet;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
+use slint::ComponentHandle;
 
 use super::{
-    Controller, EditorField, Form, FormKind, array, choice_field, fold, metadata_change, options,
-    string, text_field,
+    Controller, EditorField, Form, FormKind, Workspace, array, choice_field, fold,
+    metadata_change, shown, options, string, text_field,
 };
+use crate::desktop::{TagOption, tags};
 
 const TEXT_FIELDS: &[(&str, &str)] = &[
     ("title", "Title"),
@@ -17,6 +19,14 @@ const TEXT_FIELDS: &[(&str, &str)] = &[
     ("genre", "Genre"),
     ("comment", "Comment"),
 ];
+
+/// One tag in a form for several tracks: how it was, and how it should be.
+#[derive(Clone)]
+pub(super) struct TagSwitch {
+    name: String,
+    before: i32,
+    state: i32,
+}
 
 #[derive(Clone)]
 pub(super) struct BulkEdit {
@@ -40,11 +50,11 @@ impl Controller {
             let mut values = targets
                 .iter()
                 .filter_map(|id| state.catalog.track(id))
-                .map(|track| string(track, name));
-            let first = values.next().unwrap_or("");
+                .map(|track| shown(&track[name]));
+            let first = values.next().unwrap_or_default();
             let shared = values.all(|v| v == first);
             let placeholder = if shared && !first.is_empty() {
-                first
+                first.as_str()
             } else if shared {
                 "Empty"
             } else {
@@ -76,21 +86,19 @@ impl Controller {
                 ]),
             ));
         }
-        inputs.extend([
-            text_field("Add tags", "", "Separate tags with commas"),
-            text_field("Remove tags", "", "Separate tags with commas"),
-        ]);
-        let existing = state.catalog.tag_names.clone();
-        let has_tags = !existing.is_empty();
-        if has_tags {
-            inputs.push(choice_field(
-                "Existing tag",
-                "",
-                std::iter::once("Choose a tag".into())
-                    .chain(existing)
-                    .collect(),
-            ));
-        }
+        let held: Vec<Vec<String>> = targets
+            .iter()
+            .filter_map(|id| state.catalog.track(id))
+            .map(tag_names)
+            .collect();
+        let tags = tags::options(&state.catalog.tag_names, &held)
+            .into_iter()
+            .map(|option| TagSwitch {
+                name: option.name.into(),
+                before: option.state,
+                state: option.state,
+            })
+            .collect();
         let description = if targets.len() == 1 {
             format!(
                 "Editing “{}”. Changes apply in one undoable edit.",
@@ -120,40 +128,46 @@ impl Controller {
             "Apply changes",
         );
         form.fields = inputs;
-        if has_tags {
-            form.actions = options(&["Add existing tag", "Remove existing tag"]);
-        }
+        form.tags = Some(tags);
         self.show_form(form);
         Ok(())
     }
 
-    pub(super) fn bulk_tag_choice(&self, mut form: Form, index: usize) -> Result<()> {
-        let picker = form
-            .fields
-            .len()
-            .checked_sub(1)
-            .context("Choose an existing tag.")?;
-        let tagged = form.value(picker).to_owned();
-        ensure!(
-            !tagged.is_empty() && form.fields[picker].option_index > 0,
-            "Choose an existing tag."
-        );
-        let target = picker - if index == 0 { 2 } else { 1 };
-        let other = picker - if index == 0 { 1 } else { 2 };
-        let key = fold(&tagged);
-        let mut names = tag_list(form.value(target));
-        if !names.iter().any(|name| fold(name) == key) {
-            names.push(&tagged);
+    pub(super) fn toggle_form_tag(&self, name: &str) {
+        let mut state = self.state().borrow_mut();
+        let Some(switches) = state.form.as_mut().and_then(|form| form.tags.as_mut()) else {
+            return;
+        };
+        for name in tags::split_names(name) {
+            toggle(switches, &name);
         }
-        form.fields[target].value = names.join(", ").into();
-        let remaining = tag_list(form.value(other))
-            .into_iter()
-            .filter(|name| fold(name) != key)
-            .collect::<Vec<_>>()
-            .join(", ");
-        form.fields[other].value = remaining.into();
-        self.show_form(form);
-        Ok(())
+        drop(state);
+        let query = self
+            .ui()
+            .map(|ui| ui.global::<Workspace>().get_form_tag_query())
+            .unwrap_or_default();
+        self.show_form_tags(&query);
+    }
+
+    pub(super) fn show_form_tags(&self, query: &str) {
+        let Some(ui) = self.ui() else { return };
+        let state = self.state().borrow();
+        let rows: Vec<TagOption> = state
+            .form
+            .iter()
+            .filter_map(|form| form.tags.as_ref())
+            .flatten()
+            .map(|tag| TagOption {
+                name: tag.name.as_str().into(),
+                state: tag.state,
+            })
+            .collect();
+        drop(state);
+        let (found, create) = tags::search(&rows, query);
+        let view = ui.global::<Workspace>();
+        view.set_form_tag_total(rows.len() as i32);
+        view.set_form_tag_create(create.into());
+        tags::show(self.form_tags(), found);
     }
 
     pub(super) fn submit_bulk(&self, form: &Form, bulk: &BulkEdit) -> Result<()> {
@@ -189,11 +203,7 @@ impl Controller {
                 fields.insert(key.into(), metadata_change(key, normalized)?);
             }
         }
-        let added = tag_list(form.value(index));
-        let removed = tag_list(form.value(index + 1))
-            .into_iter()
-            .map(fold)
-            .collect::<HashSet<_>>();
+        let (added, removed) = tag_changes(form.tags.as_deref().unwrap_or_default());
         ensure!(
             !fields.is_empty() || !added.is_empty() || !removed.is_empty(),
             "Enter at least one change."
@@ -209,14 +219,7 @@ impl Controller {
                     .context("A selected track no longer exists.")?;
                 let mut changes = fields.clone();
                 if !added.is_empty() || !removed.is_empty() {
-                    let mut seen = HashSet::new();
-                    let tags = array(&track["tags"])
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .filter(|tag| !removed.contains(&fold(tag)))
-                        .chain(added.iter().copied())
-                        .filter(|tag| seen.insert(fold(tag)))
-                        .collect::<Vec<_>>();
+                    let tags = changed_tags(tag_names(track), &added, &removed);
                     changes.insert("tags".into(), json!(tags));
                 }
                 let before = changes
@@ -236,10 +239,92 @@ impl Controller {
     }
 }
 
-fn tag_list(value: &str) -> Vec<&str> {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|tag| !tag.is_empty())
+fn tag_names(track: &Value) -> Vec<String> {
+    array(&track["tags"])
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
         .collect()
+}
+
+/// A tag on some of the tracks goes to all of them, to none, and back to how it was.
+fn toggle(switches: &mut Vec<TagSwitch>, name: &str) {
+    let key = fold(name);
+    if let Some(tag) = switches.iter_mut().find(|tag| fold(&tag.name) == key) {
+        tag.state = match (tag.state, tag.before) {
+            (tags::ON, _) => tags::OFF,
+            (tags::OFF, tags::SOME) => tags::SOME,
+            _ => tags::ON,
+        };
+        return;
+    }
+    let place = switches.partition_point(|tag| fold(&tag.name) < key);
+    switches.insert(
+        place,
+        TagSwitch {
+            name: name.into(),
+            before: tags::OFF,
+            state: tags::ON,
+        },
+    );
+}
+
+/// The tags to add everywhere and the folded names to remove. Untouched tags are in neither.
+fn tag_changes(switches: &[TagSwitch]) -> (Vec<String>, HashSet<String>) {
+    let changed = |state| {
+        switches
+            .iter()
+            .filter(move |tag| tag.state == state && tag.before != state)
+    };
+    (
+        changed(tags::ON).map(|tag| tag.name.clone()).collect(),
+        changed(tags::OFF).map(|tag| fold(&tag.name)).collect(),
+    )
+}
+
+fn changed_tags(held: Vec<String>, added: &[String], removed: &HashSet<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    held.into_iter()
+        .filter(|tag| !removed.contains(&fold(tag)))
+        .chain(added.iter().cloned())
+        .filter(|tag| seen.insert(fold(tag)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_switched_tags_change_and_mixed_ones_go_through_three_states() {
+        let mut switches: Vec<TagSwitch> = [
+            ("Disco", tags::ON),
+            ("Rap", tags::SOME),
+            ("Summer", tags::SOME),
+            ("Vixa", tags::OFF),
+        ]
+        .map(|(name, state)| TagSwitch { name: name.into(), before: state, state })
+        .into();
+        assert_eq!(tag_changes(&switches), (vec![], HashSet::new()));
+
+        let mut states = Vec::new();
+        for _ in 0..3 {
+            toggle(&mut switches, "rap");
+            states.push(switches[1].state);
+        }
+        assert_eq!(states, [tags::ON, tags::OFF, tags::SOME]);
+        assert_eq!(tag_changes(&switches), (vec![], HashSet::new()));
+
+        toggle(&mut switches, "Disco");
+        toggle(&mut switches, "Rap");
+        toggle(&mut switches, "Emotional");
+        assert_eq!(switches[1].name, "Emotional");
+        let (added, removed) = tag_changes(&switches);
+        assert_eq!(added, ["Emotional", "Rap"]);
+        assert_eq!(removed, HashSet::from(["disco".to_owned()]));
+        assert_eq!(
+            changed_tags(vec!["Disco".into(), "Summer".into(), "Rap".into()], &added, &removed),
+            ["Summer", "Rap", "Emotional"]
+        );
+    }
 }

@@ -9,7 +9,10 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
 
-use super::super::{wave_image, workspace::string};
+use super::super::{
+    wave_image::{self, Look},
+    workspace::string,
+};
 
 const BATCH_SIZE: usize = 40;
 /// Beyond this many tracks, bands outside the visible window are forgotten.
@@ -57,6 +60,8 @@ impl Batch {
 pub(in super::super) struct Waves {
     bands: RefCell<HashMap<String, Bands>>,
     images: RefCell<HashMap<String, (slint::Image, u64)>>,
+    /// What the images were drawn with.
+    look: Cell<Look>,
     clock: Cell<u64>,
     /// Counts invalidations, so that a batch requested before one can be told apart.
     epoch: Cell<u64>,
@@ -172,7 +177,10 @@ impl Waves {
         (self.bands.borrow().len(), self.images.borrow().len())
     }
 
-    pub(in super::super) fn image(&self, id: &str) -> slint::Image {
+    pub(in super::super) fn image(&self, id: &str, look: Look) -> slint::Image {
+        if self.look.replace(look) != look {
+            self.images.borrow_mut().clear();
+        }
         self.clock.set(self.clock.get() + 1);
         let now = self.clock.get();
         let mut images = self.images.borrow_mut();
@@ -192,7 +200,7 @@ impl Waves {
             .as_chunks::<4>().0.iter()
             .map(|level| std::array::from_fn(|band| f32::from(level[band]) / 255.0))
             .collect();
-        let image = slint::Image::from_rgba8(wave_image::render(&levels, 640, 52, GREYS));
+        let image = slint::Image::from_rgba8(wave_image::render(&levels, 640, 52, GREYS, look));
         if images.len() >= IMAGE_LIMIT
             && let Some(oldest) = images
                 .iter()
@@ -230,6 +238,7 @@ mod tests {
     #[test]
     fn late_replies_are_dropped_and_images_stay_bounded() {
         let waves = Waves::default();
+        let look = Look::default();
         let tracks: Vec<Value> = (0..400).map(track).collect();
         let window: Vec<&Value> = tracks.iter().collect();
 
@@ -240,8 +249,8 @@ mod tests {
         waves.invalidate(["0"]);
         let answer = reply(&batch);
         assert!(waves.receive(batch, &answer));
-        assert_eq!(waves.image("0").size().width, 0);
-        assert_eq!(waves.image("1").size().width, 640);
+        assert_eq!(waves.image("0", look).size().width, 0);
+        assert_eq!(waves.image("1", look).size().width, 640);
         let next = waves.batch(&window).unwrap();
         assert_eq!(next.ids()[0], "0");
         waves.invalidate_all();
@@ -253,15 +262,25 @@ mod tests {
             waves.receive(batch, &answer);
         }
         for id in 0..400 {
-            waves.image(&id.to_string());
+            waves.image(&id.to_string(), look);
         }
         assert_eq!(waves.images.borrow().len(), IMAGE_LIMIT);
+        // Another look draws them again.
+        let bars = Look {
+            style: wave_image::Style::Bars,
+            upright: true,
+        };
+        assert_ne!(
+            waves.image("399", look).to_rgba8().unwrap().as_bytes(),
+            waves.image("399", bars).to_rgba8().unwrap().as_bytes()
+        );
+        assert_eq!(waves.images.borrow().len(), 1);
 
         // A failed request leaves its tracks to be asked for again.
         waves.invalidate(["399"]);
         assert_eq!(waves.batch(&window).unwrap().ids(), ["399"]);
         waves.abandon();
-        assert_eq!(waves.image("399").size().width, 640);
+        assert_eq!(waves.image("399", look).size().width, 640);
         assert_eq!(waves.batch(&window).unwrap().ids(), ["399"]);
         waves.abandon();
 

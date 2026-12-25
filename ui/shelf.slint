@@ -78,14 +78,13 @@ component ToolGroup inherits VerticalLayout {
         background: Theme.panel;
         border-radius: Theme.radius-card;
         VerticalLayout {
-            for tool[index] in root.tools : ToolRow {
+            for tool in root.tools : ToolRow {
                 tool: tool;
                 note: tool.action == "missing" ? (Workspace.maintenance.length > 0 && Workspace.maintenance[0].alert ? Workspace.maintenance[0].count + " missing" : "None missing") :
                     tool.action == "workflow:watch" ? (Workspace.watch-error ? "Needs attention" : Workspace.watch-active ? "On" : "Off") :
                     tool.action == "set-session" && Workspace.session-count >= 0 ? "Recording · \{Workspace.session-count}" : "";
                 attention: (tool.action == "missing" && Workspace.maintenance.length > 0 && Workspace.maintenance[0].alert) ||
                     (tool.action == "workflow:watch" && Workspace.watch-error);
-                if index > 0 : Rectangle { x: 46px; y: 0px; width: parent.width - 60px; height: 1px; background: Theme.line; }
             }
         }
     }
@@ -183,6 +182,7 @@ export component Shelf inherits Rectangle {
             if root.page == "settings" : ToolGroup {
                 title: "Library";
                 tools: [
+                    { icon: "waveform", title: "Waveform look", detail: "Style, shape, and colors", action: "waveform-look" },
                     { icon: "columns", title: "Track columns", detail: "Choose, reorder, and set row height", action: "track-columns" },
                     { icon: "watch", title: "Watch a folder", detail: "New files go straight to Incoming", action: "workflow:watch" },
                     { icon: "key", title: "Key analysis", detail: "Choose the model that detects keys", action: "workflow:key" },

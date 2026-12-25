@@ -1,6 +1,8 @@
 import { ScrollView, ListView, TextEdit } from "std-widgets.slint";
-import { Theme, ActionButton, IconButton, Segments, TextField, Select, StyledCheckBox, Divider, Subtle, VectorIcon, VinylSleeve } from "theme.slint";
-import { Workspace, EditorField, CommandItem } from "workspace-data.slint";
+import { Theme, ActionButton, IconButton, Segments, TextField, Select, StyledCheckBox, Subtle, VectorIcon, VinylSleeve, Sheet } from "theme.slint";
+import { InspectorTags, FormTags, TagManager } from "tag-grid.slint";
+import { Workspace, EditorField } from "workspace-data.slint";
+import { CommandPalette, ShortcutList } from "command-palette.slint";
 
 component Field inherits VerticalLayout {
     in property <EditorField> field;
@@ -10,10 +12,29 @@ component Field inherits VerticalLayout {
     min-width: 0px;
     preferred-width: 0px;
     spacing: 4px;
-    height: root.field.toggle ? 28px : root.field.label == "Comment" ? 90px : 50px;
+    height: root.field.toggle ? (root.field.placeholder != "" ? 40px : 28px) : root.field.label == "Comment" ? 90px : 50px;
 
     if !root.field.toggle : Text { text: root.field.label; color: Theme.muted; font-size: 12px; font-weight: 500; overflow: elide; }
-    if root.field.toggle : StyledCheckBox {
+    // A choice with a note about what it affects gets a row of its own.
+    if root.field.toggle && root.field.placeholder != "" : Rectangle {
+        border-radius: Theme.radius;
+        background: row-hit.has-hover ? Theme.surface-hi : Theme.surface;
+        row-hit := TouchArea { clicked => { row-check.flip(); } }
+        row-check := StyledCheckBox {
+            x: 10px; width: parent.width * 0.5;
+            y: (parent.height - self.height) / 2; height: 28px;
+            text: root.field.label;
+            checked: root.field.value == "true";
+            toggled => { root.edited(self.checked ? "true" : "false"); }
+        }
+        Text {
+            x: parent.width * 0.5; width: parent.width * 0.5 - 12px; height: 100%;
+            text: root.field.placeholder;
+            color: Theme.muted; font-size: 12.5px;
+            horizontal-alignment: right; vertical-alignment: center; overflow: elide;
+        }
+    }
+    if root.field.toggle && root.field.placeholder == "" : StyledCheckBox {
         text: root.field.label;
         checked: root.field.value == "true";
         toggled => { root.edited(self.checked ? "true" : "false"); }
@@ -53,7 +74,7 @@ component Field inherits VerticalLayout {
 }
 
 export component Inspector inherits Rectangle {
-    background: Theme.sidebar;
+    background: Theme.panel;
     property <bool> preparation <=> Workspace.inspector-preparation;
     property <bool> changed-track: Workspace.inspector-id != "";
     private property <int> focused-inputs;
@@ -71,7 +92,6 @@ export component Inspector inherits Rectangle {
         Workspace.inspector-rating == 5 ? "5 / 5 · Peak" : "Unrated";
     width: 280px;
 
-    Rectangle { width: 1px; x: 0px; background: Theme.line; }
     FocusScope {
         key-pressed(event) => {
             if (event.text == Key.Escape) { Workspace.command("close-inspector"); return accept; }
@@ -168,21 +188,7 @@ export component Inspector inherits Rectangle {
 
                         if !root.preparation : VerticalLayout {
                             spacing: 14px;
-                            if Workspace.metadata.length >= 9 : VerticalLayout {
-                                spacing: 10px;
-                                Field { field: Workspace.metadata[0]; edited(v) => { Workspace.edit-field(0, v); } focus-changed(f) => { root.note-focus(f); } }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[1]; edited(v) => { Workspace.edit-field(1, v); } focus-changed(f) => { root.note-focus(f); } }
-                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[3]; edited(v) => { Workspace.edit-field(3, v); } focus-changed(f) => { root.note-focus(f); } }
-                                }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[4]; edited(v) => { Workspace.edit-field(4, v); } focus-changed(f) => { root.note-focus(f); } }
-                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[5]; edited(v) => { Workspace.edit-field(5, v); } focus-changed(f) => { root.note-focus(f); } }
-                                }
-                            }
-
+                            // First, because this is what changes on every track.
                             // Rating
                             VerticalLayout {
                                 spacing: 5px;
@@ -222,93 +228,20 @@ export component Inspector inherits Rectangle {
                                 }
                             }
 
-                            // Tags
-                            VerticalLayout {
-                                spacing: 6px;
+                            InspectorTags { focus-changed(focused) => { root.note-focus(focused); } }
+
+                            if Workspace.metadata.length >= 9 : VerticalLayout {
+                                spacing: 10px;
+                                Field { field: Workspace.metadata[0]; edited(v) => { Workspace.edit-field(0, v); } focus-changed(f) => { root.note-focus(f); } }
                                 HorizontalLayout {
-                                    Text { text: "Tags"; color: Theme.muted; font-size: 12px; font-weight: 500; vertical-alignment: center; }
-                                    Rectangle { horizontal-stretch: 1; }
-                                    Text {
-                                        text: Workspace.inspector-tags.length == 0 ? "None" : "\{Workspace.inspector-tags.length}";
-                                        color: Theme.faint; font-size: 12px; vertical-alignment: center;
-                                    }
+                                    spacing: 8px;
+                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[1]; edited(v) => { Workspace.edit-field(1, v); } focus-changed(f) => { root.note-focus(f); } }
+                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[3]; edited(v) => { Workspace.edit-field(3, v); } focus-changed(f) => { root.note-focus(f); } }
                                 }
                                 HorizontalLayout {
-                                    spacing: 6px;
-                                    TextField {
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        accessible-label: "Search or add a tag";
-                                        height: 30px;
-                                        placeholder-text: "Search or add a tag…";
-                                        text <=> Workspace.inspector-tag-query;
-                                        changed has-focus => { root.note-focus(self.has-focus); }
-                                        edited(value) => { Workspace.filter-inspector-tags(value); }
-                                        accepted => {
-                                            if (Workspace.inspector-tag-query != "") {
-                                                Workspace.change-track-tag(Workspace.inspector-tag-query, true);
-                                                Workspace.inspector-tag-query = "";
-                                                Workspace.filter-inspector-tags("");
-                                            }
-                                        }
-                                    }
-                                    ActionButton {
-                                        label: "Add";
-                                        description: "Add tag";
-                                        enabled: Workspace.inspector-tag-query != "";
-                                        clicked => {
-                                            Workspace.change-track-tag(Workspace.inspector-tag-query, true);
-                                            Workspace.inspector-tag-query = "";
-                                            Workspace.filter-inspector-tags("");
-                                        }
-                                    }
-                                }
-                                if Workspace.inspector-tag-rows.length > 0 : VerticalLayout {
-                                    spacing: 4px;
-                                    for row in Workspace.inspector-tag-rows : HorizontalLayout {
-                                        height: 24px;
-                                        spacing: 4px;
-                                        alignment: start;
-                                        for tag in row.tags : IconButton {
-                                            icon: "close"; icon-size: 10px;
-                                            label: tag; description: "Remove tag " + tag;
-                                            selected: true;
-                                            min-height: 24px; preferred-height: 24px; max-height: 24px;
-                                            horizontal-padding: 7px; text-size: 12px;
-                                            max-width: min(240px, parent.width); min-width: 0px;
-                                            clicked => { Workspace.change-track-tag(tag, false); }
-                                        }
-                                    }
-                                }
-                                if Workspace.inspector-known-tag-rows.length > 0 : Rectangle {
-                                    height: min(Workspace.inspector-known-tag-rows.length * 28px + 10px, 122px);
-                                    border-radius: Theme.radius;
-                                    background: Theme.well;
-                                    clip: true;
-                                    known-tags-scroll := ScrollView {
-                                        width: parent.width;
-                                        height: parent.height;
-                                        content-width: self.visible-width;
-                                        horizontal-scrollbar-policy: always-off;
-                                        VerticalLayout {
-                                            width: known-tags-scroll.visible-width;
-                                            padding: 6px;
-                                            spacing: 4px;
-                                            for row in Workspace.inspector-known-tag-rows : HorizontalLayout {
-                                                height: 24px;
-                                                spacing: 4px;
-                                                alignment: start;
-                                                for tag in row.tags : IconButton {
-                                                    icon: "plus"; icon-size: 10px;
-                                                    label: tag; description: "Add tag " + tag;
-                                                    min-height: 24px; preferred-height: 24px; max-height: 24px;
-                                                    horizontal-padding: 7px; text-size: 12px;
-                                                    max-width: min(224px, parent.width); min-width: 0px;
-                                                    clicked => { Workspace.change-track-tag(tag, true); }
-                                                }
-                                            }
-                                        }
-                                    }
+                                    spacing: 8px;
+                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[4]; edited(v) => { Workspace.edit-field(4, v); } focus-changed(f) => { root.note-focus(f); } }
+                                    Field { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; field: Workspace.metadata[5]; edited(v) => { Workspace.edit-field(5, v); } focus-changed(f) => { root.note-focus(f); } }
                                 }
                             }
 
@@ -332,7 +265,7 @@ export component Inspector inherits Rectangle {
                                 }
                             }
 
-                            Rectangle { height: 1px; background: Theme.line; }
+                            Rectangle { height: 8px; }
                             if Workspace.inspector-specs != "" : Text {
                                 text: Workspace.inspector-missing ? "Missing audio file" : Workspace.inspector-specs;
                                 color: Workspace.inspector-missing ? Theme.danger : Theme.muted;
@@ -419,118 +352,36 @@ export component EditOverlay inherits Rectangle {
     background: Theme.scrim;
     accessible-role: groupbox;
     accessible-label: Workspace.form-title;
-    private property <int> command-index;
     public function activate() {
-        root.command-index = 0;
-        if (Workspace.command-mode) { command-search.focus(); }
+        if (Workspace.command-mode) { palette.activate(); }
         else { modal-focus.focus(); }
     }
     TouchArea {
         clicked => { if (!Workspace.busy) { Workspace.cancel-form(); } }
     }
     modal-focus := FocusScope {
-        Rectangle {
-            width: min(parent.width - 48px, Workspace.command-mode ? 620px : 520px);
+        palette := CommandPalette {
+            visible: Workspace.command-mode;
+            width: min(parent.width - 48px, 620px);
+            y: max(30px, parent.height * 0.14);
+            available-height: parent.height - self.y - 30px;
+        }
+        Sheet {
+            visible: !Workspace.command-mode;
+            width: min(parent.width - 48px, Workspace.form-shortcuts.length > 0 ? 760px : 520px);
             height: min(panel.preferred-height, parent.height - 60px);
-            y: Workspace.command-mode ? max(30px, parent.height * 0.14) : (parent.height - self.height) / 2;
-            border-width: 1px; border-color: Theme.line-hi; border-radius: Theme.radius-sheet;
-            background: Theme.panel;
-            drop-shadow-blur: 40px;
-            drop-shadow-color: Theme.shadow;
-            drop-shadow-offset-y: 14px;
+            y: (parent.height - self.height) / 2;
             TouchArea {}
             panel := VerticalLayout {
-                padding: Workspace.command-mode ? 10px : 20px;
-                spacing: Workspace.command-mode ? 8px : 14px;
-                if !Workspace.command-mode : Text { text: Workspace.form-title; color: Theme.fg; font-size: 16px; font-weight: 650; }
+                padding: 20px;
+                spacing: 14px;
+                Text { text: Workspace.form-title; color: Theme.fg; font-size: 16px; font-weight: 650; }
                 if Workspace.form-description != "" : Text {
                     text: Workspace.form-description;
                     color: Theme.muted; font-size: 13px; wrap: word-wrap;
                 }
 
-                // ⌘K: search field and category
-                FocusScope {
-                    min-height: Workspace.command-mode ? 34px : 0px;
-                    max-height: Workspace.command-mode ? 34px : 0px;
-                    capture-key-pressed(event) => {
-                        if (Workspace.command-mode && Workspace.command-items.length > 0) {
-                            if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
-                                let count = Workspace.command-items.length;
-                                root.command-index = Math.mod(root.command-index + (event.text == Key.UpArrow ? count - 1 : 1), count);
-                                return accept;
-                            }
-                        }
-                        return reject;
-                    }
-                    HorizontalLayout {
-                        visible: Workspace.command-mode;
-                        spacing: 8px;
-                        command-search := TextField {
-                            accessible-label: "Search commands and playlists";
-                            horizontal-stretch: 2;
-                            height: 34px;
-                            icon: "search";
-                            placeholder-text: "Go to a playlist or do something…";
-                            text <=> Workspace.command-query;
-                            edited(value) => { root.command-index = 0; Workspace.filter-commands(value); }
-                            accepted => { if (Workspace.command-items.length > 0) { Workspace.choose-command(root.command-index); } }
-                        }
-                        if Workspace.command-categories.length > 1 : Select {
-                            accessible-label: "Filter command category";
-                            width: 152px;
-                            height: 34px;
-                            model: Workspace.command-categories;
-                            current-index: Workspace.command-category-index;
-                            chosen(index, value) => { root.command-index = 0; Workspace.filter-commands-category(index); }
-                        }
-                    }
-                }
-
-                // ⌘K results. No motion: this opens from the keyboard dozens of times a day.
-                if Workspace.command-mode && Workspace.command-items.length > 0 : ListView {
-                    content-y: -max(0, root.command-index - 7) * 44px;
-                    preferred-height: min(Workspace.command-items.length, 8) * 44px;
-                    for item[index] in Workspace.command-items : Rectangle {
-                        width: parent.width;
-                        height: 44px;
-                        border-radius: Theme.radius;
-                        background: index == root.command-index ? Theme.press : cmd-row.has-hover ? Theme.surface : transparent;
-                        accessible-role: list-item;
-                        accessible-label: item.label + (item.hint == "" ? "" : ", " + item.hint);
-                        accessible-item-index: index;
-                        accessible-item-selected: index == root.command-index;
-                        HorizontalLayout {
-                            padding-left: 10px; padding-right: 10px; spacing: 8px;
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                alignment: center;
-                                spacing: 1px;
-                                Text {
-                                    text: item.label;
-                                    color: Theme.fg;
-                                    font-size: 13.5px; font-weight: 550;
-                                    overflow: elide;
-                                }
-                                if item.hint != "" : Text {
-                                    text: item.hint;
-                                    color: index == root.command-index ? Theme.muted : Theme.faint;
-                                    font-size: 12px;
-                                    overflow: elide;
-                                }
-                            }
-                            if item.category != "" : Text {
-                                text: item.category;
-                                color: index == root.command-index ? Theme.muted : Theme.faint;
-                                font-size: 12px;
-                                vertical-alignment: center;
-                            }
-                        }
-                        cmd-row := TouchArea {
-                            clicked => { Workspace.choose-command(index); }
-                        }
-                    }
-                }
-                if Workspace.command-mode && Workspace.command-items.length == 0 : Subtle { text: "No matching commands"; }
+                if Workspace.form-shortcuts.length > 0 : ShortcutList {}
 
                 if Workspace.form-has-image : Image {
                     source: Workspace.form-image;
@@ -550,6 +401,8 @@ export component EditOverlay inherits Rectangle {
                         }
                     }
                 }
+                if Workspace.form-has-tags : FormTags {}
+                if Workspace.form-manages-tags : TagManager {}
                 if Workspace.form-actions.length > 0 : FlexboxLayout {
                     spacing: 8px;
                     for action[index] in Workspace.form-actions : ActionButton {
@@ -562,7 +415,7 @@ export component EditOverlay inherits Rectangle {
                     text: Workspace.form-error; color: Theme.danger; wrap: word-wrap;
                     accessible-live-region: assertive;
                 }
-                if !Workspace.command-mode : HorizontalLayout {
+                HorizontalLayout {
                     spacing: 8px;
                     alignment: end;
                     ActionButton { label: Workspace.form-submit-label == "" ? "Done" : "Cancel"; enabled: !Workspace.busy; clicked => { Workspace.cancel-form(); } }
