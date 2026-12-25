@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use unicode_casefold::UnicodeCaseFold;
 
+use crate::tools::{matches_words, same_key, wheel_code};
+
 pub(super) const STRING_FIELDS: &[&str] = &[
     "title",
     "artist",
@@ -30,18 +32,17 @@ pub(super) const NUMBER_FIELDS: &[&str] = &[
     "bitrate",
 ];
 const ARRAY_FIELDS: &[&str] = &["cues", "grid", "tags", "peaks", "waveform"];
-const DEFAULT_COLUMNS: &[&str] = &[
-    "artist", "bpm", "key", "rating", "tags", "cueCount", "genre", "duration",
-];
+const DEFAULT_COLUMNS: &[&str] = &["waveform", "bpm", "key", "rating", "genre", "duration"];
 const COLUMNS: &[&str] = &[
-    "artist",
+    "waveform",
     "bpm",
     "key",
     "rating",
-    "tags",
-    "cueCount",
     "genre",
     "duration",
+    "artist",
+    "tags",
+    "cueCount",
     "album",
     "albumArtist",
     "year",
@@ -375,6 +376,13 @@ pub(super) fn table_preferences(raw: &Value) -> Value {
             }
         }
     }
+    // A layout saved before the waveform column existed gets it once, in front,
+    // taking over from the artist column (the artist then sits under the title).
+    let adds_waveform = (raw["order"].is_array() || raw["visible"].is_array())
+        && !order.contains(&"waveform");
+    if adds_waveform {
+        order.insert(0, "waveform");
+    }
     for &column in COLUMNS {
         if !order.contains(&column) {
             order.push(column);
@@ -386,6 +394,9 @@ pub(super) fn table_preferences(raw: &Value) -> Value {
     let visible: Vec<_> = order
         .iter()
         .filter(|&&column| {
+            if adds_waveform && matches!(column, "waveform" | "artist") {
+                return column == "waveform";
+            }
             requested.as_ref().map_or_else(
                 || DEFAULT_COLUMNS.contains(&column),
                 |set| set.contains(column),
@@ -440,14 +451,13 @@ pub(super) fn matches_rule(track: &Value, rule: &Value) -> bool {
             .into_iter()
             .map(|field| text(&track[field]))
             .chain(track["tags"].as_array().into_iter().flatten().map(text))
+            .chain(track["key"].as_str().and_then(wheel_code))
             .collect::<Vec<_>>()
             .join(" ")
             .to_lowercase();
+        let (key, query) = (text(&track["key"]), text(expected).to_lowercase());
         return op == "contains"
-            && text(expected)
-                .to_lowercase()
-                .split_whitespace()
-                .all(|word| haystack.contains(word));
+            && matches_words(&haystack, &key, &query.split_whitespace().collect::<Vec<_>>());
     }
     if field == "prepStatus" {
         return op == "is"
@@ -495,18 +505,81 @@ pub(super) fn matches_rule(track: &Value, rule: &Value) -> bool {
                 number(current) == number(expected)
             } else {
                 fold(&text(current)) == right
+                    || field == "key" && same_key(&text(current), &text(expected))
             };
             same == (op == "is")
         }
         "contains" | "startsWith" | "endsWith" => {
             let left = fold(&text(current));
             let right = fold(&text(expected));
-            match op {
+            let matches = |left: &str| match op {
                 "contains" => left.contains(&right),
                 "startsWith" => left.starts_with(&right),
                 _ => left.ends_with(&right),
-            }
+            };
+            // Keys also match as the wheel code the table shows. A lone letter stays
+            // plain text: "A" is as likely to mean the inner wheel as A major.
+            matches(&left)
+                || field == "key"
+                    && (wheel_code(&left).is_some_and(|code| matches(&fold(&code)))
+                        || right.chars().count() > 1 && same_key(&left, &right))
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_rules_accept_any_notation() {
+        let track = json!({"title": "One", "key": "Bm"});
+        let is = |value| json!({"field": "key", "operator": "is", "value": value});
+        assert!(matches_rule(&track, &is("10A")));
+        assert!(matches_rule(&track, &is("bm")));
+        assert!(!matches_rule(&track, &is("10B")));
+        assert!(!matches_rule(&track, &json!({"field": "key", "operator": "isNot", "value": "10a"})));
+        assert!(matches_rule(
+            &track,
+            &json!({"field": "trackSearch", "operator": "contains", "value": "one 10a"}),
+        ));
+        assert!(!matches_rule(&json!({"key": ""}), &is("10A")));
+
+        let rule = |field, operator, value| json!({"field": field, "operator": operator, "value": value});
+        assert!(matches_rule(&track, &rule("key", "contains", "10A")));
+        assert!(matches_rule(&track, &rule("key", "endsWith", "A")));
+        assert!(!matches_rule(&track, &rule("key", "exact", "10A")));
+        let coded = json!({"title": "Two", "key": "1A"});
+        for name in ["Abm", "G#m", "A flat minor", "g sharp minor"] {
+            assert!(matches_rule(&coded, &rule("key", "is", name)), "{name}");
+            assert!(matches_rule(&coded, &rule("trackSearch", "contains", name)), "{name}");
+        }
+        assert!(matches_rule(&coded, &rule("trackSearch", "contains", "two abm")));
+        assert!(!matches_rule(&coded, &rule("trackSearch", "contains", "two bm")));
+        assert!(matches_rule(&coded, &rule("trackSearch", "contains", "two A flat minor")));
+        let major = json!({"title": "Two", "key": "8B"});
+        assert!(!matches_rule(&major, &rule("trackSearch", "contains", "two c")));
+    }
+
+    #[test]
+    fn saved_layouts_gain_the_waveform_column_once() {
+        let migrated = table_preferences(&json!({
+            "order": ["genre", "artist", "bpm", "tags"],
+            "visible": ["artist", "genre", "tags"],
+        }));
+        assert_eq!(migrated["order"][0], "waveform");
+        assert_eq!(migrated["order"][1], "genre");
+        assert_eq!(migrated["visible"], json!(["waveform", "genre", "tags"]));
+
+        // Once the column is known, the user's choices stand.
+        let mut chosen = migrated.clone();
+        chosen["visible"] = json!(["artist", "genre"]);
+        let kept = table_preferences(&chosen);
+        assert_eq!(kept["visible"], json!(["genre", "artist"]));
+        assert_eq!(kept["order"], migrated["order"]);
+
+        let fresh = table_preferences(&Value::Null);
+        assert_eq!(fresh["visible"], json!(DEFAULT_COLUMNS));
     }
 }

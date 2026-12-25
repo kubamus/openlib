@@ -174,6 +174,13 @@ pub(super) fn install_file_drop(ui: &MainWindow, controller: &Controller) -> Rc<
         }
     });
 
+    let weak_buttons = ui.as_weak();
+    ui.global::<Workspace>().on_align_window_buttons(move || {
+        if let Some(ui) = weak_buttons.upgrade() {
+            align_window_buttons(&ui);
+        }
+    });
+
     let timer = Rc::new(slint::Timer::default());
     let timer_ref = Rc::clone(&timer);
     let weak = ui.as_weak();
@@ -187,6 +194,11 @@ pub(super) fn install_file_drop(ui: &MainWindow, controller: &Controller) -> Rc<
         {
             chrome_ref.set(true);
         }
+        if !matches!(event, WindowEvent::CursorMoved { .. })
+            && let Some(ui) = weak.upgrade()
+        {
+            align_window_buttons(&ui);
+        }
         match event {
             WindowEvent::PinchGesture { delta, phase, .. } => {
                 if matches!(phase, TouchPhase::Started | TouchPhase::Ended | TouchPhase::Cancelled) {
@@ -199,8 +211,7 @@ pub(super) fn install_file_drop(ui: &MainWindow, controller: &Controller) -> Rc<
                         if next.abs() >= 0.08 {
                             let direction = if next > 0.0 { 1 } else { -1 };
                             pinch_accum_ref.set(0.0);
-                            let anchor = pointer_fraction(&ui).unwrap_or(0.5);
-                            deck.set_pinch_anchor(anchor);
+                            deck.set_pinch_x(pointer_x(&ui).unwrap_or(-1.0));
                             deck.set_pinch_direction(direction);
                             deck.set_pinch_nonce(deck.get_pinch_nonce().wrapping_add(1));
                         } else {
@@ -286,7 +297,60 @@ fn install_macos_chrome(ui: &MainWindow) -> bool {
     applied
 }
 
-fn pointer_fraction(ui: &MainWindow) -> Option<f32> {
+/// Centres the close, minimise and zoom buttons on the row of controls beside them.
+/// AppKit puts them back whenever it lays out the title bar, so this runs again on redraw.
+fn align_window_buttons(ui: &MainWindow) {
+    use objc2::{msg_send, rc::Retained};
+    use objc2_app_kit::{NSView, NSWindow, NSWindowStyleMask};
+    use objc2_foundation::NSPoint;
+    use slint::winit_030::{
+        WinitWindowAccessor,
+        winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
+    };
+
+    const LEFT: f64 = 20.0;
+    const PITCH: f64 = 20.0;
+    // The sidebar header is 52 px tall, the strip that replaces it 36 px.
+    let height = if ui.global::<Workspace>().get_sidebar_hidden() { 36.0 } else { 52.0 };
+
+    let _ = ui.window().with_winit_window(|native| {
+        let handle = native.window_handle().ok()?;
+        let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
+            return None;
+        };
+        let view = unsafe { &*raw.ns_view.as_ptr().cast::<NSView>() };
+        let window: Retained<NSWindow> = view.window()?;
+        if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
+            return None;
+        }
+        for index in 0..3_usize {
+            // NSWindowButton: close 0, miniaturize 1, zoom 2.
+            let button: Option<Retained<NSView>> =
+                unsafe { msg_send![&*window, standardWindowButton: index] };
+            let button = button?;
+            let titlebar = unsafe { button.superview() }?;
+            let container = unsafe { titlebar.superview() }?;
+            let mut frame = container.frame();
+            if frame.size.height != height {
+                frame.origin.y += frame.size.height - height;
+                frame.size.height = height;
+                container.setFrame(frame);
+            }
+            let size = button.frame().size;
+            let origin = NSPoint::new(
+                LEFT + PITCH * index as f64,
+                ((titlebar.frame().size.height - size.height) / 2.0).round(),
+            );
+            if button.frame().origin != origin {
+                button.setFrameOrigin(origin);
+            }
+        }
+        Some(())
+    });
+}
+
+/// The pointer in window pixels. The waveform turns it into a place of its own.
+fn pointer_x(ui: &MainWindow) -> Option<f32> {
     use objc2_app_kit::NSView;
     use slint::winit_030::{
         WinitWindowAccessor,
@@ -304,8 +368,7 @@ fn pointer_fraction(ui: &MainWindow) -> Option<f32> {
             let position =
                 view.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
             let bounds = view.bounds();
-            let width = bounds.size.width.max(1.0);
-            Some(((position.x - bounds.origin.x) / width).clamp(0.0, 1.0) as f32)
+            Some((position.x - bounds.origin.x).max(0.0) as f32)
         })
         .flatten()
 }

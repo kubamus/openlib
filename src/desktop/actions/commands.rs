@@ -54,6 +54,8 @@ impl Controller {
         }
         add("Manage tags…", "Create, rename, or delete library vocabulary tags", "Library", "vocabulary tags rename delete", "manage-tags");
         add("Show track details", "Open or focus the Track details inspector (⌘I)", "Library", "inspector metadata info", "inspect");
+        add("Show mixes next", "What mixes with the loaded or selected track", "Library", "harmonic compatible suggestions panel", "panel:mixes");
+        add("Show playback queue", "Tracks lined up to play", "Library", "queue up next panel", "panel:queue");
         add("Search all tracks", "Jump to All tracks collection", "Library", "all tracks library", "library");
         add("Show incoming tracks", "Review newly watched or imported tracks", "Library", "incoming watch review", "incoming");
         add("Show missing audio files", "Inspect tracks whose files cannot be found on disk", "Library", "missing broken offline", "missing");
@@ -81,7 +83,9 @@ impl Controller {
         add("Library activity", "Inspect background analysis progress and retry failed tracks", "Library health", "activity progress errors retry", "activity");
 
         // Settings & Help
-        add("Library tools", "Open the full Library tools workspace", "Settings & help", "tools hub utilities", "workflow:tools");
+        add("Prepare", "Mixing, sets, and analysis tools", "Tools", "library tools hub utilities mix set analysis", "shelf:prepare");
+        add("Clean up", "File and metadata tools", "Tools", "library tools hub utilities missing duplicates health", "shelf:cleanup");
+        add("Import & export", "Bring music in, send libraries out, and back up", "Tools", "library tools hub utilities transfer", "shelf:transfer");
         add("Settings…", "Configure Watch folder, Key analysis, Local API, and Backups (⌘,)", "Settings & help", "preferences settings config", "workflow:settings");
         add("Key analysis settings…", "Switch between Drone-v2 and KeyMyna key detection engines", "Settings & help", "drone keymyna key engine", "workflow:key");
         add("Local API settings…", "Enable and inspect the local HTTP API and bearer token", "Settings & help", "http api token curl automation", "workflow:api");
@@ -188,10 +192,11 @@ impl Controller {
             "Keyboard shortcuts",
             concat!(
                 "WORKSPACE & COMMANDS\n",
-                "⌘K   Open or close Commands & playlists\n",
+                "⌘K   Go to anything\n",
                 "⌘F   Search the current collection (Esc to clear)\n",
-                "⌘I   Toggle Track details inspector\n",
+                "⌘I   Show or hide Track details\n",
                 "⌘J   Jump to and inspect playing track\n",
+                "⌃⌘S   Show or hide the sidebar\n",
                 "⌘[ / ⌘]   Navigate back / forward\n",
                 "⌘O   Import audio files\n",
                 "⌘E   Export DJ library\n",
@@ -208,12 +213,12 @@ impl Controller {
                 "F2   Open Track details for focused track\n",
                 "⌫   Remove from manual playlist (or library)\n",
                 "⌥↑ / ⌥↓   Move selected tracks up/down in manual playlist\n\n",
-                "DECK, CUES & PRECISION\n",
+                "DECK & CUES\n",
                 "⌘⌥↑ / ⌘⌥↓   Previous / next track\n",
                 "⌥← / ⌥→   Beat jump ±4 beats\n",
                 "⌘← / ⌘→   Beat jump ±16 beats\n",
                 "Pinch / ⌘+Scroll   Zoom detail waveform\n",
-                "← / → / ↑ / ↓   Nudge ±10 ms in Precision (Shift: ±1 ms)\n",
+                "← / → / ↑ / ↓   Nudge ±10 ms while editing cues (Shift: ±1 ms)\n",
                 "1–8   Set or jump to hot cue\n",
                 "Shift + 1–8   Move hot cue to playhead\n",
                 "⌘ + 1–8   Clear hot cue\n",

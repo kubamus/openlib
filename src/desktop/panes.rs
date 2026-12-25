@@ -6,11 +6,24 @@ use slint::ComponentHandle;
 
 use super::{MainWindow, Workspace, legacy_storage};
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(default)]
 struct PaneSizes {
     sidebar: f32,
     inspector: f32,
+    sidebar_hidden: bool,
+    panel_open: bool,
+}
+
+impl Default for PaneSizes {
+    fn default() -> Self {
+        Self {
+            sidebar: 0.0,
+            inspector: 0.0,
+            sidebar_hidden: false,
+            panel_open: true,
+        }
+    }
 }
 
 pub(super) fn bind(ui: &MainWindow, directory: &Path, import_legacy: bool) {
@@ -40,6 +53,8 @@ pub(super) fn bind(ui: &MainWindow, directory: &Path, import_legacy: bool) {
     let view = ui.global::<Workspace>();
     view.set_sidebar_size(sanitize(prefs.sidebar));
     view.set_inspector_size(sanitize(prefs.inspector));
+    view.set_sidebar_hidden(prefs.sidebar_hidden);
+    view.set_panel_open(prefs.panel_open);
     let weak = ui.as_weak();
     view.on_save_pane_sizes(move || {
         if let Some(ui) = weak.upgrade() {
@@ -49,6 +64,8 @@ pub(super) fn bind(ui: &MainWindow, directory: &Path, import_legacy: bool) {
                 &PaneSizes {
                     sidebar: sanitize(view.get_sidebar_size()),
                     inspector: sanitize(view.get_inspector_size()),
+                    sidebar_hidden: view.get_sidebar_hidden(),
+                    panel_open: view.get_panel_open(),
                 },
             );
         }

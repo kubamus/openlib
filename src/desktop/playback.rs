@@ -27,11 +27,11 @@ use openlib::Backend;
 use serde_json::{Value, json};
 use slint::{ComponentHandle, DataTransfer, Image, ModelRc, Timer, TimerMode, VecModel, Weak};
 
-use super::{BeatSegment, Deck, MainWindow, QueueTrack, WaveBin};
+use super::{BeatSegment, Deck, MainWindow, QueueTrack, Theme, WaveBin, tint};
 use media_keys::MediaKeys;
 use native::NativePlayer;
 use precision::{Preferences, Scrub, Settings};
-use waveform_render::{DetailRender, DetailRenderer, DetailRequest, DetailWindow};
+use waveform_render::{DetailRender, DetailRenderer, DetailRequest, DetailWindow, MATCH_KEY};
 
 #[derive(Clone)]
 struct TrackSummary {
@@ -96,7 +96,7 @@ enum Update {
         generation: u64,
         details: Result<Value>,
         cover: Option<Arc<[u8]>>,
-        waveform: Option<Waveform>,
+        waveform: Result<Option<Waveform>>,
     },
     Saved {
         generation: u64,
@@ -113,8 +113,12 @@ struct Waveform {
 }
 
 impl Waveform {
-    fn read(backend: &Backend, id: &str) -> Option<Self> {
-        let waveform = backend.run("getWaveform", json!({"id": id})).ok()?;
+    /// `Ok(None)` if the track has none.
+    fn read(backend: &Backend, id: &str) -> Result<Option<Self>> {
+        Ok(Self::parse(&backend.run("getWaveform", json!({"id": id}))?))
+    }
+
+    fn parse(waveform: &Value) -> Option<Self> {
         let resolution = waveform["binsPerSecond"]
             .as_f64()
             .filter(|value| *value > 0.0)? as f32;
@@ -142,6 +146,7 @@ struct State {
     peaks: Arc<[f32]>,
     segments: Arc<[BeatSegment]>,
     waveform_changed: bool,
+    tint: tint::Tint,
     detail_window: (f64, f64, bool),
     detail_revision: u64,
     detail_pending: Option<DetailWindow>,
@@ -175,6 +180,7 @@ impl Default for State {
             peaks: Arc::default(),
             segments: Arc::default(),
             waveform_changed: false,
+            tint: tint::Tint::default(),
             detail_window: (0.0, 4.0, true),
             detail_revision: 0,
             detail_pending: None,
@@ -788,6 +794,18 @@ impl Playback {
         }
     }
 
+    /// The track on the deck. An audition borrows the player, so the track it
+    /// interrupted still counts and the audition does not.
+    pub(super) fn loaded_track_id(&self) -> Option<String> {
+        let state = self.0.state.try_borrow().ok()?;
+        let track = if state.auditioning {
+            &state.suspended.as_ref()?.track
+        } else {
+            &state.track
+        };
+        track["id"].as_str().map(str::to_owned)
+    }
+
     pub(super) fn set_preferred_track(&self, id: Option<String>) {
         self.0.state.borrow_mut().preferred_track = id;
     }
@@ -963,6 +981,20 @@ impl Playback {
         self.publish_queue();
     }
 
+    /// Reads the loaded track's audio data again if it is among the `analyzed` tracks.
+    pub(super) fn reload_waveform(&self, analyzed: &[String]) {
+        let mut state = self.0.state.borrow_mut();
+        if !analyzed.iter().any(|id| id == state.track_id()) {
+            return;
+        }
+        let (id, generation) = (state.track_id().to_owned(), state.generation);
+        state.loading_details = true;
+        drop(state);
+        if !self.send(Work::Inspect { id, generation }) {
+            self.0.state.borrow_mut().loading_details = false;
+        }
+    }
+
     pub(super) fn refresh(&self, track: &Value) {
         {
             let state = self.0.state.borrow();
@@ -979,6 +1011,11 @@ impl Playback {
                 return;
             }
         }
+        let reanalyzed = {
+            let state = self.0.state.borrow();
+            state.track["path"] == track["path"]
+                && state.track["waveformVersion"] != track["waveformVersion"]
+        };
         let (inspect, grid_changed) = {
             let mut state = self.0.state.borrow_mut();
             let grid_changed =
@@ -1005,6 +1042,9 @@ impl Playback {
             && !self.send(Work::Inspect { id, generation })
         {
             self.0.state.borrow_mut().loading_details = false;
+        }
+        if reanalyzed {
+            self.reload_waveform(&[track["id"].as_str().unwrap_or_default().to_owned()]);
         }
         if grid_changed {
             self.clear_phrase_timeline();
@@ -1262,8 +1302,11 @@ impl Playback {
                         state.track["waveformVersion"] = details["waveformVersion"].clone();
                     }
                 }
-                state.waveform_changed = state.waveform != waveform;
-                state.waveform = waveform;
+                // A failed read says nothing about what is already drawn.
+                if let Ok(waveform) = waveform {
+                    state.waveform_changed = state.waveform != waveform;
+                    state.waveform = waveform;
+                }
                 drop(state);
                 if let Some(ui) = self.0.ui.upgrade() {
                     let deck = ui.global::<Deck>();
@@ -1343,14 +1386,33 @@ impl Playback {
                 })
                 .unwrap_or_default();
             deck.set_bpm_label(bpm_label.into());
-            deck.set_key_label(state.track["key"].as_str().unwrap_or_default().into());
+            deck.set_key_label(
+                tint::key_code(state.track["key"].as_str().unwrap_or_default()).into(),
+            );
+            deck.set_tempo(
+                state.track["bpm"]
+                    .as_f64()
+                    .filter(|&bpm| bpm > 0.0)
+                    .map(|bpm| format!("{bpm:.1}"))
+                    .unwrap_or_default()
+                    .into(),
+            );
+            deck.set_key_name(
+                tint::key_name(state.track["key"].as_str().unwrap_or_default()).into(),
+            );
         } else {
             deck.set_track_id("".into());
             deck.set_title("".into());
             deck.set_artist("".into());
             deck.set_bpm_label("".into());
             deck.set_key_label("".into());
+            deck.set_tempo("".into());
+            deck.set_key_name("".into());
         }
+        let tint = tint::Tint::for_key(state.track["key"].as_str().unwrap_or_default());
+        tint.publish(&ui.global::<Theme>());
+        let recolored = state.tint != tint && state.preferences.palette == MATCH_KEY;
+        state.tint = tint;
         let duration = state.player.as_ref().map_or(0.0, |player| player.duration);
         deck.set_ready_for_cues(
             duration > 0.0 && !state.auditioning && state.track.get("path").is_some(),
@@ -1372,7 +1434,7 @@ impl Playback {
             state.segments = segments.into();
         }
         let waveform_changed = std::mem::take(&mut state.waveform_changed);
-        let render_changed = peaks_changed || segments_changed || waveform_changed;
+        let render_changed = peaks_changed || segments_changed || waveform_changed || recolored;
         if render_changed {
             state.detail_revision = state.detail_revision.wrapping_add(1);
             state.detail_pending = None;
@@ -1390,21 +1452,21 @@ impl Playback {
             return;
         };
         let state = self.0.state.borrow();
-        let duration = state.player.as_ref().map_or(0.0, |player| player.duration);
         let detail_bins = state
             .waveform
             .as_ref()
             .map_or(&[][..], |waveform| waveform.bins.as_ref());
-        let (played, unplayed) = waveform_render::render_overview_pair(
-            &state.peaks,
-            detail_bins,
-            duration,
-            &state.segments,
-            state.preferences.palette,
-        );
+        let palette = waveform_render::palette(state.preferences.palette, &state.tint);
+        let pair = |width, height| {
+            waveform_render::render_overview_pair(&state.peaks, detail_bins, palette, width, height)
+        };
         let deck = ui.global::<Deck>();
+        let (played, unplayed) = pair(2400, 148);
         deck.set_overview_played(played);
         deck.set_overview_unplayed(unplayed);
+        let (played, unplayed) = pair(640, 52);
+        deck.set_row_played(played);
+        deck.set_row_unplayed(unplayed);
     }
 
     pub(super) fn refresh_detail_image(&self) {
@@ -1449,7 +1511,7 @@ impl Playback {
             bins_per_second: detail_res,
             duration,
             segments: Arc::clone(&state.segments),
-            palette: state.preferences.palette,
+            palette: waveform_render::palette(state.preferences.palette, &state.tint),
         };
         state.detail_pending = self.0.detail_renderer.submit(request).then_some(window);
     }
@@ -1472,6 +1534,8 @@ impl Playback {
             deck.set_cover(Image::default());
             deck.set_overview_played(Image::default());
             deck.set_overview_unplayed(Image::default());
+            deck.set_row_played(Image::default());
+            deck.set_row_unplayed(Image::default());
             deck.set_detail_image(Image::default());
             deck.set_peaks(ModelRc::default());
             deck.set_detail_grid_labels(ModelRc::default());

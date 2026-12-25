@@ -1,0 +1,284 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, IconButton, VectorIcon } from "theme.slint";
+import { Workspace, NavigationRow } from "workspace-data.slint";
+import { Workflows } from "workflows.slint";
+
+// One row of the sidebar. Every row, whatever its section, looks and behaves the same.
+component SidebarRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <string> count;
+    in property <bool> alert;
+    in property <bool> active;
+    in property <bool> strong: true;
+    in property <length> indent;
+    out property <bool> hovered: hit.has-hover;
+    callback clicked;
+    height: 30px;
+    border-radius: Theme.radius-nav;
+    border-width: focus.has-focus && !root.by-mouse ? 2px : 0px;
+    border-color: Theme.focus;
+    background: root.active ? Theme.selection : hit.has-hover ? Theme.hover : transparent;
+    private property <bool> by-mouse;
+    forward-focus: focus;
+    accessible-role: button;
+    accessible-label: root.label + (root.count == "" ? "" : ", " + root.count);
+    accessible-action-default => { root.clicked(); }
+
+    focus := FocusScope {
+        x: 0px; width: 100%;
+        changed has-focus => { if (!self.has-focus) { root.by-mouse = false; } }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea { clicked => { root.by-mouse = true; root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 9px + root.indent;
+        padding-right: 9px;
+        spacing: 10px;
+        VectorIcon {
+            y: (parent.height - 15px) / 2;
+            size: 15px;
+            name: root.icon;
+            tint: root.active || hit.has-hover ? Theme.fg : Theme.muted;
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 20px;
+            text: root.label;
+            color: root.active || hit.has-hover ? Theme.fg : Theme.muted;
+            font-size: 13px;
+            font-weight: root.active ? 600 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.count != "" : Text {
+            text: root.count;
+            color: root.alert ? Theme.fg : Theme.faint;
+            font-size: 12px;
+            font-weight: root.alert ? 600 : 500;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component CollectionRow inherits Rectangle {
+    in property <NavigationRow> item;
+    in property <bool> favorite-entry;
+    private property <length> indent: min(root.item.depth, 4) * 14px;
+    height: 30px;
+    border-radius: Theme.radius-nav;
+
+    row := SidebarRow {
+        icon: root.item.id == "library" || root.item.id == "incoming" || root.item.id == "history" || root.item.id == "archive" ? root.item.id :
+            root.item.id == "last-import" ? "incoming" :
+            root.favorite-entry ? "star-filled" :
+            root.item.kind == "smart" ? "smart" : root.item.kind == "folder" ? "folder" : "playlist";
+        label: root.item.name;
+        count: root.item.count;
+        alert: root.item.alert;
+        indent: root.indent;
+        active: (root.item.selected && !Workflows.open && Workspace.shelf == "") || playlist-drop.has-drag || Workspace.file-drop-target == root.item.id;
+        clicked => { Workspace.navigate(root.item.id); }
+    }
+    if root.item.kind == "folder" : IconButton {
+        x: parent.width - 26px;
+        y: (parent.height - 22px) / 2;
+        width: 22px; height: 22px;
+        horizontal-padding: 0px;
+        icon: root.item.expanded ? "chevron-down" : "chevron-right";
+        icon-size: 10px;
+        quiet: true;
+        description: (root.item.expanded ? "Collapse " : "Expand ") + root.item.name;
+        clicked => { Workspace.expand(root.item.id); }
+    }
+    if root.item.kind != "" : ContextMenuArea {
+        Menu {
+            MenuItem { title: "Open"; activated => { Workspace.navigate(root.item.id); } }
+            MenuItem { title: "Rename / Settings…"; activated => { Workspace.playlist-command(root.item.id, "edit-playlist"); } }
+            if root.item.kind != "folder" : MenuItem { title: "Toggle Favorite"; activated => { Workspace.playlist-command(root.item.id, "favorite-playlist"); } }
+            if root.item.kind != "folder" : MenuItem { title: "Export Playlist…"; activated => { Workspace.playlist-command(root.item.id, "workflow:export"); } }
+            if root.item.kind != "folder" : MenuItem { title: "Compare Playlists…"; activated => { Workspace.playlist-command(root.item.id, "compare"); } }
+            if root.item.kind == "playlist" : MenuItem { title: "Sort / Reorder Tracks…"; activated => { Workspace.playlist-command(root.item.id, "sort-playlist"); } }
+            MenuSeparator {}
+            MenuItem { title: root.item.kind == "folder" ? "Delete Folder…" : "Delete Playlist…"; activated => { Workspace.playlist-command(root.item.id, "delete-playlist"); } }
+        }
+    }
+    playlist-drop := DropArea {
+        enabled: root.item.kind == "playlist" && !Workflows.open && !Workspace.busy;
+        can-drop(event) => { return Workspace.can-drop-on-playlist(event.data) ? DragAction.copy : DragAction.none; }
+        dropped(event) => {
+            Workspace.drop-on-playlist(root.item.id, event.data);
+            return DragAction.copy;
+        }
+    }
+}
+
+component SectionLabel inherits HorizontalLayout {
+    in property <string> text;
+    height: 44px;
+    padding-left: 9px;
+    padding-right: 2px;
+    padding-top: 17px;
+    padding-bottom: 3px;
+    Text { text: root.text; color: Theme.faint; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+}
+
+export component Sidebar inherits Rectangle {
+    background: Theme.sidebar;
+    clip: true;
+    in property <bool> can-leave;
+    in property <bool> can-go-forward;
+    callback hide();
+    callback leave();
+
+    // Finder drops are resolved from Rust with window coordinates, so the row
+    // pitch below has to match the 30 px rows, which touch.
+    public function hit-playlist(x: length, y: length) -> string {
+        if (x < scroll.absolute-position.x || x >= scroll.absolute-position.x + scroll.width ||
+            y < scroll.absolute-position.y || y >= scroll.absolute-position.y + scroll.height) { return ""; }
+        if (Workspace.favorites.length > 0) {
+            let fav-offset = y - favorite-rows.absolute-position.y;
+            if (fav-offset >= 0px) {
+                let fav-index = floor(fav-offset / 30px);
+                if (fav-index < Workspace.favorites.length) {
+                    let fav-item = Workspace.favorites[fav-index];
+                    return fav-item.kind == "playlist" ? fav-item.id : "";
+                }
+            }
+        }
+        let offset = y - playlist-rows.absolute-position.y;
+        if (offset < 0px) { return ""; }
+        let index = floor(offset / 30px);
+        if (index >= Workspace.playlists.length) { return ""; }
+        let item = Workspace.playlists[index];
+        return item.kind == "playlist" ? item.id : "";
+    }
+
+    VerticalLayout {
+        // Window controls live here; the empty part drags the window.
+        Rectangle {
+            height: 52px;
+            TouchArea {
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) { Workspace.drag-window(); }
+                }
+                double-clicked => { Workspace.toggle-maximize(); }
+            }
+            for step in [{ icon: "chevron-left", back: true }, { icon: "chevron-right", back: false }] : IconButton {
+                x: parent.width - (step.back ? 88px : 64px);
+                y: 11px;
+                width: 24px; height: 30px;
+                horizontal-padding: 0px;
+                icon: step.icon; icon-size: 14px;
+                quiet: true;
+                description: step.back ? "Back" : "Forward";
+                tooltip: step.back ? "Back  ⌘[" : "Forward  ⌘]";
+                enabled: step.back ? root.can-leave : root.can-go-forward;
+                clicked => { if (step.back) { root.leave(); } else { Workspace.go-forward(); } }
+            }
+            IconButton {
+                x: parent.width - self.width - 10px;
+                y: 11px;
+                width: 30px; height: 30px;
+                icon: "sidebar"; icon-size: 16px;
+                quiet: true;
+                description: "Hide sidebar";
+                tooltip: "Hide sidebar  ⌃⌘S";
+                clicked => { root.hide(); }
+            }
+        }
+        Rectangle {
+            height: 40px;
+            Rectangle {
+                x: 10px;
+                width: parent.width - 20px;
+                height: 30px;
+                y: 0px;
+                border-radius: Theme.radius;
+                background: go.has-hover ? Theme.surface-hi : Theme.surface;
+                animate background { duration: Theme.quick; easing: ease; }
+                accessible-role: button;
+                accessible-label: "Go to a playlist or command (Command K)";
+                accessible-action-default => { Workspace.command("commands"); }
+                HorizontalLayout {
+                    padding-left: 9px; padding-right: 9px; spacing: 9px;
+                    VectorIcon { name: "search"; size: 14px; tint: Theme.muted; y: (parent.height - 14px) / 2; }
+                    Text { text: "Go to anything"; color: Theme.muted; font-size: 13px; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
+                    Text { text: "⌘K"; color: Theme.faint; font-size: 12px; font-weight: 500; vertical-alignment: center; }
+                }
+                go := TouchArea { clicked => { Workspace.command("commands"); } }
+            }
+        }
+        scroll := ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            VerticalLayout {
+                width: scroll.visible-width;
+                padding-left: 10px; padding-right: 10px; padding-top: 2px; padding-bottom: 12px;
+                alignment: start;
+                for entry in Workspace.navigation : CollectionRow { item: entry; }
+
+                if Workspace.favorites.length > 0 : SectionLabel { text: "Favorites"; }
+                favorite-rows := VerticalLayout {
+                    for entry in Workspace.favorites : CollectionRow { item: entry; favorite-entry: true; }
+                }
+
+                SectionLabel {
+                    text: "Playlists";
+                    Rectangle { horizontal-stretch: 1; }
+                    IconButton {
+                        icon: "plus"; icon-size: 14px;
+                        description: "New playlist";
+                        tooltip: "New playlist  ⌘N";
+                        quiet: true;
+                        width: 24px; min-height: 24px; preferred-height: 24px; max-height: 24px;
+                        horizontal-padding: 0px;
+                        enabled: Workspace.ready;
+                        clicked => { Workspace.command("new-playlist"); }
+                    }
+                }
+                if Workspace.playlists.length == 0 : HorizontalLayout {
+                    padding-left: 9px;
+                    height: 24px;
+                    Text { text: "No playlists yet"; color: Theme.faint; font-size: 12.5px; vertical-alignment: center; }
+                }
+                playlist-rows := VerticalLayout {
+                    for entry in Workspace.playlists : CollectionRow { item: entry; }
+                }
+            }
+        }
+        // Tools never scroll away: every feature starts from one of these four rows or ⌘K.
+        Rectangle { height: 1px; background: Theme.line; }
+        VerticalLayout {
+            padding: 10px;
+            padding-bottom: 12px;
+            SidebarRow {
+                icon: "prepare"; label: "Prepare";
+                active: Workspace.shelf == "prepare";
+                clicked => { Workspace.open-shelf("prepare"); }
+            }
+            SidebarRow {
+                icon: "cleanup"; label: "Clean up";
+                count: Workspace.maintenance.length > 0 ? Workspace.maintenance[0].count : "";
+                alert: Workspace.maintenance.length > 0 && Workspace.maintenance[0].alert;
+                active: Workspace.shelf == "cleanup";
+                clicked => { Workspace.open-shelf("cleanup"); }
+            }
+            SidebarRow {
+                icon: "transfer"; label: "Import & export";
+                active: Workspace.shelf == "transfer";
+                clicked => { Workspace.open-shelf("transfer"); }
+            }
+            SidebarRow {
+                icon: "settings"; label: "Settings";
+                active: Workspace.shelf == "settings";
+                clicked => { Workspace.open-shelf("settings"); }
+            }
+        }
+    }
+    Rectangle { width: 1px; x: parent.width - 1px; background: Theme.line; }
+}

@@ -1,0 +1,80 @@
+import "fonts/DMSans.ttf";
+
+// See DESIGN.md. The interface has one colour: the musical key of the loaded track, which
+// the app publishes into the `key-` and `stage-` properties. Everything else is neutral.
+export global Theme {
+    out property <string> font-sans: "DM Sans";
+    // Only where digits change many times a second and must not jitter.
+    out property <string> font-mono: "Menlo";
+
+    // Surfaces. One continuous sheet: areas are separated by 1px lines, not by boxes.
+    out property <brush> base: #0b0c10;
+    out property <brush> sidebar: #0e0f14;
+    out property <brush> well: #08090c;
+    out property <brush> panel: #14151b;
+    out property <brush> over: #1a1c23;
+    out property <brush> scrim: #000000a6;
+
+    // Control fills. White at a low opacity, so they sit on any surface and on the stage.
+    out property <brush> surface: #ffffff0f;
+    out property <brush> surface-hi: #ffffff1a;
+    out property <brush> press: #ffffff26;
+    out property <brush> hover: #ffffff0a;
+    out property <brush> selection: #ffffff14;
+    out property <brush> stage-control: #ffffff17;
+    out property <brush> stage-control-hi: #ffffff24;
+
+    out property <brush> line: #ffffff12;
+    out property <brush> line-row: #ffffff0a;
+    out property <brush> line-hi: #ffffff1f;
+
+    // Text. `faint` is the quietest tone that may carry real text.
+    out property <brush> fg: #f2f2f6;
+    out property <brush> muted: #a4a6b3;
+    out property <brush> faint: #868894;
+    out property <brush> stage-text: #ffffffb8;
+
+    // White: primary actions and checked boxes.
+    out property <brush> accent: #f2f2f6;
+    out property <brush> accent-hi: #ffffff;
+    out property <brush> ink: #101116;
+    // Keyboard focus only.
+    out property <brush> focus: #ffffffa0;
+    out property <brush> field-focus: #ffffff40;
+
+    out property <brush> star: #e9bd6c;
+    out property <brush> star-off: #ffffff1c;
+    out property <brush> danger: #ff9c94;
+    out property <brush> danger-surface: #3a1f22;
+
+    // Marks drawn on a waveform or over cover art, where the surface below is a picture.
+    out property <color> mark: #ffffff;
+    out property <color> mark-text: #ffffffa8;
+    out property <color> mark-soft: #ffffff70;
+    out property <color> mark-ink: #0d0d12;
+    out property <color> art-scrim: #0b0c10c0;
+    out property <color> shadow: #00000090;
+
+    // The loaded track's key. The defaults are the no-key look.
+    in property <color> stage-top: #24262e;
+    in property <color> stage-mid: #12131b;
+    in property <color> stage-low: #0c0e15;
+    in property <color> key-line: #aeb1bb;
+    in property <color> key-text: #d4d7e2;
+    in property <color> key-fill: #a2a4ae33;
+    in property <color> key-row: #a2a4ae1c;
+    in property <color> key-ink: #c7cad5;
+
+    out property <length> radius: 7px;
+    out property <length> radius-nav: 6px;
+    out property <length> radius-art: 5px;
+    out property <length> radius-card: 10px;
+    out property <length> radius-sheet: 14px;
+
+    // The left and right margin of everything in the content column.
+    out property <length> gutter: 24px;
+
+    // Pointer-only motion. Keyboard-driven surfaces never animate.
+    out property <duration> quick: 110ms;
+    out property <duration> settle: 180ms;
+}

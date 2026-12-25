@@ -1,0 +1,416 @@
+import { ActionButton, IconButton, TipBody, StyledSlider, Theme, CoverArt } from "theme.slint";
+import { Workspace } from "workspace-data.slint";
+import { Deck, TrackDropZone, DeckSection } from "deck.slint";
+import { Waveform } from "waveform.slint";
+
+export enum StageSize { full, medium, compact }
+
+// Title and artist of the loaded track; a click shows it in the library.
+component NowPlaying inherits Rectangle {
+    in property <length> title-size;
+    in property <length> title-height;
+    in property <length> tracking;
+    in property <length> artist-size: 14px;
+    in property <length> gap: 2px;
+    in property <string> facts;
+    private property <bool> loaded: Deck.track-id != "";
+    private property <bool> inspectable: root.loaded && !Deck.auditioning;
+    private property <bool> by-mouse;
+    height: root.title-height + root.gap + 18px;
+    accessible-role: button;
+    accessible-label: "Show loaded track in the library";
+    accessible-enabled: root.inspectable;
+    accessible-action-default => { if (root.inspectable) { Workspace.command("inspect-playing"); } }
+    forward-focus: focus;
+    title-text := Text {
+        y: 0px;
+        width: parent.width; height: root.title-height;
+        text: root.loaded ? Deck.title : "Nothing loaded";
+        color: Theme.fg;
+        font-size: root.title-size;
+        font-weight: 650;
+        letter-spacing: root.tracking;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        y: root.title-height + root.gap;
+        width: parent.width; height: 18px;
+        text: !root.loaded ? "Double-click a track to play it" :
+            Deck.error ? Deck.message :
+            (Deck.auditioning ? "Preview · " : "") + Deck.artist + root.facts;
+        color: Deck.error ? Theme.danger : hit.has-hover ? Theme.fg : Theme.stage-text;
+        font-size: root.artist-size;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-live-region: Deck.error ? assertive : off;
+    }
+    if focus.has-focus && !root.by-mouse : Rectangle {
+        x: -8px; y: -4px; width: parent.width + 16px; height: parent.height + 8px;
+        border-radius: Theme.radius; border-width: 2px; border-color: Theme.focus;
+    }
+    focus := FocusScope {
+        enabled: root.inspectable;
+        changed has-focus => { if (!self.has-focus) { root.by-mouse = false; } }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { Workspace.command("inspect-playing"); return accept; }
+            return reject;
+        }
+    }
+    // Only the text is a target; the rest of the line drags the window.
+    hit := TouchArea {
+        width: min(parent.width, title-text.preferred-width);
+        enabled: root.inspectable;
+        mouse-cursor: pointer;
+        clicked => { root.by-mouse = true; Workspace.command("inspect-playing"); }
+        if root.inspectable : Tooltip { TipBody { text: "Show in the library  ⌘J"; } }
+    }
+}
+
+component StageButton inherits ActionButton {
+    icon-size: 13px;
+    background: self.pressed ? Theme.press : self.selected ? Theme.key-fill : self.hovered ? Theme.stage-control-hi : Theme.stage-control;
+}
+
+component Transport inherits HorizontalLayout {
+    in property <length> play-size: 44px;
+    in property <length> skip-size: 30px;
+    width: self.preferred-width;
+    spacing: 4px;
+    IconButton {
+        icon: "prev"; icon-size: 15px; icon-tint: Theme.stage-text;
+        description: "Previous track";
+        tooltip: "Previous track  ⌘⌥↑";
+        quiet: true;
+        width: root.skip-size; horizontal-padding: 0px;
+        y: (parent.height - self.height) / 2;
+        enabled: Deck.has-previous;
+        clicked => { Deck.step(-1); }
+    }
+    IconButton {
+        icon: Deck.playing ? "pause" : "play"; icon-size: root.play-size * 0.41;
+        description: Deck.playing ? "Pause" : "Play";
+        tooltip: Deck.playing ? "Pause  Space" : "Play  Space";
+        primary: true;
+        width: root.play-size;
+        min-height: root.play-size; preferred-height: root.play-size; max-height: root.play-size;
+        border-radius: root.play-size / 2;
+        horizontal-padding: 0px;
+        y: (parent.height - self.height) / 2;
+        enabled: Deck.track-id != "" || Deck.has-next;
+        clicked => { Deck.toggle(); }
+    }
+    IconButton {
+        icon: "next"; icon-size: 15px; icon-tint: Theme.stage-text;
+        description: "Next track";
+        tooltip: "Next track  ⌘⌥↓";
+        quiet: true;
+        width: root.skip-size; horizontal-padding: 0px;
+        y: (parent.height - self.height) / 2;
+        enabled: Deck.has-next;
+        clicked => { Deck.step(1); }
+    }
+}
+
+component Volume inherits HorizontalLayout {
+    in property <bool> slider;
+    spacing: 6px;
+    IconButton {
+        icon: Deck.volume <= 0.001 ? "volume-muted" : "volume"; icon-size: 16px; icon-tint: Theme.stage-text;
+        description: Deck.volume <= 0.001 ? "Unmute" : "Mute";
+        tooltip: self.description;
+        quiet: true;
+        width: 30px;
+        horizontal-padding: 0px;
+        y: (parent.height - self.height) / 2;
+        clicked => { Deck.toggle-mute(); }
+    }
+    if root.slider : StyledSlider {
+        width: 64px;
+        y: (parent.height - self.height) / 2;
+        label: "Volume";
+        tooltip: "Volume. Drag or scroll";
+        minimum: 0;
+        maximum: 1;
+        step: 0.01;
+        value: Deck.volume;
+        changed-value(value) => { Deck.adjust-volume(value); }
+    }
+}
+
+// Things that are only there while they are happening: a loop, a recorded set, a countdown.
+component Happening inherits HorizontalLayout {
+    in property <bool> brief;
+    spacing: 6px;
+    if Deck.looping : StageButton {
+        y: (parent.height - self.height) / 2;
+        icon: "loop"; label: root.brief ? "" : "Exit loop";
+        description: "Exit active loop";
+        tooltip: root.brief ? "Exit loop" : "";
+        selected: true; keyed: true;
+        clicked => { Deck.exit-loop(); }
+    }
+    if Workspace.session-count >= 0 : StageButton {
+        y: (parent.height - self.height) / 2;
+        icon: "record"; icon-tint: Theme.danger;
+        label: "\{Workspace.session-count}";
+        description: "Save the set being recorded, \{Workspace.session-count} tracks";
+        tooltip: "Recording a set. Click to save it";
+        clicked => { Workspace.command("set-session"); }
+    }
+    if Deck.phrase-status != "" && !root.brief : Text {
+        max-width: 220px;
+        text: Deck.phrase-status;
+        color: Theme.key-text;
+        font-size: 12.5px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if Deck.phrase-status != "" : StageButton {
+        y: (parent.height - self.height) / 2;
+        label: Deck.auditioning ? "Stop preview" : root.brief ? "Clear" : "Clear countdown";
+        description: Deck.auditioning ? "Stop preview" : "Clear countdown";
+        tooltip: root.brief ? Deck.phrase-status : "";
+        clicked => { Deck.clear-phrase-prep(); }
+    }
+}
+
+component Metric inherits Rectangle {
+    in property <bool> small;
+    in property <string> value;
+    in property <string> caption;
+    in property <brush> tone: Theme.fg;
+    in property <length> span: 100px;
+    width: root.span + (root.small ? 0px : 20px);
+    Rectangle { visible: !root.small; x: 20px; y: (parent.height - 52px) / 2; width: 1px; height: 52px; background: Theme.line-hi; }
+    Text {
+        x: root.small ? 6px : 41px; y: (parent.height - 52px) / 2;
+        width: parent.width - self.x; height: 34px;
+        text: root.value == "" ? "–" : root.value;
+        color: root.value == "" ? Theme.stage-text : root.tone;
+        font-size: root.small ? 22px : 30px;
+        font-weight: 650;
+        letter-spacing: root.small ? -0.5px : -0.9px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: root.small ? 6px : 41px; y: (parent.height - 52px) / 2 + 34px;
+        width: parent.width - self.x; height: 18px;
+        text: root.caption;
+        color: Theme.mark-text;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+component PrepareButton inherits StageButton {
+    in property <bool> brief;
+    callback prepare();
+    icon: "prepare";
+    label: root.brief ? "" : "Cues & grid";
+    description: Deck.preparation-open ? "Close track preparation" : "Prepare cues, beatgrid, and phrases";
+    tooltip: self.description;
+    enabled: Deck.track-id != "" && !Deck.auditioning;
+    clicked => { root.prepare(); }
+}
+
+component Stretch inherits Rectangle {
+    in property <float> start;
+    in property <float> end;
+    in property <float> position;
+    in property <length> total;
+    in property <string> label;
+    in property <color> tint;
+    callback jumped();
+    x: root.start * root.total;
+    y: 0px;
+    width: max(0px, (root.end - root.start) * root.total - 2px);
+    height: 3px;
+    border-radius: 1.5px;
+    background: root.tint.with-alpha(root.position >= root.start && root.position < root.end ? 1 : hit.has-hover ? 0.7 : 0.42);
+    accessible-role: button;
+    accessible-label: "Jump to " + root.label;
+    accessible-action-default => { root.jumped(); }
+    hit := TouchArea {
+        y: -5px; height: 15px;
+        mouse-cursor: pointer;
+        clicked => { root.jumped(); }
+        if root.label != "" : Tooltip { TipBody { text: root.label; } }
+    }
+}
+
+// Sections of the arrangement, or the stretches between cues when phrases are not analysed.
+component SectionStrip inherits Rectangle {
+    in property <float> position;
+    callback jumped(float);
+    height: 3px;
+    accessible-role: groupbox;
+    accessible-label: "Track sections";
+    for section in Deck.phrase-ready ? Deck.phrase-sections : [] : Stretch {
+        start: section.start / max(Deck.duration, 0.001); end: section.end / max(Deck.duration, 0.001);
+        label: section.label; tint: section.tint.brighter(0.9);
+        position: root.position / max(Deck.duration, 0.001);
+        total: root.width;
+        jumped => { root.jumped(section.start); }
+    }
+    if !Deck.phrase-ready : Rectangle {
+        for cue in Deck.markers : Stretch {
+            start: cue.start; end: cue.start + cue.room;
+            label: cue.label; tint: cue.color;
+            position: root.position / max(Deck.duration, 0.001);
+            total: root.width;
+            jumped => { root.jumped(cue.start * Deck.duration); }
+        }
+    }
+}
+
+// The loaded track. It stays in place in every view and takes its colours from the key.
+export component Stage inherits Rectangle {
+    in property <StageSize> size;
+    // The cue editor is open below, so the waveform shows the part it is zoomed to.
+    in property <bool> editing;
+    callback prepare();
+    callback seeked(float);
+    out property <bool> dragging <=> wave.dragging;
+    out property <float> playhead: wave.playhead;
+
+    private property <bool> loaded: Deck.track-id != "";
+    private property <bool> compact: root.size == StageSize.compact;
+    private property <bool> full: root.size == StageSize.full;
+    private property <bool> roomy: root.width >= 960px;
+    private property <length> art: root.full ? 96px : root.compact ? 40px : 72px;
+    private property <length> text-x: Theme.gutter + root.art + (root.compact ? 12px : 18px);
+    // Tempo and key move next to the artist when there is no room for the large numbers.
+    private property <string> facts: root.roomy && !root.compact ? "" :
+        (Deck.tempo != "" ? " · " + Deck.bpm-label : "") + (Deck.key-label != "" ? " · " + Deck.key-label : "");
+
+    height: root.full ? 252px : root.compact ? 64px : 204px;
+    clip: true;
+    background: @linear-gradient(180deg, Theme.stage-top 0%, Theme.stage-mid 58%, Theme.stage-low 100%);
+    accessible-role: groupbox;
+    accessible-label: "Loaded track";
+
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) { Workspace.drag-window(); }
+        }
+        double-clicked => { Workspace.toggle-maximize(); }
+    }
+    target := TrackDropZone {}
+
+    CoverArt {
+        x: Theme.gutter; y: root.compact ? 12px : 20px;
+        width: root.art; height: root.art;
+        cover: Deck.cover;
+        has-cover: Deck.cover.width > 0;
+        accessible-role: none;
+    }
+
+    if root.full : NowPlaying {
+        x: root.text-x; y: 20px;
+        width: max(60px, right.x - self.x - 18px);
+        title-size: 27px; title-height: 32px; tracking: -0.6px;
+        facts: root.facts;
+    }
+    if root.full : HorizontalLayout {
+        x: root.text-x; y: 86px;
+        width: self.preferred-width; height: 30px;
+        spacing: 6px;
+        StageButton {
+            icon: "plus"; label: root.width >= 760px ? "Add to playlist" : "";
+            description: "Add loaded track to a playlist";
+            tooltip: root.width >= 760px ? "" : "Add to playlist";
+            enabled: root.loaded && !Deck.auditioning;
+            clicked => { Workspace.mix-command(Deck.track-id, "add-to-playlist"); }
+        }
+        PrepareButton { brief: root.width < 760px; prepare => { root.prepare(); } }
+        Happening { brief: !root.roomy; }
+    }
+    if root.size == StageSize.medium : NowPlaying {
+        x: root.text-x; y: 33px;
+        width: max(60px, right.x - self.x - 18px);
+        title-size: root.width < 720px ? 18px : 22px; title-height: 26px; tracking: root.width < 720px ? -0.2px : -0.5px;
+        artist-size: root.width < 720px ? 13px : 14px;
+        facts: root.facts;
+    }
+    if root.compact : NowPlaying {
+        x: root.text-x; y: 13px;
+        width: compact-transport.x - self.x - 16px;
+        title-size: 14px; title-height: 20px; tracking: 0px; artist-size: 12px; gap: 0px;
+        facts: root.width < 900px ? root.facts : "";
+    }
+
+    right := HorizontalLayout {
+        visible: !root.compact;
+        x: root.width - Theme.gutter - self.width;
+        y: 20px;
+        width: self.preferred-width;
+        height: root.compact ? 40px : root.art;
+        spacing: root.width < 720px ? 8px : 14px;
+        if root.size == StageSize.medium : Happening { brief: true; }
+        if root.size == StageSize.medium && !root.editing : HorizontalLayout {
+            PrepareButton { y: (parent.height - self.height) / 2; brief: root.width < 1100px; prepare => { root.prepare(); } }
+        }
+        if !root.compact : Volume { slider: root.width >= 1040px; }
+        if !root.compact : Transport {}
+        if !root.compact : HorizontalLayout {
+            if root.roomy : Metric { value: Deck.tempo; caption: "BPM"; span: 104px; }
+            if root.roomy : Metric { value: Deck.key-label; caption: Deck.key-name != "" ? Deck.key-name : "Key"; tone: Theme.key-ink; }
+            Metric { small: root.width < 720px; span: self.small ? 62px : 100px; value: Deck.elapsed; caption: "of " + Deck.length; }
+        }
+    }
+
+    compact-transport := Transport {
+        visible: root.compact;
+        x: Theme.gutter + (root.width * 0.24).clamp(200px, 300px);
+        y: 12px; height: 40px;
+        play-size: 34px; skip-size: 26px;
+    }
+    compact-right := HorizontalLayout {
+        visible: root.compact;
+        x: root.width - Theme.gutter - self.width;
+        y: 12px; height: 40px;
+        width: self.preferred-width;
+        spacing: 12px;
+        if root.compact && root.loaded && root.width >= 900px : Text { text: Deck.tempo; color: Theme.fg; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+        if root.compact && root.loaded && root.width >= 900px : Text { text: Deck.key-label; color: Theme.key-ink; font-size: 14px; font-weight: 650; vertical-alignment: center; }
+        if root.compact && root.loaded : Text {
+            text: Deck.elapsed + (root.width >= 760px ? " / " + Deck.length : "");
+            color: Theme.stage-text; font-size: 12px; font-weight: 500; vertical-alignment: center;
+        }
+        if root.compact : Happening { brief: true; }
+        if root.compact : HorizontalLayout {
+            spacing: 6px;
+            Volume { slider: root.width >= 1100px; }
+            if root.loaded && !root.editing : PrepareButton { y: (parent.height - self.height) / 2; brief: root.width < 1100px; prepare => { root.prepare(); } }
+        }
+    }
+
+    wave := Waveform {
+        visible: root.loaded;
+        x: root.compact ? compact-transport.x + compact-transport.width + 18px : Theme.gutter;
+        y: root.full ? 136px : root.compact ? 12px : 110px;
+        width: max(1px, (root.compact ? compact-right.x - 16px : root.width - Theme.gutter) - self.x);
+        height: root.full ? 92px : root.compact ? 40px : 64px;
+        flags-height: root.full ? 18px : 0px;
+        precise: root.editing;
+        overview: true;
+        overview-start: Deck.view-start;
+        overview-span: root.editing ? Deck.view-span : 0;
+        seeked(time) => { root.seeked(time); }
+    }
+    if root.loaded && !root.compact && Deck.duration > 0 : SectionStrip {
+        x: Theme.gutter; y: root.full ? 234px : 184px;
+        width: root.width - 2 * Theme.gutter;
+        position: wave.playhead;
+        jumped(time) => { Deck.seek-seconds(time); root.seeked(time); }
+    }
+    if target.has-drag : Rectangle {
+        background: Theme.selection;
+        border-width: 2px; border-color: Theme.key-line;
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.key-fill; }
+}

@@ -1,0 +1,263 @@
+import { ScrollView, ListView } from "std-widgets.slint";
+import { ActionButton, IconButton, Theme, VectorIcon, UnderlineTab, KeyBadge, CoverArt } from "theme.slint";
+import { Workspace, MixRow } from "workspace-data.slint";
+import { TableLayout } from "table-layout.slint";
+import { Deck, QueueTrack, TrackDropZone } from "deck.slint";
+import { Inspector } from "editor.slint";
+
+component MixTrack inherits Rectangle {
+    in property <MixRow> entry;
+    private property <bool> active: hit.has-hover || play.hovered || add.hovered || focus.has-focus;
+    private property <bool> by-mouse;
+    height: 46px;
+    accessible-role: button;
+    accessible-label: "Play " + root.entry.title + ", " + root.entry.artist + ", " + root.entry.bpm + " BPM, " + root.entry.key;
+    accessible-action-default => { root.act("play"); }
+    forward-focus: focus;
+    function act(action: string) { Workspace.mix-command(root.entry.id, action); }
+
+    Rectangle {
+        x: -8px; y: 1px; width: parent.width + 16px; height: parent.height - 2px;
+        border-radius: Theme.radius;
+        background: hit.has-hover || play.hovered || add.hovered ? Theme.hover : transparent;
+        border-width: focus.has-focus && !root.by-mouse ? 2px : 0px;
+        border-color: Theme.focus;
+    }
+    ContextMenuArea {
+        Menu {
+            MenuItem { title: "Play"; activated => { root.act("play"); } }
+            MenuItem { title: "Load in deck"; activated => { root.act("load"); } }
+            MenuSeparator {}
+            MenuItem { title: "Play next"; activated => { root.act("play-next"); } }
+            MenuItem { title: "Add to queue"; activated => { root.act("queue"); } }
+            MenuItem { title: "Add to playlist…"; activated => { root.act("add-to-playlist"); } }
+            MenuSeparator {}
+            MenuItem { title: "Show in library"; activated => { root.act("show"); } }
+        }
+        focus := FocusScope {
+            changed has-focus => { if (!self.has-focus) { root.by-mouse = false; } }
+            key-pressed(event) => {
+                if (event.text == " " || event.text == Key.Return) { root.act("play"); return accept; }
+                return reject;
+            }
+        }
+        hit := TouchArea {
+            clicked => { root.by-mouse = true; focus.focus(); }
+            double-clicked => { root.act("play"); }
+        }
+        CoverArt { x: 0px; y: 6px; width: 34px; height: 34px; cover: root.entry.cover; has-cover: root.entry.has-cover; }
+        Text {
+            x: 45px; y: 6px; width: parent.width - 45px - 56px; height: 18px;
+            text: root.entry.title; color: Theme.fg; font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
+        }
+        Text {
+            x: 45px; y: 24px; width: parent.width - 45px - 56px; height: 16px;
+            text: root.entry.artist; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
+        }
+        Text {
+            visible: !root.active;
+            x: parent.width - 70px; y: 6px; width: 70px; height: 18px;
+            text: root.entry.bpm; color: Theme.fg; font-size: 14px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center;
+        }
+        Text {
+            visible: !root.active;
+            x: parent.width - 80px; y: 24px; width: 80px; height: 16px;
+            text: root.entry.delta; color: Theme.faint; font-size: 12px; horizontal-alignment: right; vertical-alignment: center;
+        }
+        play := IconButton {
+            x: 2px; y: 8px; width: 30px; height: 30px; horizontal-padding: 0px;
+            opacity: root.active ? 1 : 0;
+            icon: "play"; icon-size: 14px;
+            background: Theme.art-scrim;
+            description: "Play " + root.entry.title;
+            clicked => { root.act("play"); }
+        }
+        add := IconButton {
+            x: parent.width - 30px; y: 8px; width: 30px; height: 30px; horizontal-padding: 0px;
+            opacity: root.active ? 1 : 0;
+            icon: "queue"; icon-size: 15px;
+            description: "Add " + root.entry.title + " to the queue";
+            tooltip: "Add to queue";
+            clicked => { root.act("queue"); }
+        }
+    }
+}
+
+component MixesPanel inherits Rectangle {
+    if Workspace.mixes.length == 0 : VerticalLayout {
+        padding: 18px; padding-top: 24px;
+        spacing: 4px;
+        alignment: start;
+        Text { text: Workspace.mix-label == "" ? "Nothing to match yet" : "No matches"; color: Theme.fg; font-size: 13.5px; font-weight: 600; }
+        Text {
+            text: Workspace.mix-label != "" ? "No other track fits the key and tempo of " + Workspace.mix-title + "." :
+                Workspace.mix-title != "" ? Workspace.mix-title + " needs a BPM and a key. Analyze it to see what mixes with it." :
+                "Load or select a track to see what mixes with it.";
+            color: Theme.muted; font-size: 12.5px; wrap: word-wrap;
+        }
+    }
+    if Workspace.mixes.length > 0 : scroll := ScrollView {
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        VerticalLayout {
+            width: scroll.visible-width;
+            padding-left: 18px; padding-right: 18px; padding-top: 6px; padding-bottom: 18px;
+            alignment: start;
+            // Without a loaded track the matches follow the selection, so say for which one.
+            if Deck.track-id == "" || Deck.auditioning : Text {
+                height: 24px;
+                text: "After " + Workspace.mix-title;
+                color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
+            }
+            for row[index] in Workspace.mixes : VerticalLayout {
+                if row.heading != "" : Rectangle {
+                    height: index > 0 ? 42px : 34px;
+                    Text {
+                        y: parent.height - 30px; height: 30px; width: parent.width - 48px; x: 0px;
+                        text: row.heading; color: Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center;
+                    }
+                    KeyBadge { x: parent.width - self.width; y: parent.height - 26px; key: row.badge; tint: TableLayout.key-color(row.badge); }
+                }
+                MixTrack { entry: row; }
+            }
+        }
+    }
+}
+
+component QueueRow inherits Rectangle {
+    in property <QueueTrack> track;
+    in property <int> index;
+    private property <bool> active: hover.has-hover || grip.has-hover || play.hovered || up.hovered || down.hovered || remove.hovered;
+    height: 46px;
+    background: target.has-drag ? Theme.selection : root.active ? Theme.hover : transparent;
+    ContextMenuArea {
+        Menu {
+            MenuItem { title: "Play"; activated => { Deck.play-queued(root.index); } }
+            MenuItem { title: "Move up"; enabled: root.index > 0; activated => { Deck.move-queued(root.index, -1); } }
+            MenuItem { title: "Move down"; enabled: root.index + 1 < Deck.queue.length; activated => { Deck.move-queued(root.index, 1); } }
+            MenuItem { title: "Remove from queue"; activated => { Deck.remove-queued(root.index); } }
+        }
+        hover := TouchArea { double-clicked => { Deck.play-queued(root.index); } }
+        DragArea {
+            x: 12px; width: 24px;
+            allow-move: true;
+            data: Deck.queue-drag(root.track.id);
+            grip := TouchArea { mouse-cursor: grab; }
+            VectorIcon { visible: root.active; name: "grip"; size: 14px; tint: Theme.muted; x: 5px; y: (parent.height - 14px) / 2; }
+            Text {
+                visible: !root.active;
+                width: 100%; height: 100%;
+                text: root.index + 1; color: Theme.faint; font-size: 12px;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+        Text {
+            x: 42px; y: root.track.artist == "" ? 14px : 6px; width: parent.width - 42px - (root.active ? 118px : 18px); height: 18px;
+            text: root.track.title; color: Theme.fg; font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
+        }
+        Text {
+            x: 42px; y: 24px; width: parent.width - 42px - (root.active ? 118px : 18px); height: 16px;
+            text: root.track.artist; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
+        }
+        // Transparent instead of hidden, so assistive technology always finds them.
+        HorizontalLayout {
+            x: parent.width - 112px; y: 8px; width: 100px; height: 30px;
+            opacity: root.active ? 1 : 0;
+            play := IconButton { icon: "play"; icon-size: 12px; width: 25px; horizontal-padding: 0px; quiet: true; description: "Play \{root.track.title}"; clicked => { Deck.play-queued(root.index); } }
+            up := IconButton { icon: "arrow-up"; icon-size: 13px; width: 25px; horizontal-padding: 0px; quiet: true; description: "Move \{root.track.title} up"; enabled: root.index > 0; clicked => { Deck.move-queued(root.index, -1); } }
+            down := IconButton { icon: "arrow-down"; icon-size: 13px; width: 25px; horizontal-padding: 0px; quiet: true; description: "Move \{root.track.title} down"; enabled: root.index + 1 < Deck.queue.length; clicked => { Deck.move-queued(root.index, 1); } }
+            remove := IconButton { icon: "close"; icon-size: 13px; width: 25px; horizontal-padding: 0px; quiet: true; description: "Remove \{root.track.title} from queue"; tooltip: "Remove from queue"; clicked => { Deck.remove-queued(root.index); } }
+        }
+    }
+    target := DropArea {
+        can-drop(event) => { return Deck.can-drop-on-queue(root.track.id, event.data) ? DragAction.move : DragAction.none; }
+        dropped(event) => {
+            Deck.drop-on-queue(root.track.id, event.position.y > self.height / 2, event.data);
+            return DragAction.move;
+        }
+    }
+}
+
+component QueuePanel inherits Rectangle {
+    background: target.has-drag ? Theme.key-fill : transparent;
+    target := TrackDropZone { queue: true; }
+    if Deck.queue.length == 0 : VerticalLayout {
+        padding: 18px; padding-top: 24px;
+        spacing: 4px;
+        alignment: start;
+        Text { text: "The queue is empty"; color: Theme.fg; font-size: 13.5px; font-weight: 600; }
+        Text {
+            text: "Drag tracks here, or choose Add to queue from a track’s menu." +
+                (Deck.queue-source != "" ? " Playback continues from " + Deck.queue-source + "." : "");
+            color: Theme.muted; font-size: 12.5px; wrap: word-wrap;
+        }
+    }
+    if Deck.queue.length > 0 : Rectangle {
+        Text { x: 18px; y: 10px; height: 30px; text: "Up next"; color: Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+        ActionButton {
+            x: parent.width - self.width - 8px; y: 10px; width: self.preferred-width; height: 30px;
+            label: "Clear"; description: "Clear queue";
+            quiet: true; horizontal-padding: 10px;
+            clicked => { Deck.clear-queue(); }
+        }
+        ListView {
+            y: 44px; height: parent.height - 44px - (Deck.queue-source != "" ? 34px : 0px);
+            for track[index] in Deck.queue : QueueRow { track: track; index: index; }
+        }
+        if Deck.queue-source != "" : Rectangle {
+            y: parent.height - 34px; height: 34px;
+            Rectangle { y: 0px; height: 1px; background: Theme.line; }
+            Text {
+                x: 18px; width: parent.width - 36px; height: parent.height;
+                text: "Continues from " + Deck.queue-source;
+                color: Theme.faint; font-size: 12px; vertical-alignment: center; overflow: elide;
+            }
+        }
+    }
+}
+
+// What follows, what this track is, and what is lined up. `tab` is decided by the window.
+export component SidePanel inherits Rectangle {
+    in property <int> tab;
+    callback show(string);
+    callback hide();
+    background: Theme.base;
+    clip: true;
+    Rectangle {
+        height: 32px; y: 0px;
+        HorizontalLayout {
+            x: 18px; width: self.preferred-width;
+            spacing: 16px;
+            UnderlineTab { index: 0; text-size: 12.5px; label: "Mixes next"; active: root.tab == 0; chosen => { root.show("mixes"); } }
+            UnderlineTab { index: 1; text-size: 12.5px; label: "Details"; description: "Track details"; active: root.tab == 1; chosen => { root.show("details"); } }
+            queue-tab := UnderlineTab {
+                index: 2; text-size: 12.5px;
+                label: Deck.queue.length > 0 ? "Queue \{Deck.queue.length}" : "Queue";
+                description: Deck.queue.length > 0 ? "Queue, \{Deck.queue.length} tracks" : "Queue";
+                active: root.tab == 2;
+                chosen => { root.show("queue"); }
+            }
+        }
+        Rectangle {
+            x: 18px + queue-tab.x - 8px; width: queue-tab.width + 16px;
+            background: drop.has-drag ? Theme.key-fill : transparent;
+            drop := TrackDropZone { queue: true; }
+        }
+        IconButton {
+            x: parent.width - 34px; y: 3px; width: 26px; height: 26px;
+            horizontal-padding: 0px;
+            icon: "inspector"; icon-size: 15px; icon-tint: self.hovered ? Theme.fg : Theme.faint;
+            quiet: true;
+            description: "Hide panel"; tooltip: "Hide panel";
+            clicked => { root.hide(); }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+    }
+    Rectangle {
+        y: 32px; height: parent.height - 32px;
+        if root.tab == 0 : MixesPanel {}
+        if root.tab == 1 : Inspector { width: 100%; height: 100%; }
+        if root.tab == 2 : QueuePanel {}
+    }
+    Rectangle { x: 0px; width: 1px; background: Theme.line; }
+}

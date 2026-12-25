@@ -1,0 +1,253 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "tokens.slint";
+import { VectorIcon } from "icons.slint";
+
+// Single-line text input with an optional leading icon and a clear button.
+export component TextField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder-text;
+    in property <string> icon;
+    in property <bool> clearable;
+    in property <bool> enabled: true;
+    out property <bool> has-focus: input.has-focus;
+    callback edited(string);
+    callback accepted(string);
+    callback cleared();
+
+    public function select-all() { input.select-all(); }
+
+    min-width: 60px;
+    min-height: 30px;
+    preferred-height: 30px;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.field-focus : transparent;
+    background: hover.has-hover ? Theme.surface-hi : Theme.surface;
+    opacity: root.enabled ? 1.0 : 0.45;
+    forward-focus: input;
+    accessible-role: text-input;
+    accessible-enabled: root.enabled;
+    accessible-value <=> root.text;
+    accessible-placeholder-text: root.placeholder-text;
+    accessible-action-set-value(value) => { root.text = value; root.edited(value); }
+
+    hover := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+    if root.icon != "" : VectorIcon {
+        x: 10px;
+        y: (parent.height - self.height) / 2;
+        name: root.icon;
+        size: 14px;
+        tint: Theme.muted;
+    }
+    view := Rectangle {
+        x: root.icon != "" ? 32px : 10px;
+        width: max(1px, parent.width - self.x - (root.clearable && root.text != "" ? 28px : 9px));
+        clip: true;
+        Text {
+            width: 100%; height: 100%;
+            visible: root.text == "" && input.preedit-text == "";
+            text: root.placeholder-text;
+            color: root.icon != "" ? Theme.muted : Theme.faint;
+            font-size: 13px;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        ContextMenuArea {
+            enabled: root.enabled;
+            Menu {
+                MenuItem { title: "Undo"; activated => { input.undo(); } }
+                MenuItem { title: "Redo"; activated => { input.redo(); } }
+                MenuSeparator {}
+                MenuItem { title: "Cut"; activated => { input.cut(); } }
+                MenuItem { title: "Copy"; activated => { input.copy(); } }
+                MenuItem { title: "Paste"; activated => { input.paste(); } }
+                MenuItem { title: "Select All"; activated => { input.select-all(); } }
+            }
+            input := TextInput {
+                private property <length> shift;
+                x: min(0px, max(view.width - self.width, self.shift));
+                width: max(view.width, self.preferred-width + 2px);
+                height: 100%;
+                enabled: root.enabled;
+                single-line: true;
+                vertical-alignment: center;
+                color: Theme.fg;
+                font-size: 13px;
+                selection-background-color: #ffffff3c;
+                selection-foreground-color: #ffffff;
+                accessible-role: none;
+                // Keep the caret inside the visible part of long values.
+                cursor-position-changed(at) => {
+                    if (at.x + self.x < 0px) { self.shift = -at.x; }
+                    else if (at.x + self.x > view.width - 2px) { self.shift = view.width - 2px - at.x; }
+                }
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+            }
+        }
+    }
+    if root.clearable && root.text != "" : Rectangle {
+        x: parent.width - 25px;
+        y: (parent.height - 20px) / 2;
+        width: 20px; height: 20px;
+        border-radius: 10px;
+        background: clear.has-hover ? Theme.press : transparent;
+        accessible-role: button;
+        accessible-label: "Clear";
+        accessible-action-default => { root.text = ""; root.cleared(); }
+        VectorIcon { name: "close"; size: 10px; tint: Theme.muted; }
+        clear := TouchArea { clicked => { root.text = ""; root.cleared(); } }
+    }
+}
+
+// Pop-up button. `chosen` reports the pick; `current-index` stays bound to its
+// owner, so a reset from outside always shows up here.
+export component Select inherits Rectangle {
+    in property <[string]> model;
+    in property <int> current-index;
+    in property <bool> enabled: true;
+    in property <bool> active;
+    // Shown instead of the first option, which means "no filter".
+    in property <string> caption;
+    // As wide as its text, for toolbars.
+    in property <bool> fit;
+    in property <length> fit-limit: 170px;
+    private property <string> label: root.caption != "" && root.shown <= 0 ? root.caption : root.model[root.shown];
+    private property <bool> by-mouse;
+    out property <bool> has-focus: focus.has-focus || root.open;
+    callback chosen(int, string);
+
+    private property <int> shown: root.current-index;
+    private property <bool> open;
+    private property <int> candidate;
+    private property <length> popup-height: min(root.model.length, 9) * 28px + 10px;
+    changed current-index => { root.shown = root.current-index; }
+
+    function pick(index: int) {
+        popup.close();
+        if (index >= 0 && index < root.model.length) {
+            root.shown = index;
+            root.chosen(index, root.model[index]);
+        }
+    }
+    function expand() {
+        if (root.enabled && root.model.length > 0) {
+            root.candidate = root.shown;
+            popup.show();
+        }
+    }
+
+    min-width: root.fit ? min(caption-text.preferred-width + 43px, root.fit-limit) : 80px;
+    max-width: root.fit ? self.min-width : 10000px;
+    min-height: 30px;
+    preferred-height: 30px;
+    horizontal-stretch: root.fit ? 0 : 1;
+    vertical-stretch: 0;
+    border-radius: Theme.radius;
+    border-width: focus.has-focus && !root.open && !root.by-mouse ? 2px : 0px;
+    border-color: Theme.focus;
+    background: hit.pressed ? Theme.press : root.active ? Theme.press : hit.has-hover ? Theme.surface-hi : Theme.surface;
+    animate background { duration: Theme.quick; easing: ease; }
+    opacity: root.enabled ? 1.0 : 0.45;
+    forward-focus: focus;
+    accessible-role: combobox;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    accessible-value: root.model[root.shown];
+    accessible-action-expand => { root.expand(); }
+
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 12px; spacing: 7px;
+        caption-text := Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.label;
+            color: root.fit && !root.active ? Theme.muted : Theme.fg;
+            font-size: 12.5px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        VectorIcon { name: "chevron-down"; size: 12px; tint: root.fit && !root.active ? Theme.muted : Theme.fg; y: (parent.height - 12px) / 2; }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        changed has-focus => { if (!self.has-focus && !root.open) { root.by-mouse = false; } }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return || event.text == Key.DownArrow || event.text == Key.UpArrow) {
+                root.expand();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    hit := TouchArea { enabled: root.enabled; clicked => { root.by-mouse = true; focus.focus(); root.expand(); } }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: max(root.width, 150px);
+        height: root.popup-height;
+        close-policy: close-on-click-outside;
+        forward-focus: keys;
+        keys := FocusScope {
+            focus-changed-event => { root.open = self.has-focus; }
+            key-pressed(event) => {
+                if (event.text == Key.DownArrow) { root.candidate = min(root.candidate + 1, root.model.length - 1); return accept; }
+                if (event.text == Key.UpArrow) { root.candidate = max(root.candidate - 1, 0); return accept; }
+                if (event.text == Key.Return || event.text == " ") { root.pick(root.candidate); return accept; }
+                if (event.text == Key.Escape) { popup.close(); return accept; }
+                return reject;
+            }
+            Rectangle {
+                background: Theme.over;
+                border-width: 1px;
+                border-color: Theme.line-hi;
+                border-radius: Theme.radius-card;
+                clip: true;
+                ListView {
+                    x: 5px; y: 5px;
+                    width: parent.width - 10px;
+                    height: parent.height - 10px;
+                    content-y: -max(0, root.candidate - 8) * 28px;
+                    for option[index] in root.model : Rectangle {
+                        height: 28px;
+                        border-radius: Theme.radius-nav;
+                        background: index == root.candidate ? Theme.press : transparent;
+                        accessible-role: list-item;
+                        accessible-label: option;
+                        accessible-item-selected: index == root.shown;
+                        Text {
+                            x: 9px;
+                            width: parent.width - 34px;
+                            height: 100%;
+                            text: option;
+                            color: Theme.fg;
+                            font-size: 12.5px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if index == root.shown : VectorIcon {
+                            x: parent.width - 21px;
+                            y: (parent.height - 12px) / 2;
+                            name: "check"; size: 12px; tint: Theme.fg;
+                        }
+                        TouchArea {
+                            changed has-hover => { if (self.has-hover) { root.candidate = index; } }
+                            clicked => { root.pick(index); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

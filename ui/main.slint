@@ -1,22 +1,27 @@
-import { AboutSlint, ComboBox, LineEdit, ScrollView, Palette } from "std-widgets.slint";
-import { Theme, ActionButton, IconButton, Divider, Subtle, VectorIcon } from "theme.slint";
-import { Workspace, NavigationRow, CommandItem, MenuOption } from "workspace-data.slint";
+import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
+import { Theme, TipBody, ActionButton, IconButton, Subtle, VectorIcon, TextField, Select } from "theme.slint";
+import { Workspace, CommandItem, MenuOption } from "workspace-data.slint";
+import { Sidebar } from "sidebar.slint";
+import { Shelf } from "shelf.slint";
 import { TrackTable } from "track-table.slint";
 import { TableLayout, TrackColumnEditor } from "table-layout.slint";
 import { PaneHandle } from "pane-handle.slint";
-import { Inspector, EditOverlay } from "editor.slint";
-import { Deck, DeckBar } from "deck.slint";
+import { EditOverlay } from "editor.slint";
+import { Deck } from "deck.slint";
+import { Stage, StageSize } from "stage.slint";
+import { Preparation } from "preparation.slint";
+import { SidePanel } from "side-panel.slint";
 import { Workflows, WorkflowPanel } from "workflows.slint";
 import { SpectrogramState, SpectrogramOverlay, SpectrogramTick } from "spectrogram.slint";
 
-export { Workspace, TrackRow, NavigationRow, EditorField, MarkerRow, CommandItem, MenuOption, TagChipRow } from "workspace-data.slint";
+export { Theme } from "tokens.slint";
+export { Workspace, TrackRow, MixRow, NavigationRow, EditorField, MarkerRow, CommandItem, MenuOption, TagChipRow } from "workspace-data.slint";
 export { TableLayout, TrackColumn, ColumnOption } from "table-layout.slint";
 export { Deck, CueMark, CuePad, DeckPhrase, DeckSection, QueueTrack, WaveBin, BeatSegment, GridLabel, RulerTick } from "deck.slint";
 export { Workflows, WorkflowField, WorkflowMarker, WorkflowRow, WorkflowAction } from "workflows.slint";
 export { WorkflowPhraseMark } from "phrase-timeline.slint";
 export { SpectrogramState, SpectrogramTick } from "spectrogram.slint";
 
-// Exact legacy OpenLib vector mark (index.html:22-27)
 component BrandMark inherits Rectangle {
     width: 23px;
     height: 20px;
@@ -47,324 +52,16 @@ component BrandMark inherits Rectangle {
     }
 }
 
-component NavIcon inherits Rectangle {
-    in property <string> id;
-    in property <string> kind;
-    in property <bool> favorite-entry;
-    in property <brush> icon-color: Theme.muted;
-    width: 15px;
-    height: 15px;
-
-    if root.id == "library" : Path {
-        width: 15px; height: 15px; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.icon-color; stroke-width: 1.35px; fill: transparent;
-        commands: "M 8 2 A 6 6 0 1 0 8 14 A 6 6 0 1 0 8 2 Z M 8 6.5 A 1.5 1.5 0 1 0 8 9.5 A 1.5 1.5 0 1 0 8 6.5 Z";
-    }
-    if root.id == "incoming" : Path {
-        width: 15px; height: 15px; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.icon-color; stroke-width: 1.35px; fill: transparent;
-        commands: "M 8 2.5 L 8 9.5 M 5 7 L 8 10 L 11 7 M 2.5 11 L 2.5 13.5 L 13.5 13.5 L 13.5 11";
-    }
-    if root.id == "history" : Path {
-        width: 15px; height: 15px; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.icon-color; stroke-width: 1.35px; fill: transparent;
-        commands: "M 8 2.2 A 5.8 5.8 0 1 0 8 13.8 A 5.8 5.8 0 1 0 8 2.2 Z M 8 5 L 8 8.3 L 10.4 9.7";
-    }
-    if root.id == "archive" : Path {
-        width: 15px; height: 15px; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.icon-color; stroke-width: 1.35px; fill: transparent;
-        commands: "M 2.5 3 L 13.5 3 L 13.5 5.8 L 2.5 5.8 Z M 3.5 5.8 L 3.5 13 L 12.5 13 L 12.5 5.8 M 6.5 8.5 L 9.5 8.5";
-    }
-    if root.id == "missing" : Path {
-        width: 15px; height: 15px; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.icon-color; stroke-width: 1.35px; fill: transparent;
-        commands: "M 8 2.2 L 14 13 L 2 13 Z M 8 6 L 8 9.5 M 8 11.2 L 8 11.7";
-    }
-    if root.id == "duplicates" : Path {
-        width: 15px; height: 15px; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.icon-color; stroke-width: 1.35px; fill: transparent;
-        commands: "M 5.5 5.5 L 13 5.5 L 13 13 L 5.5 13 Z M 3 10.5 L 3 3 L 10.5 3";
-    }
-    if root.id != "library" && root.id != "incoming" && root.id != "history" && root.id != "archive" && root.id != "missing" && root.id != "duplicates" : VectorIcon {
-        size: 14px;
-        x: 0.5px; y: 0.5px;
-        name: root.favorite-entry ? "star-filled" : root.kind == "smart" ? "smart" : root.kind == "folder" ? "folder" : "playlist";
-        tint: root.icon-color;
-    }
-}
-
-component NavItem inherits Rectangle {
-    in property <NavigationRow> item;
-    in property <bool> favorite-entry;
-    private property <bool> is-active: (root.item.selected && !Workflows.open) || playlist-drop.has-drag || Workspace.file-drop-target == root.item.id;
-    height: 29px;
-    border-radius: 3px;
-    background: root.is-active ? Theme.selection : hit.has-hover ? Theme.hover : transparent;
-
-    // Subtle vertical tree indent guides for nested playlists
-    if root.item.depth > 0 : Rectangle {
-        x: (min(root.item.depth, 4) - 1) * 12px + 12px;
-        y: 0px;
-        width: 1px;
-        height: parent.height;
-        background: #ffffff14;
-    }
-
-    // Active left 2px accent bar (style.css:535-565)
-    if root.is-active : Rectangle {
-        x: 0px;
-        y: 5px;
-        width: 2px;
-        height: parent.height - 10px;
-        background: Theme.accent;
-    }
-
-    HorizontalLayout {
-        padding-left: min(root.item.depth, 4) * 12px + 8px;
-        padding-right: 8px;
-        spacing: 8px;
-
-        if root.item.kind == "folder" : IconButton {
-            icon: root.item.expanded ? "chevron-down" : "chevron-right";
-            icon-size: 11px;
-            description: (root.item.expanded ? "Collapse " : "Expand ") + root.item.name;
-            quiet: true;
-            width: 20px;
-            min-height: 24px; preferred-height: 24px; max-height: 24px;
-            horizontal-padding: 0px;
-            y: (parent.height - 24px) / 2;
-            clicked => { Workspace.expand(root.item.id); }
-        }
-        NavIcon {
-            y: (parent.height - 15px) / 2;
-            id: root.item.id;
-            kind: root.item.kind;
-            favorite-entry: root.favorite-entry;
-            icon-color: root.is-active ? Theme.accent : hit.has-hover ? Theme.fg : Theme.muted;
-        }
-        Text {
-            horizontal-stretch: 1;
-            min-width: 20px;
-            text: root.item.name;
-            color: root.is-active || hit.has-hover ? Theme.fg : Theme.muted;
-            font-size: 12.5px;
-            font-weight: root.is-active ? 600 : 480;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        if root.item.count != "" : Rectangle {
-            width: badge.preferred-width + (root.item.alert ? 12px : 4px);
-            height: 17px;
-            y: (parent.height - 17px) / 2;
-            border-radius: 8.5px;
-            background: root.item.alert ? #e2b77e33 : transparent;
-            badge := Text {
-                width: parent.width;
-                height: parent.height;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                text: root.item.count;
-                color: root.item.alert ? Theme.accent : Theme.faint;
-                font-size: 11.5px;
-                font-weight: root.item.alert ? 650 : 450;
-            }
-        }
-    }
-
-    hit := TouchArea {
-        x: root.item.kind == "folder" ? (min(root.item.depth, 4) * 12px + 30px) : 0px;
-        width: parent.width - self.x;
-        mouse-cursor: pointer;
-        accessible-role: button;
-        accessible-label: root.item.name + (root.item.count == "" ? "" : ", " + root.item.count);
-        accessible-action-default => {
-            if (root.item.id == "duplicates") { Workspace.command("workflow:duplicates"); }
-            else { Workspace.navigate(root.item.id); }
-        }
-        clicked => {
-            if (root.item.id == "duplicates") { Workspace.command("workflow:duplicates"); }
-            else { Workspace.navigate(root.item.id); }
-        }
-    }
-
-    if root.item.kind != "" : ContextMenuArea {
-        Menu {
-            MenuItem { title: "Open"; activated => { Workspace.navigate(root.item.id); } }
-            MenuItem { title: "Rename / Settings…"; activated => { Workspace.playlist-command(root.item.id, "edit-playlist"); } }
-            if root.item.kind != "folder" : MenuItem { title: "Toggle Favorite"; activated => { Workspace.playlist-command(root.item.id, "favorite-playlist"); } }
-            if root.item.kind != "folder" : MenuItem { title: "Export Playlist…"; activated => { Workspace.playlist-command(root.item.id, "workflow:export"); } }
-            if root.item.kind != "folder" : MenuItem { title: "Compare Playlists…"; activated => { Workspace.playlist-command(root.item.id, "compare"); } }
-            if root.item.kind == "playlist" : MenuItem { title: "Sort / Reorder Tracks…"; activated => { Workspace.playlist-command(root.item.id, "sort-playlist"); } }
-            MenuSeparator {}
-            MenuItem { title: root.item.kind == "folder" ? "Delete Folder…" : "Delete Playlist…"; activated => { Workspace.playlist-command(root.item.id, "delete-playlist"); } }
-        }
-    }
-    playlist-drop := DropArea {
-        enabled: root.item.kind == "playlist" && !Workflows.open && !Workspace.busy;
-        can-drop(event) => { return Workspace.can-drop-on-playlist(event.data) ? DragAction.copy : DragAction.none; }
-        dropped(event) => {
-            Workspace.drop-on-playlist(root.item.id, event.data);
-            return DragAction.copy;
-        }
-    }
-}
-
-component Sidebar inherits Rectangle {
-    in property <bool> compact;
-    width: root.compact ? 166px : 184px;
-    background: Theme.smoke;
-    clip: true;
-    public function hit-playlist(x: length, y: length) -> string {
-        if (x < scroll.absolute-position.x || x >= scroll.absolute-position.x + scroll.width ||
-            y < scroll.absolute-position.y || y >= scroll.absolute-position.y + scroll.height) { return ""; }
-        if (Workspace.favorites.length > 0) {
-            let fav-offset = y - favorite-rows.absolute-position.y;
-            if (fav-offset >= 0px) {
-                let fav-index = floor(fav-offset / 31px);
-                if (fav-index < Workspace.favorites.length && fav-offset - fav-index * 31px < 29px) {
-                    let fav-item = Workspace.favorites[fav-index];
-                    return fav-item.kind == "playlist" ? fav-item.id : "";
-                }
-            }
-        }
-        let offset = y - playlist-rows.absolute-position.y;
-        if (offset < 0px) { return ""; }
-        let index = floor(offset / 31px);
-        if (index >= Workspace.playlists.length || offset - index * 31px >= 29px) { return ""; }
-        let item = Workspace.playlists[index];
-        return item.kind == "playlist" ? item.id : "";
-    }
-    VerticalLayout {
-        spacing: 0px;
-        scroll := ScrollView {
-            vertical-stretch: 1;
-            horizontal-scrollbar-policy: always-off;
-            content-width: self.visible-width;
-            VerticalLayout {
-                width: scroll.visible-width;
-                padding-left: 7px; padding-right: 7px; padding-top: 12px; padding-bottom: 12px;
-                alignment: start;
-                spacing: 2px;
-
-                HorizontalLayout {
-                    padding-left: 9px;
-                    height: 20px;
-                    Text { text: "Library"; color: Theme.faint; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                }
-                for entry in Workspace.navigation : NavItem { width: parent.width - 14px; item: entry; }
-
-                if Workspace.favorites.length > 0 : Rectangle { height: 12px; }
-                if Workspace.favorites.length > 0 : HorizontalLayout {
-                    padding-left: 9px;
-                    height: 20px;
-                    Text { text: "Favorites"; color: Theme.faint; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                }
-                favorite-rows := VerticalLayout {
-                    width: parent.width - 14px;
-                    spacing: 2px;
-                    for entry in Workspace.favorites : NavItem { width: parent.width; item: entry; favorite-entry: true; }
-                }
-
-                Rectangle { height: 12px; }
-                HorizontalLayout {
-                    padding-left: 9px; padding-right: 2px;
-                    height: 22px;
-                    Text { text: "Playlists"; color: Theme.faint; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                    Rectangle { horizontal-stretch: 1; }
-                    IconButton {
-                        icon: "plus"; icon-size: 12px;
-                        description: "New playlist";
-                        tooltip: "New playlist  ⌘N";
-                        quiet: true; width: 22px; min-height: 22px; preferred-height: 22px; max-height: 22px;
-                        horizontal-padding: 0px;
-                        enabled: Workspace.ready;
-                        clicked => { Workspace.command("new-playlist"); }
-                    }
-                }
-                if Workspace.playlists.length == 0 : HorizontalLayout {
-                    padding-left: 10px;
-                    height: 24px;
-                    Text { text: "No playlists yet"; color: Theme.faint; font-size: 12px; vertical-alignment: center; }
-                }
-                playlist-rows := VerticalLayout {
-                    width: parent.width - 14px;
-                    spacing: 2px;
-                    for entry in Workspace.playlists : NavItem { width: parent.width; item: entry; }
-                }
-
-                if Workspace.maintenance.length > 0 : Rectangle { height: 12px; }
-                if Workspace.maintenance.length > 0 : HorizontalLayout {
-                    padding-left: 9px;
-                    height: 20px;
-                    Text { text: "Maintenance"; color: Theme.faint; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                }
-                for entry in Workspace.maintenance : NavItem { width: parent.width - 14px; item: entry; }
-            }
-        }
-        Divider {}
-        VerticalLayout {
-            vertical-stretch: 0;
-            padding-left: 8px; padding-right: 8px; padding-top: 6px; padding-bottom: 7px;
-            spacing: 2px;
-            // Watch folder utility button with live status dot (style.css:643-684)
-            Rectangle {
-                height: 26px;
-                border-radius: 3px;
-                background: watch-hit.has-hover ? Theme.hover : transparent;
-                accessible-role: button;
-                accessible-label: Workspace.watch-label;
-                accessible-action-default => { Workspace.command("workflow:watch"); }
-                HorizontalLayout {
-                    padding-left: 8px; padding-right: 6px; spacing: 7px;
-                    Rectangle {
-                        width: 6px; height: 6px;
-                        y: (parent.height - 6px) / 2;
-                        border-radius: 3px;
-                        background: Workspace.watch-error ? Theme.danger : Workspace.watch-active ? Theme.accent : Theme.faint;
-                    }
-                    Text {
-                        text: Workspace.watch-label;
-                        color: Workspace.watch-error ? Theme.danger : watch-hit.has-hover ? Theme.fg : Theme.muted;
-                        font-size: 11.5px;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                        overflow: elide;
-                    }
-                }
-                watch-hit := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { Workspace.command("workflow:watch"); }
-                }
-            }
-            HorizontalLayout {
-                spacing: 4px;
-                ActionButton {
-                    label: "Tools"; quiet: true;
-                    tooltip: "Library tools (import, export, duplicates, cues, recipes)";
-                    min-height: 24px; preferred-height: 24px; max-height: 24px;
-                    horizontal-padding: 8px; text-size: 11.5px;
-                    clicked => { Workspace.command("workflow:tools"); }
-                }
-                ActionButton {
-                    label: "Settings"; quiet: true;
-                    tooltip: "Settings  ⌘,";
-                    min-height: 24px; preferred-height: 24px; max-height: 24px;
-                    horizontal-padding: 8px; text-size: 11.5px;
-                    clicked => { Workspace.command("workflow:settings"); }
-                }
-            }
-        }
-    }
-    Rectangle { width: 1px; x: parent.width - 1px; background: Theme.line; }
-}
-
 component ActivityPopover inherits Rectangle {
     width: 390px;
     height: min(content.preferred-height, 440px);
-    border-radius: 10px;
+    border-radius: Theme.radius-sheet;
     border-width: 1px;
-    border-color: Theme.line;
-    background: Theme.panel;
+    border-color: Theme.line-hi;
+    background: Theme.over;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: Theme.shadow;
+    drop-shadow-offset-y: 8px;
     accessible-role: groupbox;
     accessible-label: "Library activity";
 
@@ -375,7 +72,7 @@ component ActivityPopover inherits Rectangle {
 
         HorizontalLayout {
             spacing: 8px;
-            Text { text: "Library activity"; color: Theme.fg; font-size: 15px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: "Background analysis"; color: Theme.fg; font-size: 15px; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; }
             IconButton {
                 icon: "close"; icon-size: 12px;
                 description: "Close library activity"; quiet: true;
@@ -384,7 +81,6 @@ component ActivityPopover inherits Rectangle {
                 clicked => { Workspace.activity-open = false; }
             }
         }
-        Divider {}
 
         // Live status + pending count
         Subtle {
@@ -435,10 +131,9 @@ component ActivityPopover inherits Rectangle {
             }
         }
 
-        if Workspace.activity-failures.length > 0 : Divider {}
         if Workspace.activity-failures.length > 0 : Subtle {
             text: "Recent issues (\{Workspace.activity-failures.length})";
-            font-size: 11px;
+            font-size: 12px;
             font-weight: 700;
         }
         if Workspace.activity-failures.length > 0 : ScrollView {
@@ -449,7 +144,7 @@ component ActivityPopover inherits Rectangle {
                 spacing: 4px;
                 for issue[index] in Workspace.activity-failures : Rectangle {
                     min-height: 32px;
-                    border-radius: 5px;
+                    border-radius: Theme.radius-art;
                     background: Theme.surface;
                     HorizontalLayout {
                         padding-left: 8px; padding-right: 6px; spacing: 6px;
@@ -457,7 +152,7 @@ component ActivityPopover inherits Rectangle {
                             horizontal-stretch: 1; min-width: 0px;
                             text: issue;
                             color: Theme.danger;
-                            font-size: 11px;
+                            font-size: 12px;
                             vertical-alignment: center;
                             overflow: elide;
                         }
@@ -479,8 +174,8 @@ component AnchoredMenu inherits Rectangle {
     in property <length> viewport-width;
     in property <length> viewport-height;
     private property <int> active-index: 0;
-    private property <length> panel-width: 236px;
-    private property <length> panel-height: min(menu-list.preferred-height + 12px, 340px);
+    private property <length> panel-width: 244px;
+    private property <length> panel-height: min(menu-list.preferred-height + 12px, 420px);
     private property <length> preferred-x: Workspace.menu-align-end ? (Workspace.menu-anchor-x - self.panel-width) : Workspace.menu-anchor-x;
     private property <bool> flip-up: Workspace.menu-anchor-y + self.panel-height > root.viewport-height - 12px;
     private property <length> preferred-y: self.flip-up ? (Workspace.menu-anchor-y - self.panel-height - 34px) : Workspace.menu-anchor-y;
@@ -518,12 +213,12 @@ component AnchoredMenu inherits Rectangle {
             y: clamp(root.preferred-y, 8px, max(8px, root.viewport-height - self.height - 8px));
             width: root.panel-width;
             height: root.panel-height;
-            border-radius: 7px;
+            border-radius: Theme.radius-card;
             border-width: 1px;
             border-color: Theme.line-hi;
             background: Theme.over;
             drop-shadow-blur: 18px;
-            drop-shadow-color: #00000080;
+            drop-shadow-color: Theme.shadow;
             drop-shadow-offset-y: 6px;
             TouchArea {}
             ScrollView {
@@ -539,9 +234,9 @@ component AnchoredMenu inherits Rectangle {
                     spacing: 2px;
                     for option[index] in Workspace.menu-items : Rectangle {
                         height: 29px;
-                        border-radius: 4px;
+                        border-radius: Theme.radius;
                         background: item-hit.has-hover || index == root.active-index ?
-                            (option.danger ? #ff6e6426 : Theme.selection) : transparent;
+                            (option.danger ? #ff6e6426 : Theme.press) : transparent;
                         accessible-role: button;
                         accessible-label: option.label;
                         accessible-action-default => { Workspace.choose-menu-option(index); }
@@ -552,13 +247,12 @@ component AnchoredMenu inherits Rectangle {
                             text: option.label;
                             color: option.danger ? Theme.danger :
                                 item-hit.has-hover || index == root.active-index ? Theme.fg : Theme.fg.transparentize(0.1);
-                            font-size: 12.5px;
-                            font-weight: item-hit.has-hover || index == root.active-index ? 550 : 480;
+                            font-size: 13px;
+                            font-weight: 500;
                             vertical-alignment: center;
                             overflow: elide;
                         }
                         item-hit := TouchArea {
-                            mouse-cursor: pointer;
                             changed has-hover => { if (self.has-hover) { root.active-index = index; } }
                             clicked => { Workspace.choose-menu-option(index); }
                         }
@@ -569,10 +263,21 @@ component AnchoredMenu inherits Rectangle {
     }
 }
 
+// Fades and lifts a pointer-opened surface into place. Interruptible and short.
+component Arrive inherits Rectangle {
+    in property <length> from: 4px;
+    private property <float> shown: 0;
+    init => { self.shown = 1; }
+    animate shown { duration: Theme.settle; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+    opacity: root.shown;
+    y: (1 - root.shown) * root.from;
+    @children
+}
+
 export component MainWindow inherits Window {
     title: "OpenLib";
-    preferred-width: 1340px;
-    preferred-height: 840px;
+    preferred-width: 1360px;
+    preferred-height: 860px;
     min-width: 820px;
     min-height: 620px;
     background: Theme.base;
@@ -581,26 +286,60 @@ export component MainWindow inherits Window {
     forward-focus: app-focus;
     init => { Palette.color-scheme = ColorScheme.dark; }
 
-    private property <bool> compact: self.width < 1050px;
-    private property <bool> docked-inspector: Workspace.inspector-open && !Workflows.open && !root.compact;
-    private property <length> max-sidebar-width: max(150px, min(316px, root.width - (root.docked-inspector ? 660px : 400px)));
-    private property <length> sidebar-width: (Workspace.sidebar-size > 0 ? Workspace.sidebar-size * 1px : root.compact ? 166px : 184px).clamp(150px, root.max-sidebar-width);
-    private property <length> max-inspector-width: max(260px, min(420px, root.width - root.sidebar-width - 400px));
-    private property <length> inspector-width: (Workspace.inspector-size > 0 ? Workspace.inspector-size * 1px : 280px).clamp(260px, root.max-inspector-width);
+    private property <bool> tools-open: Workflows.open || Workspace.shelf != "";
+    private property <bool> loaded: Deck.track-id != "";
+    private property <bool> editing: Deck.preparation-open && root.loaded && !root.tools-open;
+    private property <length> max-sidebar-width: max(180px, min(316px, root.width - 560px));
+    private property <length> sidebar-width: Workspace.sidebar-hidden ? 0px :
+        (Workspace.sidebar-size > 0 ? Workspace.sidebar-size * 1px : 212px).clamp(180px, root.max-sidebar-width);
+    private property <length> content-width: root.width - root.sidebar-width;
+
+    // The right panel. It docks beside the table while both fit; otherwise it slides over it.
+    private property <bool> docks: root.content-width >= 892px;
+    private property <int> panel-tab: Deck.queue-open ? 2 : Workspace.inspector-open ? 1 : 0;
+    private property <bool> panel-shown: !root.tools-open && (root.panel-tab > 0 || Workspace.mixes-open || (root.docks && Workspace.panel-open && !root.editing));
+    private property <bool> panel-docked: root.panel-shown && root.docks;
+    private property <length> max-panel-width: max(270px, min(420px, root.content-width - 604px));
+    private property <length> panel-width: (Workspace.inspector-size > 0 ? Workspace.inspector-size * 1px : 288px).clamp(270px, root.max-panel-width);
+    changed docks => { Workspace.mixes-open = false; }
+
+    // What is above the table gives way before the table drops below five rows.
+    private property <length> strip-height: Workspace.sidebar-hidden ? 36px : 0px;
+    private property <length> below-strip: root.height - root.strip-height;
+    private property <bool> filter-row: !root.tools-open && (!root.editing || root.find-open);
+    private property <bool> view-row: root.has-view-actions && !root.tools-open && !root.editing;
+    private property <length> rows-height: (root.filter-row ? 50px : 0px) + (root.view-row ? 42px : 0px) + 32px;
+    private property <length> plot-extra: Deck.phrase-ready ? 32px : 0px;
+    private property <length> table-under-full: root.below-strip - 252px - root.rows-height;
+    private property <length> table-under-medium: root.below-strip - 204px - root.rows-height - (root.editing ? 303px + root.plot-extra : 0px);
+    private property <StageSize> stage-size: !root.loaded || root.tools-open ? StageSize.compact :
+        !root.editing && root.table-under-full >= 336px ? StageSize.full :
+        root.table-under-medium >= 240px ? StageSize.medium : StageSize.compact;
+    private property <length> plot-height: root.stage-size == StageSize.medium ? 176px + root.plot-extra :
+        clamp(root.below-strip - 64px - 127px - root.rows-height - 240px, 132px + root.plot-extra, 176px + root.plot-extra);
+    // Search and filters fold away while cues are edited, until someone asks for them.
+    private property <bool> find-open;
+    changed editing => { root.find-open = false; table.reveal-cursor(); }
+    changed stage-size => { table.reveal-cursor(); }
+
+    private property <length> notice-area: root.tools-open ? root.content-width : workspace.width;
     private property <bool> editor-open: Workspace.form-title != "";
     private property <bool> about-open;
-    private property <bool> text-input-focused: search.has-focus || Workspace.inspector-text-focused || Deck.entry-focused;
+    private property <bool> text-input-focused: search.has-focus || Workspace.inspector-text-focused || (root.editing && Deck.entry-focused);
     private property <bool> modal-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Workspace.menu-open;
     private property <bool> can-run-menu: !root.modal-open && !Workspace.busy;
-    private property <bool> multi-bar-open: !Workflows.open && (Workspace.selection-count > 1 || Workspace.hidden-selection-count > 0);
-    private property <length> table-pane-width: max(200px, root.width - root.sidebar-width - (root.docked-inspector ? root.inspector-width : 0px));
-    private property <bool> show-clear-filters: Workspace.query != "" || Workspace.filters-active;
-    private property <length> search-field-width: root.table-pane-width >= 680px ? 196px : root.table-pane-width >= 540px ? 156px : root.table-pane-width >= 460px ? 124px : 100px;
-    private property <length> toolbar-reserved: 284px + root.search-field-width + (Workspace.active-filter-count > 0 ? 18px : 0px) + (root.show-clear-filters ? (root.table-pane-width < 520px ? 58px : 96px) : 0px);
-    private property <bool> show-genre-filter: Workspace.genre-options.length > 1 && root.table-pane-width >= root.toolbar-reserved + 124px;
-    private property <bool> show-tag-filter: Workspace.tag-options.length > 1 && root.table-pane-width >= root.toolbar-reserved + (root.show-genre-filter ? 236px : 112px);
-    private property <bool> show-prep-filter: root.table-pane-width >= root.toolbar-reserved + (root.show-genre-filter ? 124px : 0px) + (root.show-tag-filter ? 112px : 0px) + 148px;
-    private property <bool> show-smart-from-filter: Workspace.filters-active && root.table-pane-width >= root.toolbar-reserved + (root.show-genre-filter ? 124px : 0px) + (root.show-tag-filter ? 112px : 0px) + (root.show-prep-filter ? 148px : 0px) + 124px;
+    private property <bool> multi-bar-open: !root.tools-open && (Workspace.selection-count > 1 || Workspace.hidden-selection-count > 0);
+    private property <bool> own-filters: Workspace.active-filter-count > (Workspace.mix-filter-label != "" ? 1 : 0);
+    private property <bool> has-view-actions: Workspace.is-playlist || Workspace.view == "missing" || Workspace.view == "incoming" || Workspace.view == "history" || Workspace.view == "archive" || Workspace.view == "last-import";
+    private property <bool> can-leave: !Workflows.busy && (Workspace.can-go-back || root.tools-open);
+    private property <string> deck-track: Deck.auditioning ? "" : Deck.track-id;
+    changed deck-track => { Workspace.refresh-mixes(); }
+
+    // The control that opened or closed a tool page is gone with it, so give the keyboard
+    // somewhere to stand; otherwise Escape stops working.
+    private property <string> tool-page: Workspace.shelf + (Workflows.open ? "/open" : "");
+    changed tool-page => { if (root.tools-open && !root.modal-open) { background-focus.focus(); } }
+
     public function reset-table() { table.reset-scroll(); }
     public function focus-table() { table.activate(); }
     public function reveal-cursor() { table.reveal-cursor(); }
@@ -610,9 +349,36 @@ export component MainWindow inherits Window {
     public function file-drop-destination(x: float, y: float) -> string {
         if (!root.file-drop-enabled()) { return ""; }
         if (x * 1px < root.sidebar-width) { return sidebar.hit-playlist(x * 1px, y * 1px); }
-        return Workspace.manual-playlist ? Workspace.view : "";
+        return Workspace.manual-playlist && Workspace.shelf == "" ? Workspace.view : "";
     }
     public function focus-editor() { overlay.activate(); }
+
+    function toggle-sidebar() {
+        Workspace.sidebar-hidden = !Workspace.sidebar-hidden;
+        Workspace.align-window-buttons();
+        Workspace.save-pane-sizes();
+    }
+    function find() {
+        root.find-open = true;
+        search.focus();
+        search.select-all();
+    }
+    function toggle-preparation() {
+        Workspace.mixes-open = false;
+        if (root.tools-open) {
+            if (Workflows.busy) { return; }
+            Workspace.command("leave-tools");
+            if (Deck.preparation-open) { return; }
+        }
+        Deck.toggle-preparation();
+    }
+    function toggle-panel() { Workspace.command(!root.panel-shown ? "panel:mixes" : root.panel-docked ? "panel:hide" : "panel:dismiss"); }
+    // One way back: a tool returns to its shelf, a shelf to the library, a view to the previous view.
+    function leave() {
+        if (Workflows.open) { if (!Workflows.busy) { Workflows.close(); table.activate(); } }
+        else if (Workspace.shelf != "") { Workspace.shelf = ""; table.activate(); }
+        else if (Workspace.can-go-back) { Workspace.go-back(); }
+    }
 
     MenuBar {
         Menu {
@@ -631,14 +397,14 @@ export component MainWindow inherits Window {
         Menu {
             title: "Edit";
             MenuItem { title: "Undo Library Change"; shortcut: @keys(Control + Z); enabled: root.can-run-menu && !root.text-input-focused && Workspace.can-undo; activated => { Workspace.command("undo"); } }
-            MenuItem { title: "Select All"; shortcut: @keys(Control + A); enabled: root.can-run-menu && !root.text-input-focused && !Workflows.open; activated => { Workspace.command("select-all"); } }
+            MenuItem { title: "Select All"; shortcut: @keys(Control + A); enabled: root.can-run-menu && !root.text-input-focused && !root.tools-open; activated => { Workspace.command("select-all"); } }
             MenuSeparator {}
             MenuItem { title: "Filter Tracks…"; enabled: root.can-run-menu && !Workflows.open; activated => { Workspace.command("filters"); } }
             MenuItem { title: "Manage Tags…"; enabled: root.can-run-menu; activated => { Workspace.command("manage-tags"); } }
         }
         Menu {
             title: "Track";
-            MenuItem { title: "Toggle Track Details"; shortcut: @keys(Control + I); enabled: root.can-run-menu && !Workflows.open; activated => { Workspace.command(Workspace.inspector-open ? "close-inspector" : "inspect"); } }
+            MenuItem { title: "Toggle Track Details"; shortcut: @keys(Control + I); enabled: root.can-run-menu && !Workflows.busy; activated => { Workspace.command(root.panel-shown && root.panel-tab == 1 ? "close-inspector" : "inspect"); } }
             MenuItem { title: "Jump to Playing Track"; shortcut: @keys(Control + J); enabled: root.can-run-menu && Deck.track-id != "" && !Deck.auditioning; activated => { Workspace.command("inspect-playing"); } }
             MenuItem { title: "Add to Playlist…"; enabled: root.can-run-menu && Workspace.selection-count > 0; activated => { Workspace.command("add-to-playlist"); } }
             MenuItem { title: "Bulk Edit…"; enabled: root.can-run-menu && Workspace.selection-count > 0; activated => { Workspace.command("bulk-edit"); } }
@@ -663,16 +429,22 @@ export component MainWindow inherits Window {
         }
         Menu {
             title: "View";
-            MenuItem { title: "Back"; enabled: root.can-run-menu && (Workspace.can-go-back || Workflows.open); activated => { if (Workflows.open && !Workflows.busy) { Workflows.close(); } else { Workspace.go-back(); } } }
-            MenuItem { title: "Forward"; enabled: root.can-run-menu && Workspace.can-go-forward && !Workflows.open; activated => { Workspace.go-forward(); } }
+            MenuItem { title: "Back"; enabled: root.can-run-menu && (Workspace.can-go-back || root.tools-open); activated => { root.leave(); } }
+            MenuItem { title: "Forward"; enabled: root.can-run-menu && Workspace.can-go-forward && !root.tools-open; activated => { Workspace.go-forward(); } }
             MenuSeparator {}
-            MenuItem { title: "Search Library"; shortcut: @keys(Control + F); enabled: root.can-run-menu && !Workflows.open; activated => { search.focus(); search.select-all(); } }
+            MenuItem { title: "Search Library"; shortcut: @keys(Control + F); enabled: root.can-run-menu && !root.tools-open; activated => { root.find(); } }
             MenuItem { title: "Commands…"; shortcut: @keys(Control + K); enabled: !TableLayout.editor-open && !root.about-open && !SpectrogramState.open && (!root.editor-open || Workspace.command-mode) && !Workspace.busy; activated => { Workspace.close-menu(); Workspace.command("commands"); } }
             MenuItem { title: "Track Columns…"; enabled: root.can-run-menu; activated => { Workspace.command("track-columns"); } }
-            MenuItem { title: "Show Playback Queue"; enabled: root.can-run-menu; activated => { Deck.toggle-queue(); } }
+            MenuItem { title: root.panel-shown && root.panel-tab == 0 ? "Hide Mixes Next" : "Show Mixes Next"; enabled: root.can-run-menu && !Workflows.busy; activated => { if (root.panel-shown && root.panel-tab == 0) { root.toggle-panel(); } else { Workspace.command("panel:mixes"); } } }
+            MenuItem { title: root.panel-shown && root.panel-tab == 2 ? "Hide Playback Queue" : "Show Playback Queue"; enabled: root.can-run-menu && !Workflows.busy; activated => { Workspace.command(root.panel-shown && root.panel-tab == 2 ? "panel:dismiss" : "panel:queue"); } }
             MenuItem { title: "Library Activity"; enabled: root.can-run-menu; activated => { Workspace.activity-open = !Workspace.activity-open; } }
             MenuSeparator {}
-            MenuItem { title: "Library Tools"; enabled: root.can-run-menu; activated => { Workspace.command("workflow:tools"); } }
+            MenuItem { title: Workspace.sidebar-hidden ? "Show Sidebar" : "Hide Sidebar"; shortcut: @keys(Control + Meta + S); activated => { root.toggle-sidebar(); } }
+            MenuItem { title: root.find-open ? "Hide Filter Bar" : "Show Filter Bar"; enabled: root.can-run-menu && root.editing; activated => { root.find-open = !root.find-open; } }
+            MenuSeparator {}
+            MenuItem { title: "Prepare"; enabled: root.can-run-menu; activated => { Workspace.open-shelf("prepare"); } }
+            MenuItem { title: "Clean Up"; enabled: root.can-run-menu; activated => { Workspace.open-shelf("cleanup"); } }
+            MenuItem { title: "Import and Export"; enabled: root.can-run-menu; activated => { Workspace.open-shelf("transfer"); } }
             MenuItem { title: "Settings…"; shortcut: @keys(Control + Comma); enabled: root.can-run-menu; activated => { Workspace.command("workflow:settings"); } }
         }
         Menu {
@@ -681,7 +453,7 @@ export component MainWindow inherits Window {
             MenuItem { title: "Mute / Unmute"; enabled: !root.modal-open; activated => { Deck.toggle-mute(); } }
             MenuItem { title: "Previous Track"; shortcut: @keys(Control + Alt + UpArrow); enabled: !root.modal-open; activated => { Deck.step(-1); } }
             MenuItem { title: "Next Track"; shortcut: @keys(Control + Alt + DownArrow); enabled: !root.modal-open; activated => { Deck.step(1); } }
-            MenuItem { title: Deck.preparation-open ? "Close Track Preparation" : "Prepare Loaded Track"; enabled: root.can-run-menu && Deck.track-id != "" && !Deck.auditioning; activated => { Deck.toggle-preparation(); } }
+            MenuItem { title: Deck.preparation-open ? "Close Track Preparation" : "Prepare Loaded Track"; enabled: root.can-run-menu && Deck.track-id != "" && !Deck.auditioning; activated => { root.toggle-preparation(); } }
             MenuItem { title: "Play Selection Next"; enabled: root.can-run-menu && Workspace.selection-count > 0; activated => { Workspace.command("play-next"); } }
             MenuItem { title: "Add Selection to Queue"; enabled: root.can-run-menu && Workspace.selection-count > 0; activated => { Workspace.command("queue"); } }
             MenuSeparator {}
@@ -706,24 +478,25 @@ export component MainWindow inherits Window {
                 return accept;
             }
             if (event.text == Key.Escape && Workspace.activity-open) { Workspace.activity-open = false; return accept; }
+            if (event.text == Key.Escape && root.panel-shown && !root.panel-docked) { Workspace.command("panel:dismiss"); return accept; }
             if (event.text == Key.Escape && search.has-focus) {
                 if (Workspace.query != "") {
                     Workspace.query = "";
                     Workspace.search("");
                 }
+                root.find-open = false;
                 table.activate();
                 return accept;
             }
-            if (event.text == Key.Escape && Workflows.open && !Workflows.busy) { Workflows.close(); table.activate(); return accept; }
-            if (event.text == Key.Escape && Deck.preparation-open) { Deck.toggle-preparation(); table.activate(); return accept; }
-            if (event.text == Key.Escape && Workspace.inspector-open && !Workflows.open) { Workspace.command("close-inspector"); return accept; }
+            if (event.text == Key.Escape && root.tools-open && !Workflows.busy) { root.leave(); return accept; }
+            if (event.text == Key.Escape && root.editing) { Deck.toggle-preparation(); table.activate(); return accept; }
+            if (event.text == Key.Escape && root.panel-shown && root.panel-tab > 0) { Workspace.command("panel:dismiss"); return accept; }
             if (!root.modal-open && !root.text-input-focused && (event.modifiers.meta || event.modifiers.control) && !event.modifiers.alt && !event.modifiers.shift) {
                 if (event.text == "[") {
-                    if (Workflows.open && !Workflows.busy) { Workflows.close(); table.activate(); }
-                    else if (Workspace.can-go-back) { Workspace.go-back(); }
+                    root.leave();
                     return accept;
                 }
-                if (event.text == "]" && !Workflows.open && Workspace.can-go-forward) {
+                if (event.text == "]" && !root.tools-open && Workspace.can-go-forward) {
                     Workspace.go-forward();
                     return accept;
                 }
@@ -743,897 +516,612 @@ export component MainWindow inherits Window {
         }
         background-focus := FocusScope {
             enabled: !root.modal-open;
-            VerticalLayout {
-                spacing: 0px;
+            sidebar := Sidebar {
+                visible: !Workspace.sidebar-hidden;
+                x: 0px; y: 0px;
+                width: max(180px, root.sidebar-width);
+                height: root.height;
+                can-leave: root.can-leave;
+                can-go-forward: Workspace.can-go-forward && !root.tools-open;
+                hide => { root.toggle-sidebar(); }
+                leave => { root.leave(); }
+            }
+            content := Rectangle {
+                x: root.sidebar-width; y: 0px;
+                width: root.content-width;
+                height: root.height;
+                clip: true;
 
-                // Top Studio AppBar — true centered command bar + native unified macOS titlebar drag
-                Rectangle {
-                    height: 46px;
-                    min-width: 0px; preferred-width: 0px;
-                    background: Theme.raised;
-
-                    // Window drag / double-click zoom on empty AppBar surface
+                // Without the sidebar the window controls need a home of their own.
+                if Workspace.sidebar-hidden : Rectangle {
+                    height: 36px; y: 0px;
+                    background: Theme.stage-top;
                     TouchArea {
                         pointer-event(event) => {
-                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                                Workspace.drag-window();
-                            }
+                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) { Workspace.drag-window(); }
                         }
                         double-clicked => { Workspace.toggle-maximize(); }
                     }
-
-                    // Left: Brand mark + OpenLib + Back/Forward navigation
-                    left-bar := HorizontalLayout {
-                        x: Workspace.unified-titlebar ? 78px : 14px;
-                        y: 0px;
-                        height: parent.height;
-                        width: self.preferred-width;
-                        spacing: 8px;
-                        BrandMark { y: (parent.height - 20px) / 2; }
-                        Text {
-                            text: "OpenLib";
-                            color: Theme.fg;
-                            font-size: 14px;
-                            font-weight: 650;
-                            vertical-alignment: center;
+                    HorizontalLayout {
+                        x: Workspace.unified-titlebar ? 82px : 16px; y: 3px;
+                        width: self.preferred-width; height: 30px;
+                        spacing: 2px;
+                        IconButton {
+                            icon: "sidebar"; icon-size: 16px; width: 30px; horizontal-padding: 0px;
+                            quiet: true;
+                            description: "Show sidebar";
+                            tooltip: "Show sidebar  ⌃⌘S";
+                            clicked => { root.toggle-sidebar(); }
                         }
-                        if Workspace.can-go-back || Workspace.can-go-forward || Workflows.open : HorizontalLayout {
-                            spacing: 2px;
-                            padding-left: 4px;
-                            IconButton {
-                                icon: "chevron-left";
-                                icon-size: 12px;
-                                description: "Back (⌘[)";
-                                tooltip: "Back  ⌘[";
-                                quiet: true;
-                                width: 24px;
-                                min-height: 24px; preferred-height: 24px; max-height: 24px;
-                                horizontal-padding: 0px;
-                                y: (parent.height - 24px) / 2;
-                                enabled: Workspace.can-go-back || (Workflows.open && !Workflows.busy);
-                                clicked => {
-                                    if (Workflows.open && !Workflows.busy) { Workflows.close(); }
-                                    else { Workspace.go-back(); }
-                                }
-                            }
-                            IconButton {
-                                icon: "chevron-right";
-                                icon-size: 12px;
-                                description: "Forward (⌘])";
-                                tooltip: "Forward  ⌘]";
-                                quiet: true;
-                                width: 24px;
-                                min-height: 24px; preferred-height: 24px; max-height: 24px;
-                                horizontal-padding: 0px;
-                                y: (parent.height - 24px) / 2;
-                                enabled: Workspace.can-go-forward && !Workflows.open;
-                                clicked => { Workspace.go-forward(); }
-                            }
+                        IconButton {
+                            icon: "chevron-left"; icon-size: 14px; width: 24px; horizontal-padding: 0px;
+                            quiet: true;
+                            description: "Back";
+                            tooltip: "Back  ⌘[";
+                            enabled: root.can-leave;
+                            clicked => { root.leave(); }
+                        }
+                        IconButton {
+                            icon: "chevron-right"; icon-size: 14px; width: 24px; horizontal-padding: 0px;
+                            quiet: true;
+                            description: "Forward";
+                            tooltip: "Forward  ⌘]";
+                            enabled: Workspace.can-go-forward && !root.tools-open;
+                            clicked => { Workspace.go-forward(); }
                         }
                     }
-
-                    // Right: Icon-only Activity & Undo + Update Rekordbox + Export File + split Import Music
-                    right-bar := HorizontalLayout {
-                        x: parent.width - self.preferred-width - 14px;
-                        y: 0px;
-                        height: parent.height;
-                        width: self.preferred-width;
-                        alignment: end;
-                        spacing: 5px;
-
-                        // Plain icon-only Library Activity button
-                        Rectangle {
-                            y: (parent.height - 28px) / 2;
-                            height: 28px;
-                            width: act-row.preferred-width;
-                            border-radius: 4px;
-                            background: act-hit.has-hover ? Theme.hover : transparent;
-                            accessible-role: button;
-                            accessible-label: Workspace.activity-errors > 0 ? "Library activity, \{Workspace.activity-errors} issues" : "Library activity";
-                            accessible-action-default => { Workspace.activity-open = !Workspace.activity-open; }
-                            act-row := HorizontalLayout {
-                                padding-left: 8px; padding-right: 8px; spacing: 5px;
-                                Path {
-                                    y: (parent.height - 14px) / 2;
-                                    width: 14px; height: 14px;
-                                    viewbox-width: 16; viewbox-height: 16;
-                                    stroke: Workspace.activity-open || Workspace.activity-running ? Theme.accent : act-hit.has-hover ? Theme.fg : Theme.muted;
-                                    stroke-width: 1.3px;
-                                    fill: transparent;
-                                    commands: "M 1 8 L 4 8 L 6 4 L 9 12 L 11 8 L 15 8";
-                                }
-                                if Workspace.activity-errors > 0 : Rectangle {
-                                    width: err-count.preferred-width + 8px; height: 16px;
-                                    y: (parent.height - 16px) / 2;
-                                    border-radius: 8px;
-                                    border-width: 1px;
-                                    border-color: Theme.accent-border;
-                                    err-count := Text {
-                                        text: Workspace.activity-errors;
-                                        color: Theme.accent; font-size: 10px; font-weight: 650;
-                                        width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center;
-                                    }
-                                }
-                            }
-                            act-hit := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { Workspace.activity-open = !Workspace.activity-open; }
-                            }
-                            Tooltip {
-                                Rectangle {
-                                    background: Theme.over; border-color: Theme.line-hi; border-width: 1px; border-radius: 5px;
-                                    HorizontalLayout {
-                                        padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
-                                        Text { text: "Library activity & background analysis"; color: Theme.fg; font-size: 11.5px; }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Plain icon-only Undo button (always visible, dimmed when unavailable)
-                        Rectangle {
-                            y: (parent.height - 28px) / 2;
-                            width: 28px; height: 28px;
-                            border-radius: 4px;
-                            opacity: Workspace.can-undo && !Workspace.busy ? 1.0 : 0.38;
-                            background: undo-hit.has-hover && Workspace.can-undo ? Theme.hover : transparent;
-                            accessible-role: button;
-                            accessible-label: "Undo last library edit";
-                            accessible-enabled: Workspace.can-undo && !Workspace.busy;
-                            accessible-action-default => { if (Workspace.can-undo && !Workspace.busy) { Workspace.command("undo"); } }
-                            Path {
-                                x: 7px; y: 7px; width: 14px; height: 14px;
-                                viewbox-width: 16; viewbox-height: 16;
-                                stroke: undo-hit.has-hover && Workspace.can-undo ? Theme.fg : Theme.muted;
-                                stroke-width: 1.4px;
-                                fill: transparent;
-                                commands: "M 5.5 3 L 2 6.5 L 5.5 10 M 2 6.5 L 9 6.5 A 4 4 0 0 1 9 14.5";
-                            }
-                            undo-hit := TouchArea {
-                                enabled: Workspace.can-undo && !Workspace.busy;
-                                mouse-cursor: pointer;
-                                clicked => { Workspace.command("undo"); }
-                            }
-                            Tooltip {
-                                Rectangle {
-                                    background: Theme.over; border-color: Theme.line-hi; border-width: 1px; border-radius: 5px;
-                                    HorizontalLayout {
-                                        padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
-                                        Text { text: "Undo last library edit  ⌘Z"; color: Theme.fg; font-size: 11.5px; }
-                                    }
-                                }
-                            }
-                        }
-
-                        ActionButton {
-                            y: (parent.height - 28px) / 2;
-                            horizontal-padding: 10px;
-                            label: root.compact ? "Rekordbox" : "Update Rekordbox";
-                            description: "Update ratings, tags, and comments for tracks already in Rekordbox";
-                            tooltip: "Sync ratings, tags & comments into Rekordbox";
-                            enabled: Workspace.ready && !Workspace.busy;
-                            clicked => { Workspace.command("workflow:rekordbox"); }
-                        }
-
-                        // Export File with upload icon
-                        Rectangle {
-                            y: (parent.height - 28px) / 2;
-                            height: 28px;
-                            width: exp-row.preferred-width;
-                            border-radius: 4px;
-                            border-width: 1px;
-                            border-color: exp-hit.has-hover ? #ffffff26 : Theme.line;
-                            background: exp-hit.has-hover ? Theme.surface-hi : Theme.surface;
-                            opacity: Workspace.ready && !Workspace.busy ? 1.0 : 0.38;
-                            accessible-role: button;
-                            accessible-label: "Export File";
-                            accessible-enabled: Workspace.ready && !Workspace.busy;
-                            accessible-action-default => { if (Workspace.ready && !Workspace.busy) { Workspace.command("workflow:export"); } }
-                            exp-row := HorizontalLayout {
-                                padding-left: 9px; padding-right: 10px; spacing: 6px;
-                                Path {
-                                    y: (parent.height - 13px) / 2;
-                                    width: 13px; height: 13px;
-                                    viewbox-width: 16; viewbox-height: 16;
-                                    stroke: Theme.fg; stroke-width: 1.55px; fill: transparent;
-                                    commands: "M 8 2.5 L 8 10 M 5 5.5 L 8 2.5 L 11 5.5 M 3 10.5 L 3 13 L 13 13 L 13 10.5";
-                                }
-                                Text { text: root.compact ? "Export" : "Export File"; color: Theme.fg; font-size: 12px; font-weight: 540; vertical-alignment: center; }
-                            }
-                            exp-hit := TouchArea {
-                                enabled: Workspace.ready && !Workspace.busy;
-                                mouse-cursor: pointer;
-                                clicked => { Workspace.command("workflow:export"); }
-                            }
-                            Tooltip {
-                                Rectangle {
-                                    background: Theme.over; border-color: Theme.line-hi; border-width: 1px; border-radius: 5px;
-                                    HorizontalLayout {
-                                        padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
-                                        Text { text: "Export DJ library  ⌘E"; color: Theme.fg; font-size: 11.5px; }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Seamless split Import Music | ▾ button with anchored dropdown menu
-                        imp-split-box := Rectangle {
-                            y: (parent.height - 28px) / 2;
-                            height: 28px;
-                            width: imp-split.preferred-width;
-                            border-radius: 4px;
-                            clip: true;
-                            opacity: Workspace.ready && !Workspace.busy ? 1.0 : 0.38;
-                            imp-split := HorizontalLayout {
-                                spacing: 0px;
-                                Rectangle {
-                                    height: 28px;
-                                    width: imp-lbl.preferred-width + 20px;
-                                    background: imp-hit.has-hover ? #edd0a6 : Theme.accent;
-                                    accessible-role: button;
-                                    accessible-label: "Import Music";
-                                    accessible-enabled: Workspace.ready && !Workspace.busy;
-                                    accessible-action-default => { if (Workspace.ready && !Workspace.busy) { Workspace.command("import"); } }
-                                    imp-lbl := Text {
-                                        text: root.compact ? "Import" : "Import Music";
-                                        color: Theme.ink; font-size: 12px; font-weight: 650;
-                                        width: 100%; height: 100%;
-                                        horizontal-alignment: center; vertical-alignment: center;
-                                    }
-                                    imp-hit := TouchArea {
-                                        enabled: Workspace.ready && !Workspace.busy;
-                                        mouse-cursor: pointer;
-                                        clicked => { Workspace.command("import"); }
-                                    }
-                                    Tooltip {
-                                        Rectangle {
-                                            background: Theme.over; border-color: Theme.line-hi; border-width: 1px; border-radius: 5px;
-                                            HorizontalLayout {
-                                                padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
-                                                Text { text: "Import audio files  ⌘O"; color: Theme.fg; font-size: 11.5px; }
-                                            }
-                                        }
-                                    }
-                                }
-                                Rectangle { width: 1px; height: 28px; background: #00000038; }
-                                Rectangle {
-                                    width: 24px; height: 28px;
-                                    background: imp-opt-hit.has-hover ? #edd0a6 : Theme.accent;
-                                    accessible-role: button;
-                                    accessible-label: "More import options";
-                                    accessible-enabled: Workspace.ready && !Workspace.busy;
-                                    accessible-action-default => {
-                                        if (Workspace.ready && !Workspace.busy) {
-                                            Workspace.menu-anchor-x = imp-split-box.absolute-position.x + imp-split-box.width;
-                                            Workspace.menu-anchor-y = imp-split-box.absolute-position.y + imp-split-box.height + 4px;
-                                            Workspace.menu-align-end = true;
-                                            Workspace.command("import-options");
-                                        }
-                                    }
-                                    Path {
-                                        x: 6px; y: 8px; width: 12px; height: 12px;
-                                        viewbox-width: 12; viewbox-height: 12;
-                                        stroke: Theme.ink; stroke-width: 1.5px; fill: transparent;
-                                        commands: "M 2.5 4.5 L 6 8 L 9.5 4.5";
-                                    }
-                                    imp-opt-hit := TouchArea {
-                                        enabled: Workspace.ready && !Workspace.busy;
-                                        mouse-cursor: pointer;
-                                        clicked => {
-                                            Workspace.menu-anchor-x = imp-split-box.absolute-position.x + imp-split-box.width;
-                                            Workspace.menu-anchor-y = imp-split-box.absolute-position.y + imp-split-box.height + 4px;
-                                            Workspace.menu-align-end = true;
-                                            Workspace.command("import-options");
-                                        }
-                                    }
-                                    Tooltip {
-                                        Rectangle {
-                                            background: Theme.over; border-color: Theme.line-hi; border-width: 1px; border-radius: 5px;
-                                            HorizontalLayout {
-                                                padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
-                                                Text { text: "More import options (folder, DJ library, tags)"; color: Theme.fg; font-size: 11.5px; }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Center: Command Palette trigger bar — mathematically centered, gracefully clamped between left and right bars
-                    Rectangle {
-                        private property <length> min-x: left-bar.x + left-bar.width + 12px;
-                        private property <length> max-right: right-bar.x - 12px;
-                        private property <length> avail: max(120px, self.max-right - self.min-x);
-                        width: min(260px, self.avail);
-                        x: clamp((parent.width - self.width) / 2, self.min-x, max(self.min-x, self.max-right - self.width));
-                        height: 28px;
-                        y: (parent.height - 28px) / 2;
-                        border-radius: 4px;
-                        background: cmd-hit.has-hover ? Theme.surface-hi : Theme.surface;
-                        border-width: 1px;
-                        border-color: cmd-hit.has-hover ? #ffffff26 : Theme.line;
-                        accessible-role: button;
-                        accessible-label: "Find commands and playlists (Command K)";
-                        accessible-action-default => { Workspace.command("commands"); }
-                        HorizontalLayout {
-                            padding-left: 10px; padding-right: 10px;
-                            Text {
-                                text: "Find commands…";
-                                color: Theme.muted;
-                                font-size: 12px;
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
-                                overflow: elide;
-                            }
-                            Text {
-                                text: "⌘K";
-                                color: Theme.faint;
-                                font-size: 10.5px;
-                                font-weight: 500;
-                                vertical-alignment: center;
-                            }
-                        }
-                        cmd-hit := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { Workspace.command("commands"); }
-                        }
-                    }
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
                 }
 
-                Rectangle {
-                    vertical-stretch: 1;
-                    min-width: 0px; preferred-width: 0px;
-                    sidebar := Sidebar { x: 0px; y: 0px; width: root.sidebar-width; height: parent.height; compact: root.compact; }
-                    Rectangle {
-                        x: root.sidebar-width;
-                        y: 0px;
-                        width: parent.width - self.x;
-                        height: parent.height;
-                        clip: true;
-                        if Workflows.open : WorkflowPanel {}
-                        workspace := Rectangle {
-                            visible: !Workflows.open;
-                            x: 0px;
-                            y: 0px;
-                            width: max(0px, parent.width - (root.docked-inspector ? root.inspector-width : 0px));
-                            height: parent.height;
-                            clip: true;
-                            VerticalLayout {
-                                width: parent.width;
-                                height: parent.height;
-                                spacing: 0px;
-                                VerticalLayout {
-                                    padding-left: 14px; padding-right: 14px;
-                                    padding-top: 11px; padding-bottom: 8px;
-                                    spacing: 8px;
-                                    // Collection header: Title + Summary inline on one crisp row (style.css:696-722)
-                                    HorizontalLayout {
-                                        spacing: 12px;
-                                        HorizontalLayout {
-                                            horizontal-stretch: 1;
-                                            min-width: 100px;
-                                            spacing: 12px;
-                                            alignment: start;
-                                            Text {
-                                                min-width: 48px;
-                                                text: Workspace.heading;
-                                                color: Theme.fg;
-                                                font-size: 20px;
-                                                font-weight: 650;
-                                                vertical-alignment: center;
-                                                overflow: elide;
-                                            }
-                                            Text {
-                                                min-width: 0px;
-                                                text: Workspace.summary;
-                                                color: Theme.faint;
-                                                font-size: 12px;
-                                                vertical-alignment: center;
-                                                overflow: elide;
-                                            }
-                                        }
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            alignment: center;
-                                            if Workspace.view == "missing" : ActionButton {
-                                                label: "Relink files"; primary: true;
-                                                clicked => { Workspace.command("workflow:relink"); }
-                                            }
-                                            if Workspace.view == "incoming" && Workspace.tracks.length > 0 : ActionButton {
-                                                label: "Mark reviewed"; primary: true;
-                                                clicked => { Workspace.command("review-incoming"); }
-                                            }
-                                            if Workspace.view == "incoming" : ActionButton {
-                                                label: "Watch folder";
-                                                clicked => { Workspace.command("workflow:watch"); }
-                                            }
-                                            if Workspace.view == "history" : ActionButton {
-                                                label: Workspace.session-count < 0 ? "Start set session" : "Save set (\{Workspace.session-count})";
-                                                clicked => { Workspace.command("set-session"); }
-                                            }
-                                            if Workspace.view == "history" && Workspace.tracks.length > 0 : ActionButton {
-                                                label: "Save history";
-                                                clicked => { Workspace.command("save-history"); }
-                                            }
-                                            if Workspace.is-playlist && !Workspace.is-folder-view : ActionButton {
-                                                label: "Export playlist";
-                                                clicked => { Workspace.command("workflow:export"); }
-                                            }
-                                            if Workspace.is-playlist : pl-actions-btn := ActionButton {
-                                                label: "Playlist actions ▾";
-                                                description: "Playlist actions";
-                                                clicked => {
-                                                    Workspace.menu-anchor-x = pl-actions-btn.absolute-position.x + pl-actions-btn.width;
-                                                    Workspace.menu-anchor-y = pl-actions-btn.absolute-position.y + pl-actions-btn.height + 4px;
-                                                    Workspace.menu-align-end = true;
-                                                    Workspace.command("playlist-options");
-                                                }
-                                            }
-                                        }
-                                    }
-                                    // Table Toolbar (adapts to actual table-pane-width so Inspector never clips)
-                                    HorizontalLayout {
-                                        spacing: 6px;
-                                        Rectangle {
-                                            width: root.search-field-width;
-                                            height: 29px;
-                                            search := LineEdit {
-                                                width: parent.width;
-                                                height: parent.height;
-                                                accessible-label: "Search this collection";
-                                                text <=> Workspace.query;
-                                                placeholder-text: "Search tracks";
-                                                edited(value) => { Workspace.search(value); }
-                                                accepted => { table.activate(); }
-                                            }
-                                            if Workspace.query != "" : IconButton {
-                                                x: parent.width - 24px;
-                                                y: (parent.height - 22px) / 2;
-                                                width: 22px;
-                                                min-height: 22px; preferred-height: 22px; max-height: 22px;
-                                                horizontal-padding: 0px;
-                                                icon: "close";
-                                                icon-size: 11px;
-                                                description: "Clear search";
-                                                quiet: true;
-                                                clicked => {
-                                                    Workspace.query = "";
-                                                    Workspace.search("");
-                                                    table.activate();
-                                                }
-                                            }
-                                        }
-                                        if root.show-genre-filter : ComboBox {
-                                            accessible-label: "Filter by genre";
-                                            width: 118px;
-                                            height: 29px;
-                                            model: Workspace.genre-options;
-                                            current-index: Workspace.genre-index;
-                                            selected(value) => { Workspace.set-quick-filter("genre", value); }
-                                        }
-                                        if root.show-tag-filter : ComboBox {
-                                            accessible-label: "Filter by tag";
-                                            width: 106px;
-                                            height: 29px;
-                                            model: Workspace.tag-options;
-                                            current-index: Workspace.tag-index;
-                                            selected(value) => { Workspace.set-quick-filter("tag", value); }
-                                        }
-                                        ActionButton {
-                                            label: Workspace.active-filter-count > 0 ? "Filters (\{Workspace.active-filter-count})" : "Filters";
-                                            quiet: !Workspace.filters-active;
-                                            selected: Workspace.filters-active;
-                                            min-height: 29px; preferred-height: 29px; max-height: 29px;
-                                            horizontal-padding: 9px;
-                                            clicked => { Workspace.command("filters"); }
-                                        }
-                                        if root.show-prep-filter : ComboBox {
-                                            accessible-label: "Filter by preparation status";
-                                            width: 142px;
-                                            height: 29px;
-                                            model: ["Any prep status", "Needs analysis", "Has cues", "No cues"];
-                                            current-index: Workspace.prep-index;
-                                            selected(value) => { Workspace.set-quick-filter("prep", value); }
-                                        }
-                                        if root.show-clear-filters : ActionButton {
-                                            label: root.table-pane-width < 520px ? "Clear" : "Clear filters";
-                                            quiet: true;
-                                            min-height: 29px; preferred-height: 29px; max-height: 29px;
-                                            horizontal-padding: 8px;
-                                            clicked => { Workspace.command("clear-filters"); }
-                                        }
-                                        if root.show-smart-from-filter : ActionButton {
-                                            label: "Save as smartlist";
-                                            quiet: true;
-                                            min-height: 29px; preferred-height: 29px; max-height: 29px;
-                                            horizontal-padding: 8px;
-                                            clicked => { Workspace.command("smart-from-filter"); }
-                                        }
-                                        Rectangle { horizontal-stretch: 1; min-width: 0px; }
-                                        // Plain Columns button with 3-bars SVG icon
-                                        Rectangle {
-                                            height: 29px;
-                                            width: cols-row.preferred-width;
-                                            border-radius: 4px;
-                                            background: cols-hit.has-hover ? Theme.hover : transparent;
-                                            accessible-role: button;
-                                            accessible-label: "Customize columns";
-                                            accessible-action-default => { Workspace.command("track-columns"); }
-                                            cols-row := HorizontalLayout {
-                                                padding-left: 9px; padding-right: 9px; spacing: 6px;
-                                                Path {
-                                                    y: (parent.height - 13px) / 2;
-                                                    width: 13px; height: 13px;
-                                                    viewbox-width: 16; viewbox-height: 16;
-                                                    stroke: cols-hit.has-hover ? Theme.fg : Theme.muted;
-                                                    stroke-width: 1.4px; fill: transparent;
-                                                    commands: "M 2 2.5 L 5.2 2.5 L 5.2 13.5 L 2 13.5 Z M 6.4 2.5 L 9.6 2.5 L 9.6 13.5 L 6.4 13.5 Z M 10.8 2.5 L 14 2.5 L 14 13.5 L 10.8 13.5 Z";
-                                                }
-                                                Text {
-                                                    text: "Columns";
-                                                    color: cols-hit.has-hover ? Theme.fg : Theme.muted;
-                                                    font-size: 12px; font-weight: 540; vertical-alignment: center;
-                                                }
-                                            }
-                                            cols-hit := TouchArea {
-                                                mouse-cursor: pointer;
-                                                clicked => { Workspace.command("track-columns"); }
-                                            }
-                                            Tooltip {
-                                                Rectangle {
-                                                    background: Theme.over; border-color: Theme.line-hi; border-width: 1px; border-radius: 5px;
-                                                    HorizontalLayout {
-                                                        padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
-                                                        Text { text: "Customize visible columns & row density"; color: Theme.fg; font-size: 11.5px; }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        // Details toggle button with inspector-panel SVG icon
-                                        Rectangle {
-                                            height: 29px;
-                                            width: det-row.preferred-width;
-                                            border-radius: 4px;
-                                            background: Workspace.inspector-open ? Theme.selection : det-hit.has-hover ? Theme.hover : #ffffff13;
-                                            accessible-role: button;
-                                            accessible-label: "Track details";
-                                            accessible-action-default => { Workspace.command(Workspace.inspector-open ? "close-inspector" : "inspect"); }
-                                            det-row := HorizontalLayout {
-                                                padding-left: 9px; padding-right: 10px; spacing: 6px;
-                                                Path {
-                                                    y: (parent.height - 14px) / 2;
-                                                    width: 14px; height: 14px;
-                                                    viewbox-width: 16; viewbox-height: 16;
-                                                    stroke: Workspace.inspector-open ? Theme.accent : Theme.fg;
-                                                    stroke-width: 1.4px; fill: transparent;
-                                                    commands: "M 2 3 L 14 3 L 14 13 L 2 13 Z M 10 3 L 10 13";
-                                                }
-                                                Text {
-                                                    text: "Details";
-                                                    color: Workspace.inspector-open ? Theme.accent : Theme.fg;
-                                                    font-size: 12px; font-weight: 540; vertical-alignment: center;
-                                                }
-                                            }
-                                            det-hit := TouchArea {
-                                                mouse-cursor: pointer;
-                                                clicked => { Workspace.command(Workspace.inspector-open ? "close-inspector" : "inspect"); }
-                                            }
-                                            Tooltip {
-                                                Rectangle {
-                                                    background: Theme.over; border-color: Theme.line-hi; border-width: 1px; border-radius: 5px;
-                                                    HorizontalLayout {
-                                                        padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
-                                                        Text { text: "Toggle Track details inspector  ⌘I"; color: Theme.fg; font-size: 11.5px; }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                Divider {}
+                stage := Stage {
+                    x: 0px; y: root.strip-height;
+                    width: parent.width;
+                    size: root.stage-size;
+                    editing: root.editing;
+                    prepare => { root.toggle-preparation(); }
+                    // A jump also moves a detail view that is not following the playhead.
+                    seeked(time) => { Deck.pan-left = time - Deck.view-span / 2; }
+                }
+                below := Rectangle {
+                    y: stage.y + stage.height;
+                    width: parent.width;
+                    height: parent.height - self.y;
+                    clip: true;
 
-                                Rectangle {
-                                    vertical-stretch: 1;
-                                    table := TrackTable {
-                                        visible: Workspace.tracks.length > 0;
-                                        wide: root.table-pane-width >= 700px;
-                                    }
-                                    if Workspace.tracks.length == 0 : VerticalLayout {
-                                        alignment: center;
-                                        padding: 28px;
-                                        spacing: 8px;
-                                        Text {
-                                            text: !Workspace.ready ? "Opening your library" :
-                                                Workspace.library-empty ? "Bring your music in" :
-                                                Workspace.query != "" || Workspace.filters-active ? "No matching tracks" :
-                                                Workspace.view == "missing" ? "No missing audio files" :
-                                                Workspace.view == "incoming" ? "No incoming tracks to review" :
-                                                Workspace.view == "archive" ? "Archive is empty" :
-                                                Workspace.view == "history" ? "No recently played tracks" :
-                                                Workspace.is-folder-view ? "Playlist folder" :
-                                                Workspace.is-smart-playlist ? "No tracks match this smart playlist" :
-                                                "This playlist is empty";
-                                            color: Theme.fg;
-                                            font-size: 17px; font-weight: 620;
-                                            horizontal-alignment: center;
-                                        }
-                                        Text {
-                                            text: !Workspace.ready ? "Reading the OpenLib catalog…" :
-                                                Workspace.library-empty ? "Import audio files, drop a folder onto this window, or import an existing DJ library." :
-                                                Workspace.query != "" || Workspace.filters-active ? "Adjust the search query or clear active filters." :
-                                                Workspace.view == "missing" ? "Every audio file in your library was found on disk." :
-                                                Workspace.view == "incoming" ? "New tracks added through your watch folder appear here for review." :
-                                                Workspace.is-folder-view ? "Create playlists inside this folder or choose a playlist from the sidebar." :
-                                                Workspace.is-smart-playlist ? "Edit the smart playlist rules or import more tracks." :
-                                                "Drag tracks here from All tracks or drop audio files directly onto this playlist.";
-                                            color: Theme.muted;
-                                            wrap: word-wrap;
-                                            horizontal-alignment: center; font-size: 13px;
-                                        }
-                                        HorizontalLayout {
-                                            alignment: center; spacing: 8px;
-                                            if Workspace.ready && Workspace.library-empty : ActionButton {
-                                                label: "Import music"; primary: true; enabled: !Workspace.busy;
-                                                clicked => { Workspace.command("import"); }
-                                            }
-                                            if Workspace.ready && Workspace.library-empty : ActionButton {
-                                                label: "Import DJ library"; enabled: !Workspace.busy;
-                                                clicked => { Workspace.command("workflow:import"); }
-                                            }
-                                            if Workspace.ready && Workspace.library-empty : ActionButton {
-                                                label: "Load demo library"; enabled: !Workspace.busy;
-                                                clicked => { Workspace.command("demo"); }
-                                            }
-                                            if Workspace.query != "" || Workspace.filters-active : ActionButton {
-                                                label: "Clear filters"; clicked => { Workspace.command("clear-filters"); }
-                                            }
-                                            if Workspace.view == "incoming" && !Workspace.library-empty : ActionButton {
-                                                label: "Configure watch folder"; clicked => { Workspace.command("workflow:watch"); }
-                                            }
-                                            if Workspace.is-folder-view : ActionButton {
-                                                label: "New playlist"; clicked => { Workspace.command("new-playlist"); }
-                                            }
-                                            if Workspace.is-smart-playlist && !Workspace.filters-active && Workspace.query == "" : ActionButton {
-                                                label: "Edit rules"; clicked => { Workspace.command("edit-playlist"); }
-                                            }
-                                            if (Workspace.is-playlist && !Workspace.is-folder-view) && Workspace.query == "" && !Workspace.filters-active : ActionButton {
-                                                label: "Browse all tracks"; clicked => { Workspace.navigate("library"); }
-                                            }
-                                        }
-                                    }
-                                }
-                                Divider {}
-                                HorizontalLayout {
-                                    height: 25px;
-                                    padding-left: 14px; padding-right: 14px; spacing: 8px;
+                    if root.editing : Preparation {
+                        x: 0px; y: 0px;
+                        width: parent.width;
+                        plot-height: root.plot-height;
+                        scrubbing: stage.dragging;
+                        playhead: stage.playhead;
+                        filter-note: !root.find-open && (Workspace.filters-active || Workspace.query != "") ? Workspace.footer-count : "";
+                        show-filters => { root.find(); }
+                        dismiss => { root.toggle-preparation(); table.activate(); }
+                    }
+
+                    // Tool pages say where you are and how to get back.
+                    if root.tools-open : Rectangle {
+                        y: 0px; height: 50px;
+                        IconButton {
+                            x: 17px; y: 10px; width: 30px; height: 30px; horizontal-padding: 0px;
+                            icon: "chevron-left"; icon-size: 15px;
+                            quiet: true;
+                            description: "Back";
+                            tooltip: "Back  Esc";
+                            enabled: root.can-leave;
+                            clicked => { root.leave(); }
+                        }
+                        HorizontalLayout {
+                            x: 54px; width: parent.width - 54px - Theme.gutter; height: 49px;
+                            spacing: 10px;
+                            alignment: start;
+                            Text { text: Workflows.open ? Workflows.title : shelf-text.heading; color: Theme.fg; font-size: 15px; font-weight: 650; vertical-alignment: center; }
+                            Text { min-width: 0px; text: Workflows.open ? (Workflows.busy ? "Working…" : "") : shelf-text.caption; color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                    }
+                    shelf-text := Shelf {
+                        visible: Workspace.shelf != "" && !Workflows.open;
+                        x: 0px; y: 50px;
+                        width: parent.width;
+                        height: parent.height - 50px;
+                    }
+                    if Workflows.open : WorkflowPanel {
+                        x: 0px; y: 50px;
+                        width: parent.width;
+                        height: parent.height - 50px;
+                    }
+
+                    // Find on the left, what you are looking at and what you can add on the right.
+                    filters := Rectangle {
+                        visible: root.filter-row;
+                        y: root.editing ? 127px + root.plot-height : 0px;
+                        height: root.filter-row ? 50px : 0px;
+                        private property <bool> tight: self.width < 960px;
+                        // Active filters show their value; together they get what the rest of the row leaves.
+                        private property <int> chosen: (Workspace.bpm-index > 0 ? 1 : 0) + (Workspace.genre-index > 0 ? 1 : 0) +
+                            (Workspace.tag-index > 0 ? 1 : 0) + (Workspace.prep-index > 0 ? 1 : 0);
+                        private property <length> chip-limit: clamp(
+                            (self.width - (self.width >= 1500px ? 960px : 790px) - (self.width >= 1300px && Workspace.prep-index <= 0 ? 120px : 0px)
+                                - max(0, 3 - self.chosen) * 86px) / max(1, self.chosen) - 6px, 84px, 170px);
+                        private property <length> search-width: clamp(self.width - 48px - find-tools.preferred-width - 6px - view-tools.preferred-width - 16px, 130px, 264px);
+                        search := TextField {
+                            x: Theme.gutter; y: 10px;
+                            width: parent.search-width; height: 30px;
+                            icon: "search";
+                            clearable: true;
+                            enabled: root.filter-row;
+                            accessible-label: "Search this collection";
+                            text <=> Workspace.query;
+                            placeholder-text: "Search tracks";
+                            edited(value) => { Workspace.search(value); }
+                            cleared => { Workspace.search(""); table.activate(); }
+                            accepted => { table.activate(); }
+                        }
+                        find-tools := HorizontalLayout {
+                            x: Theme.gutter + parent.search-width + 6px; y: 10px;
+                            width: self.preferred-width; height: 30px;
+                            spacing: 6px;
+                            if Workspace.mix-filter-label != "" || Workspace.mix-label != "" : mix-chip := Rectangle {
+                                private property <bool> on: Workspace.mix-filter-label != "";
+                                private property <bool> by-mouse;
+                                width: chip-row.preferred-width;
+                                border-radius: Theme.radius;
+                                background: self.on ? Theme.key-fill : chip-hit.has-hover ? Theme.surface-hi : Theme.surface;
+                                animate background { duration: Theme.quick; easing: ease; }
+                                border-width: chip-focus.has-focus && !self.by-mouse ? 2px : 0px;
+                                border-color: Theme.focus;
+                                accessible-role: button;
+                                accessible-checkable: true;
+                                accessible-checked: self.on;
+                                accessible-label: self.on ? "Stop filtering, mixes with " + Workspace.mix-filter-label : "Only show tracks that mix with " + Workspace.mix-title;
+                                accessible-action-default => { Workspace.command("toggle-mix-filter"); }
+                                forward-focus: chip-focus;
+                                chip-row := HorizontalLayout {
+                                    padding-left: 12px; padding-right: 12px; spacing: 8px;
                                     Text {
-                                        min-width: 0px;
-                                        horizontal-stretch: 1;
-                                        text: Workspace.audio-specs-loading ? "Reading audio specs for sorting…" :
-                                            Workspace.manual-analysis ? Workspace.analysis-status :
-                                            Workspace.analysis-status != "" ? Workspace.analysis-status :
-                                            Workspace.selection-count > 0 ? Workspace.footer-count + " · " + Workspace.selection-count + " selected" :
-                                            Workspace.footer-count;
-                                        color: Theme.faint;
-                                        font-size: 11.5px;
+                                        text: "Mixes with " + (mix-chip.on ? Workspace.mix-filter-label : Workspace.mix-label);
+                                        color: mix-chip.on ? Theme.key-text : chip-hit.has-hover ? Theme.fg : Theme.muted;
+                                        font-size: 12.5px; font-weight: 600;
                                         vertical-alignment: center;
-                                        overflow: elide;
                                     }
-                                    if Workspace.session-count >= 0 : ActionButton {
-                                        label: "Set · " + Workspace.session-count; quiet: true;
-                                        min-height: 21px; preferred-height: 21px; max-height: 21px;
-                                        text-size: 11px; horizontal-padding: 6px;
-                                        clicked => { Workspace.command("set-session"); }
+                                    if mix-chip.on : VectorIcon { name: "close"; size: 11px; tint: Theme.key-text; y: (parent.height - 11px) / 2; }
+                                }
+                                chip-focus := FocusScope {
+                                    changed has-focus => { if (!self.has-focus) { mix-chip.by-mouse = false; } }
+                                    key-pressed(event) => {
+                                        if (event.text == " " || event.text == Key.Return) { Workspace.command("toggle-mix-filter"); return accept; }
+                                        return reject;
                                     }
-                                    if Workspace.busy : Text { text: "Working…"; color: Theme.faint; font-size: 11.5px; vertical-alignment: center; }
+                                }
+                                chip-hit := TouchArea {
+                                    clicked => { mix-chip.by-mouse = true; Workspace.command("toggle-mix-filter"); }
+                                    Tooltip { TipBody { text: mix-chip.on ? "Matches " + Workspace.mix-filter-detail : "Only tracks that mix with " + Workspace.mix-title; } }
+                                }
+                            }
+                            if filters.width >= 700px || (Workspace.bpm-index > 0 && !filters.tight) : Select {
+                                accessible-label: "Filter by BPM";
+                                fit: true; fit-limit: filters.chip-limit; caption: "BPM";
+                                model: Workspace.bpm-options;
+                                current-index: Workspace.bpm-index;
+                                active: Workspace.bpm-index > 0;
+                                chosen(index, value) => { Workspace.set-quick-filter("bpm", value); }
+                            }
+                            if Workspace.genre-options.length > 1 && (filters.width >= 780px || (Workspace.genre-index > 0 && !filters.tight)) : Select {
+                                accessible-label: "Filter by genre";
+                                fit: true; fit-limit: filters.chip-limit; caption: "Genre";
+                                model: Workspace.genre-options;
+                                current-index: Workspace.genre-index;
+                                active: Workspace.genre-index > 0;
+                                chosen(index, value) => { Workspace.set-quick-filter("genre", value); }
+                            }
+                            if Workspace.tag-options.length > 1 && (filters.width >= 860px || (Workspace.tag-index > 0 && !filters.tight)) : Select {
+                                accessible-label: "Filter by tag";
+                                fit: true; fit-limit: filters.chip-limit; caption: "Tags";
+                                model: Workspace.tag-options;
+                                current-index: Workspace.tag-index;
+                                active: Workspace.tag-index > 0;
+                                chosen(index, value) => { Workspace.set-quick-filter("tag", value); }
+                            }
+                            if filters.width >= 1300px || (Workspace.prep-index > 0 && filters.width >= 1100px) : Select {
+                                accessible-label: "Filter by preparation status";
+                                fit: true; fit-limit: filters.chip-limit; caption: "Preparation";
+                                model: ["Any prep status", "Needs analysis", "Has cues", "No cues"];
+                                current-index: Workspace.prep-index;
+                                active: Workspace.prep-index > 0;
+                                chosen(index, value) => { Workspace.set-quick-filter("prep", value); }
+                            }
+                            IconButton {
+                                icon: "filter"; icon-size: 15px; width: 30px; horizontal-padding: 0px;
+                                quiet: true;
+                                // In a narrow window the active filters are only listed behind this button.
+                                selected: filters.tight && root.own-filters;
+                                description: "More filters…";
+                                tooltip: "More filters";
+                                clicked => { Workspace.command("filters"); }
+                            }
+                            if root.own-filters : ActionButton {
+                                label: filters.width >= 1200px ? "Clear" : ""; icon: filters.width >= 1200px ? "" : "close"; quiet: true; horizontal-padding: 8px;
+                                tooltip: filters.width >= 1200px ? "" : "Clear filters";
+                                description: "Clear filters";
+                                clicked => { Workspace.command("clear-filters"); }
+                            }
+                            if root.own-filters && filters.width >= 1200px : ActionButton {
+                                icon: "smart"; quiet: true; horizontal-padding: 8px;
+                                label: filters.width >= 1500px ? "Save as smart playlist" : "";
+                                description: "Save as smart playlist";
+                                tooltip: filters.width >= 1500px ? "" : self.description;
+                                clicked => { Workspace.command("smart-from-filter"); }
+                            }
+                        }
+                        view-tools := HorizontalLayout {
+                            x: parent.width - Theme.gutter - self.width; y: 10px;
+                            width: self.preferred-width; height: 30px;
+                            spacing: 6px;
+                            Text {
+                                visible: filters.width >= 700px;
+                                width: filters.width >= 700px ? min(self.preferred-width, filters.width < 1200px ? 110px : 220px) : 0px;
+                                text: Workspace.busy ? "Working…" :
+                                    Workspace.audio-specs-loading ? "Reading audio specs…" :
+                                    Workspace.selection-count > 1 ? "\{Workspace.selection-count} selected" :
+                                    Workspace.footer-count;
+                                color: Theme.faint;
+                                font-size: 12.5px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                accessible-live-region: polite;
+                            }
+                            if filters.width >= 700px : Rectangle { width: 4px; }
+                            if Workspace.can-undo && !filters.tight : IconButton {
+                                icon: "undo"; icon-size: 15px; width: 30px; horizontal-padding: 0px;
+                                quiet: true;
+                                description: "Undo last library edit";
+                                tooltip: "Undo last library edit  ⌘Z";
+                                enabled: !Workspace.busy;
+                                clicked => { Workspace.command("undo"); }
+                            }
+                            if Workspace.activity-running || Workspace.activity-errors > 0 || Workspace.activity-open : IconButton {
+                                icon: "activity"; icon-size: 15px;
+                                label: Workspace.activity-errors > 0 ? "\{Workspace.activity-errors}" : "";
+                                quiet: true;
+                                selected: Workspace.activity-open;
+                                description: Workspace.activity-errors > 0 ? "Background analysis, \{Workspace.activity-errors} issues" : "Background analysis";
+                                tooltip: Workspace.analysis-status != "" ? Workspace.analysis-status : "Background analysis";
+                                clicked => { Workspace.activity-open = !Workspace.activity-open; }
+                                if Workspace.activity-running : Rectangle {
+                                    x: parent.width - 9px; y: 5px; width: 5px; height: 5px; border-radius: 2.5px;
+                                    background: Theme.key-line;
+                                }
+                            }
+                            if !filters.tight : IconButton {
+                                icon: "columns"; icon-size: 15px; width: 30px; horizontal-padding: 0px;
+                                quiet: true;
+                                description: "Track columns";
+                                tooltip: "Track columns and row height";
+                                clicked => { Workspace.command("track-columns"); }
+                            }
+                            if !root.panel-shown && !filters.tight : IconButton {
+                                icon: "inspector"; icon-size: 15px; width: 30px; horizontal-padding: 0px;
+                                quiet: true;
+                                description: "Show panel";
+                                tooltip: "Show mixes, details, and queue";
+                                clicked => { root.toggle-panel(); }
+                            }
+                            if filters.tight : more-button := IconButton {
+                                icon: "more"; icon-size: 15px; width: 30px; horizontal-padding: 0px;
+                                quiet: true;
+                                description: "More view options";
+                                tooltip: "More";
+                                clicked => {
+                                    Workspace.menu-anchor-x = more-button.absolute-position.x + more-button.width;
+                                    Workspace.menu-anchor-y = more-button.absolute-position.y + more-button.height + 6px;
+                                    Workspace.menu-align-end = true;
+                                    Workspace.command("view-options");
+                                }
+                            }
+                            add-button := ActionButton {
+                                icon: "plus"; icon-size: 14px;
+                                label: filters.width >= 640px ? "Add music" : "";
+                                primary: true;
+                                description: "Add music";
+                                tooltip: "Add music or a DJ library  ⌘O";
+                                enabled: Workspace.ready && !Workspace.busy;
+                                clicked => {
+                                    Workspace.menu-anchor-x = add-button.absolute-position.x + add-button.width;
+                                    Workspace.menu-anchor-y = add-button.absolute-position.y + add-button.height + 6px;
+                                    Workspace.menu-align-end = true;
+                                    Workspace.command("import-options");
                                 }
                             }
                         }
-                        if root.docked-inspector : Inspector {
-                            x: parent.width - root.inspector-width;
-                            y: 0px;
-                            width: root.inspector-width;
-                            height: parent.height;
-                            clip: true;
-                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                    }
 
-                        // Compact-width Overlay Inspector Drawer with backdrop (legacy parity: style.css:3031-3053)
-                        if Workspace.inspector-open && !Workflows.open && root.compact : Rectangle {
-                            width: parent.width;
-                            height: parent.height;
-                            background: #00000077;
-                            TouchArea { clicked => { Workspace.command("close-inspector"); } }
-                            Inspector {
-                                x: parent.width - min(root.inspector-width, parent.width - 36px);
-                                width: min(root.inspector-width, parent.width - 36px);
-                                height: parent.height;
-                                clip: true;
+                    if root.view-row : Rectangle {
+                        y: 50px; height: 42px;
+                        HorizontalLayout {
+                            x: Theme.gutter; width: parent.width - 2 * Theme.gutter; y: 6px; height: 30px;
+                            spacing: 6px;
+                            Text { max-width: 320px; text: Workspace.heading; color: Theme.fg; font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                            Text { horizontal-stretch: 1; min-width: 0px; text: "  " + Workspace.summary; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; overflow: elide; }
+                                if Workspace.view == "missing" : ActionButton {
+                                    label: "Relink files"; enabled: Workspace.tracks.length > 0;
+                                    clicked => { Workspace.command("workflow:relink"); }
+                                }
+                                if Workspace.view == "incoming" : ActionButton {
+                                    label: "Watch folder…";                                     clicked => { Workspace.command("workflow:watch"); }
+                                }
+                                if Workspace.view == "incoming" && Workspace.tracks.length > 0 : ActionButton {
+                                    label: "Mark reviewed";
+                                    clicked => { Workspace.command("review-incoming"); }
+                                }
+                                if Workspace.view == "history" && Workspace.tracks.length > 0 : ActionButton {
+                                    label: "Save as playlist…";
+                                    clicked => { Workspace.command("save-history"); }
+                                }
+                                if Workspace.view == "history" : ActionButton {
+                                    icon: "record";
+                                    label: Workspace.session-count < 0 ? "Record a set" : "Save set (\{Workspace.session-count})";
+                                    clicked => { Workspace.command("set-session"); }
+                                }
+                                if Workspace.is-playlist && !Workspace.is-folder-view : ActionButton {
+                                    icon: "export"; label: "Export";
+                                    description: "Export this playlist";
+                                                                        clicked => { Workspace.command("workflow:export"); }
+                                }
+                                if Workspace.is-playlist : pl-actions := ActionButton {
+                                    icon: "more"; label: "Playlist";
+                                    description: "Playlist actions";
+                                                                        clicked => {
+                                        Workspace.menu-anchor-x = pl-actions.absolute-position.x + pl-actions.width;
+                                        Workspace.menu-anchor-y = pl-actions.absolute-position.y + pl-actions.height + 6px;
+                                        Workspace.menu-align-end = true;
+                                        Workspace.command("playlist-options");
+                                    }
+                                }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                    }
+
+                    workspace := Rectangle {
+                        visible: !root.tools-open;
+                        x: 0px;
+                        y: (root.editing ? 127px + root.plot-height : 0px) + (root.filter-row ? 50px : 0px) + (root.view-row ? 42px : 0px);
+                        width: parent.width - (root.panel-docked ? root.panel-width : 0px);
+                        height: max(0px, parent.height - self.y);
+                        clip: true;
+                        table := TrackTable {
+                            visible: Workspace.tracks.length > 0;
+                        }
+                        if Workspace.tracks.length == 0 : VerticalLayout {
+                            alignment: center;
+                            padding: 28px;
+                            spacing: 8px;
+                            if Workspace.ready && Workspace.library-empty : HorizontalLayout { alignment: center; padding-bottom: 12px; BrandMark {} }
+                            Text {
+                                text: !Workspace.ready ? "Opening your library" :
+                                    Workspace.library-empty ? "Bring your music in" :
+                                    Workspace.query != "" || Workspace.filters-active ? "No matching tracks" :
+                                    Workspace.view == "missing" ? "No missing audio files" :
+                                    Workspace.view == "incoming" ? "No incoming tracks to review" :
+                                    Workspace.view == "archive" ? "Archive is empty" :
+                                    Workspace.view == "history" ? "No recently played tracks" :
+                                    Workspace.is-folder-view ? "Playlist folder" :
+                                    Workspace.is-smart-playlist ? "No tracks match this smart playlist" :
+                                    "This playlist is empty";
+                                color: Theme.fg;
+                                font-size: 18px; font-weight: 650;
+                                horizontal-alignment: center;
+                            }
+                            Text {
+                                text: !Workspace.ready ? "Reading the OpenLib catalog…" :
+                                    Workspace.library-empty ? "Import audio files, drop a folder onto this window, or import an existing DJ library." :
+                                    Workspace.query != "" || Workspace.filters-active ? "Adjust the search query or clear active filters." :
+                                    Workspace.view == "missing" ? "Every audio file in your library was found on disk." :
+                                    Workspace.view == "incoming" ? "New tracks added through your watch folder appear here for review." :
+                                    Workspace.is-folder-view ? "Create playlists inside this folder or choose a playlist from the sidebar." :
+                                    Workspace.is-smart-playlist ? "Edit the smart playlist rules or import more tracks." :
+                                    "Drag tracks here from All tracks or drop audio files directly onto this playlist.";
+                                color: Theme.muted;
+                                wrap: word-wrap;
+                                horizontal-alignment: center; font-size: 13px;
+                            }
+                            HorizontalLayout {
+                                alignment: center; spacing: 8px;
+                                padding-top: 14px;
+                                if Workspace.ready && Workspace.library-empty : ActionButton {
+                                    label: "Import music"; primary: true; enabled: !Workspace.busy;
+                                    clicked => { Workspace.command("import"); }
+                                }
+                                if Workspace.ready && Workspace.library-empty : ActionButton {
+                                    label: "Import DJ library"; enabled: !Workspace.busy;
+                                    clicked => { Workspace.command("workflow:import"); }
+                                }
+                                if Workspace.ready && Workspace.library-empty : ActionButton {
+                                    label: "Load demo library"; enabled: !Workspace.busy;
+                                    clicked => { Workspace.command("demo"); }
+                                }
+                                if Workspace.query != "" || Workspace.filters-active : ActionButton {
+                                    label: "Clear filters"; clicked => { Workspace.command("clear-filters"); }
+                                }
+                                if Workspace.view == "incoming" && !Workspace.library-empty : ActionButton {
+                                    label: "Configure watch folder"; clicked => { Workspace.command("workflow:watch"); }
+                                }
+                                if Workspace.is-folder-view : ActionButton {
+                                    label: "New playlist"; clicked => { Workspace.command("new-playlist"); }
+                                }
+                                if Workspace.is-smart-playlist && !Workspace.filters-active && Workspace.query == "" : ActionButton {
+                                    label: "Edit rules"; clicked => { Workspace.command("edit-playlist"); }
+                                }
+                                if (Workspace.is-playlist && !Workspace.is-folder-view) && Workspace.query == "" && !Workspace.filters-active : ActionButton {
+                                    label: "Browse all tracks"; clicked => { Workspace.navigate("library"); }
+                                }
                             }
                         }
+
                     }
-                    PaneHandle {
-                        x: root.sidebar-width - self.width / 2;
-                        y: 0px;
-                        height: parent.height;
-                        label: "Resize sidebar";
-                        drag(x) => { Workspace.sidebar-size = x.clamp(150px, root.max-sidebar-width) / 1px; }
-                        step(amount) => { Workspace.sidebar-size = (root.sidebar-width + amount * 1px).clamp(150px, root.max-sidebar-width) / 1px; }
-                        commit => { Workspace.save-pane-sizes(); }
-                        reset => { Workspace.sidebar-size = 0; Workspace.save-pane-sizes(); }
+                    // In narrow windows the panel slides over the table instead of squeezing it.
+                    if root.panel-shown && !root.panel-docked : Rectangle {
+                        y: workspace.y; height: workspace.height;
+                        background: Theme.scrim;
+                        TouchArea { clicked => { Workspace.command("panel:dismiss"); } }
                     }
-                    if root.docked-inspector : PaneHandle {
-                        x: parent.width - root.inspector-width - self.width / 2;
-                        y: 0px;
-                        height: parent.height;
+                    if root.panel-shown : SidePanel {
+                        x: parent.width - self.width;
+                        y: workspace.y;
+                        width: min(root.panel-width, parent.width - 36px);
+                        height: workspace.height;
+                        tab: root.panel-tab;
+                        show(which) => { Workspace.command("panel:" + which); }
+                        hide => { root.toggle-panel(); }
+                        TouchArea { z: -1; }
+                    }
+                    if root.panel-docked : PaneHandle {
+                        x: parent.width - root.panel-width - self.width / 2;
+                        y: workspace.y + 32px;
+                        height: workspace.height - 32px;
                         label: "Resize track details";
-                        drag(x) => { Workspace.inspector-size = (root.width - x).clamp(260px, root.max-inspector-width) / 1px; }
-                        step(amount) => { Workspace.inspector-size = (root.inspector-width - amount * 1px).clamp(260px, root.max-inspector-width) / 1px; }
+                        drag(x) => { Workspace.inspector-size = (root.width - x).clamp(270px, root.max-panel-width) / 1px; }
+                        step(amount) => { Workspace.inspector-size = (root.panel-width - amount * 1px).clamp(270px, root.max-panel-width) / 1px; }
                         commit => { Workspace.save-pane-sizes(); }
                         reset => { Workspace.inspector-size = 0; Workspace.save-pane-sizes(); }
                     }
                 }
-                deck-bar := DeckBar {}
+            }
+            if !Workspace.sidebar-hidden : PaneHandle {
+                x: root.sidebar-width - self.width / 2;
+                y: 52px;
+                height: root.height - 52px;
+                label: "Resize sidebar";
+                drag(x) => { Workspace.sidebar-size = x.clamp(180px, root.max-sidebar-width) / 1px; }
+                step(amount) => { Workspace.sidebar-size = (root.sidebar-width + amount * 1px).clamp(180px, root.max-sidebar-width) / 1px; }
+                commit => { Workspace.save-pane-sizes(); }
+                reset => { Workspace.sidebar-size = 0; Workspace.save-pane-sizes(); }
             }
         }
 
-        // Zero-layout-shift floating multi-select bar (only shown for 2+ selected tracks or hidden selection)
+        // What you can do with several tracks at once.
         if root.multi-bar-open : Rectangle {
-            width: min(root.table-pane-width - 24px, multi-row.preferred-width);
-            height: 40px;
-            x: root.sidebar-width + (root.table-pane-width - self.width) / 2;
-            y: deck-bar.y - 26px - self.height - 10px;
-            border-radius: 8px;
+            width: min(workspace.width - 24px, multi-row.preferred-width);
+            height: 46px;
+            x: root.sidebar-width + (workspace.width - self.width) / 2;
+            y: root.height - self.height - 16px;
+            border-radius: Theme.radius-card;
             border-width: 1px;
-            border-color: Theme.accent-border;
+            border-color: Theme.line-hi;
             background: Theme.over;
-            drop-shadow-blur: 16px;
-            drop-shadow-color: #00000078;
-            drop-shadow-offset-y: 4px;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: Theme.shadow;
+            drop-shadow-offset-y: 8px;
             TouchArea {}
             multi-row := HorizontalLayout {
-                padding-left: 12px; padding-right: 10px;
-                spacing: 6px;
-                alignment: center;
+                padding: 8px;
+                padding-left: 14px;
+                spacing: 4px;
                 Text {
                     text: Workspace.selection-count + " selected" + (Workspace.hidden-selection-count > 0 ? " · " + Workspace.hidden-selection-count + " hidden" : "");
-                    color: Theme.accent;
-                    font-size: 12px;
+                    color: Theme.fg;
+                    font-size: 13px;
                     font-weight: 600;
                     vertical-alignment: center;
                     accessible-live-region: polite;
                 }
-                Rectangle { width: 1px; height: 16px; y: (parent.height - 16px) / 2; background: Theme.line; }
-                ActionButton {
-                    y: (parent.height - 26px) / 2;
-                    min-height: 26px; preferred-height: 26px; max-height: 26px;
-                    horizontal-padding: 9px; text-size: 11.5px;
-                    label: "Add to Playlist";
-                    clicked => { Workspace.command("add-to-playlist"); }
-                }
-                ActionButton {
-                    y: (parent.height - 26px) / 2;
-                    min-height: 26px; preferred-height: 26px; max-height: 26px;
-                    horizontal-padding: 9px; text-size: 11.5px;
-                    label: "Tag";
-                    clicked => { Workspace.command("tag-selection"); }
-                }
-                ActionButton {
-                    y: (parent.height - 26px) / 2;
-                    min-height: 26px; preferred-height: 26px; max-height: 26px;
-                    horizontal-padding: 9px; text-size: 11.5px;
-                    label: "Edit";
-                    clicked => { Workspace.command("bulk-edit"); }
-                }
-                if Workspace.manual-playlist : ActionButton {
-                    y: (parent.height - 26px) / 2;
-                    min-height: 26px; preferred-height: 26px; max-height: 26px;
-                    horizontal-padding: 9px; text-size: 11.5px;
-                    label: "Remove";
-                    clicked => { Workspace.command("playlist-remove"); }
-                }
-                sel-more-btn := ActionButton {
-                    y: (parent.height - 26px) / 2;
-                    min-height: 26px; preferred-height: 26px; max-height: 26px;
-                    horizontal-padding: 9px; text-size: 11.5px;
-                    label: "More ▾";
+                Rectangle { width: 6px; }
+                ActionButton { icon: "playlist"; label: "Add to playlist"; quiet: true; clicked => { Workspace.command("add-to-playlist"); } }
+                ActionButton { icon: "tag"; label: "Tag"; quiet: true; clicked => { Workspace.command("tag-selection"); } }
+                ActionButton { icon: "edit"; label: "Edit"; quiet: true; clicked => { Workspace.command("bulk-edit"); } }
+                if Workspace.manual-playlist : ActionButton { label: "Remove"; quiet: true; clicked => { Workspace.command("playlist-remove"); } }
+                sel-more := ActionButton {
+                    icon: "more"; label: "More";
+                    quiet: true;
                     description: "More selection actions";
                     clicked => {
-                        Workspace.menu-anchor-x = sel-more-btn.absolute-position.x + sel-more-btn.width;
-                        Workspace.menu-anchor-y = sel-more-btn.absolute-position.y + sel-more-btn.height + 4px;
+                        Workspace.menu-anchor-x = sel-more.absolute-position.x + sel-more.width;
+                        Workspace.menu-anchor-y = sel-more.absolute-position.y + sel-more.height + 6px;
                         Workspace.menu-align-end = true;
                         Workspace.command("selection-actions");
                     }
                 }
-                if Workspace.hidden-selection-count > 0 : ActionButton {
-                    y: (parent.height - 26px) / 2;
-                    min-height: 26px; preferred-height: 26px; max-height: 26px;
-                    horizontal-padding: 8px; text-size: 11.5px;
-                    label: "Clear hidden"; quiet: true;
-                    clicked => { Workspace.command("clear-hidden-selection"); }
-                }
-                ActionButton {
-                    y: (parent.height - 26px) / 2;
-                    min-height: 26px; preferred-height: 26px; max-height: 26px;
-                    horizontal-padding: 8px; text-size: 11.5px;
-                    label: "Deselect"; quiet: true;
+                if Workspace.hidden-selection-count > 0 : ActionButton { label: "Clear hidden"; quiet: true; clicked => { Workspace.command("clear-hidden-selection"); } }
+                IconButton {
+                    icon: "close"; icon-size: 11px; width: 28px;
+                    quiet: true;
+                    description: "Clear selection";
+                    tooltip: "Clear selection";
                     clicked => { Workspace.command("clear-selection"); }
                 }
             }
         }
 
-        // Non-modal Library Activity floating popover anchored below AppBar
         if Workspace.activity-open : Rectangle {
-            width: parent.width; height: parent.height;
             TouchArea { clicked => { Workspace.activity-open = false; } }
-            ActivityPopover {
-                x: max(12px, parent.width - self.width - 14px);
-                y: 48px;
+            Arrive {
+                from: -6px;
+                ActivityPopover {
+                    x: max(12px, parent.width - self.width - 14px);
+                    y: below.y + filters.y + (root.filter-row ? 46px : 8px);
+                }
             }
         }
 
-        // Floating Toast Notification — anchored inside the table pane cleanly above the status bar & multi-select pill
         if Workspace.notice != "" : Rectangle {
-            width: min(root.table-pane-width - 32px, toast-row.preferred-width + 20px);
-            height: 34px;
-            x: root.sidebar-width + (root.table-pane-width - self.width) / 2;
-            y: max(54px, deck-bar.y - 26px - self.height - (root.multi-bar-open ? 58px : 10px));
-            border-radius: 6px;
+            private property <float> shown: 0;
+            init => { self.shown = 1; }
+            animate shown { duration: 220ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+            opacity: self.shown;
+            width: min(root.notice-area - 32px, toast-row.preferred-width);
+            height: 36px;
+            x: root.sidebar-width + (root.notice-area - self.width) / 2;
+            y: root.height - self.height - (root.multi-bar-open ? 72px : 16px) + (1 - self.shown) * 8px;
+            border-radius: Theme.radius-card;
             border-width: 1px;
-            border-color: Workspace.notice-error ? #f3a49e44 : Theme.line-hi;
-            background: Workspace.notice-error ? #502222 : Theme.over;
-            drop-shadow-blur: 14px;
-            drop-shadow-color: #00000066;
-            drop-shadow-offset-y: 4px;
+            border-color: Workspace.notice-error ? #ff9c9450 : Theme.line-hi;
+            background: Workspace.notice-error ? Theme.danger-surface : Theme.over;
+            drop-shadow-blur: 20px;
+            drop-shadow-color: Theme.shadow;
+            drop-shadow-offset-y: 6px;
             toast-row := HorizontalLayout {
-                padding-left: 14px; padding-right: 10px; spacing: 10px;
+                padding-left: 14px; padding-right: 12px; spacing: 12px;
                 Text {
                     text: Workspace.notice;
-                    color: Workspace.notice-error ? #ffd5d1 : Theme.fg;
-                    font-size: 12px; font-weight: 520;
+                    color: Workspace.notice-error ? #ffd9d5 : Theme.fg;
+                    font-size: 13px; font-weight: 500;
                     vertical-alignment: center;
                     overflow: elide;
                     accessible-live-region: Workspace.notice-error ? assertive : polite;
                 }
-                VectorIcon {
-                    name: "close"; size: 11px; tint: Theme.faint;
-                    y: (parent.height - 11px) / 2;
-                }
+                VectorIcon { name: "close"; size: 10px; tint: Theme.faint; y: (parent.height - 10px) / 2; }
             }
             toast-hit := TouchArea {
-                mouse-cursor: pointer;
                 changed has-hover => { Workspace.pause-notice(self.has-hover); }
                 clicked => { Workspace.dismiss-notice(); }
             }
         }
 
-        // Anchored dropdown menu for Import ▾, Playlist actions, and Selection More
         if Workspace.menu-open : AnchoredMenu {
             viewport-width: root.width;
             viewport-height: root.height;
         }
 
-        // External file drop overlay — aligned flush below the 46px AppBar
         if Workspace.dragging : Rectangle {
-            x: root.sidebar-width;
-            y: 46px;
-            width: parent.width - self.x;
-            height: parent.height - self.y;
-            background: #181817dd;
-            border-width: 2px; border-color: Theme.accent;
+            x: root.sidebar-width + 8px;
+            y: below.y + workspace.y + 8px;
+            width: workspace.width - 16px;
+            height: workspace.height - 16px;
+            border-radius: Theme.radius-card;
+            background: Theme.panel;
+            border-width: 2px; border-color: Theme.key-line;
             VerticalLayout {
                 alignment: center;
                 spacing: 8px;
                 Text {
                     text: Workspace.drop-target-label;
                     horizontal-alignment: center;
-                    font-size: 15px; font-weight: 650; color: Theme.accent;
+                    font-size: 18px; font-weight: 650; color: Theme.fg;
                 }
                 Subtle {
-                    text: "MP3 · FLAC · WAV · AIFF · M4A · AAC · ALAC · OGG · Opus";
+                    text: "MP3, FLAC, WAV, AIFF, M4A, AAC, ALAC, OGG, Opus";
                     horizontal-alignment: center;
-                    font-size: 12px;
+                    font-size: 13px;
                 }
             }
         }
@@ -1643,18 +1131,19 @@ export component MainWindow inherits Window {
         if SpectrogramState.open : SpectrogramOverlay {}
         Rectangle {
             visible: root.about-open;
-            background: #000a;
+            background: Theme.scrim;
             TouchArea { clicked => { root.about-open = false; table.activate(); } }
             about-focus := FocusScope {}
             Rectangle {
-                width: 360px; height: 245px;
+                width: 360px; height: 280px;
                 background: Theme.panel;
-                border-radius: 12px; border-width: 1px; border-color: Theme.line;
+                border-radius: Theme.radius-sheet; border-width: 1px; border-color: Theme.line-hi;
                 TouchArea {}
                 VerticalLayout {
                     padding: 24px; spacing: 16px;
+                    HorizontalLayout { alignment: start; BrandMark {} }
                     Text { text: "OpenLib"; color: Theme.fg; font-size: 20px; font-weight: 650; }
-                    Subtle { text: "Local DJ library workstation"; }
+                    Subtle { text: "Your DJ library, on your Mac."; }
                     AboutSlint {}
                     Rectangle { vertical-stretch: 1; }
                     HorizontalLayout {

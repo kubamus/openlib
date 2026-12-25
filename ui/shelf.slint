@@ -1,0 +1,203 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, VectorIcon } from "theme.slint";
+import { Workspace } from "workspace-data.slint";
+
+struct Tool {
+    icon: string,
+    title: string,
+    detail: string,
+    action: string,
+    track: bool,
+}
+
+component ToolRow inherits Rectangle {
+    in property <Tool> tool;
+    in property <string> note;
+    in property <bool> attention;
+    private property <bool> enabled: Workspace.ready && !Workspace.busy && (!root.tool.track || Workspace.cursor-index >= 0);
+    height: 56px;
+    background: hit.pressed ? Theme.press : hit.has-hover ? Theme.surface : transparent;
+    animate background { duration: Theme.quick; easing: ease; }
+    opacity: root.enabled ? 1.0 : 0.5;
+    border-width: focus.has-focus && !root.by-mouse ? 2px : 0px;
+    border-color: Theme.focus;
+    border-radius: Theme.radius-card;
+    private property <bool> by-mouse;
+    forward-focus: focus;
+    accessible-role: button;
+    accessible-label: root.tool.title;
+    accessible-description: root.tool.detail;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.open(); }
+    function open() {
+        if (!root.enabled) { return; }
+        if (root.tool.action == "missing") { Workspace.navigate("missing"); }
+        else { Workspace.command(root.tool.action); }
+    }
+    focus := FocusScope {
+        x: 0px; width: 100%;
+        enabled: root.enabled;
+        changed has-focus => { if (!self.has-focus) { root.by-mouse = false; } }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { root.open(); return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea { enabled: root.enabled; clicked => { root.by-mouse = true; root.open(); } }
+    HorizontalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 14px;
+        VectorIcon { name: root.tool.icon; size: 18px; tint: Theme.muted; y: (parent.height - 18px) / 2; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text { min-width: 0px; text: root.tool.title; color: Theme.fg; font-size: 13.5px; font-weight: 600; overflow: elide; }
+            Text {
+                min-width: 0px;
+                text: root.tool.track && Workspace.cursor-index < 0 ? "Select a track in the library first." : root.tool.detail;
+                color: Theme.faint; font-size: 12.5px; overflow: elide;
+            }
+        }
+        if root.note != "" : Text {
+            text: root.note;
+            color: root.attention ? Theme.fg : Theme.faint;
+            font-size: 12.5px;
+            font-weight: root.attention ? 600 : 450;
+            vertical-alignment: center;
+        }
+        VectorIcon { name: "chevron-right"; size: 11px; tint: Theme.faint; y: (parent.height - 11px) / 2; }
+    }
+}
+
+component ToolGroup inherits VerticalLayout {
+    in property <string> title;
+    in property <[Tool]> tools;
+    spacing: 8px;
+    Text { text: root.title; color: Theme.muted; font-size: 13px; font-weight: 600; }
+    Rectangle {
+        background: Theme.panel;
+        border-radius: Theme.radius-card;
+        VerticalLayout {
+            for tool[index] in root.tools : ToolRow {
+                tool: tool;
+                note: tool.action == "missing" ? (Workspace.maintenance.length > 0 && Workspace.maintenance[0].alert ? Workspace.maintenance[0].count + " missing" : "None missing") :
+                    tool.action == "workflow:watch" ? (Workspace.watch-error ? "Needs attention" : Workspace.watch-active ? "On" : "Off") :
+                    tool.action == "set-session" && Workspace.session-count >= 0 ? "Recording · \{Workspace.session-count}" : "";
+                attention: (tool.action == "missing" && Workspace.maintenance.length > 0 && Workspace.maintenance[0].alert) ||
+                    (tool.action == "workflow:watch" && Workspace.watch-error);
+                if index > 0 : Rectangle { x: 46px; y: 0px; width: parent.width - 60px; height: 1px; background: Theme.line; }
+            }
+        }
+    }
+}
+
+// The tool pages. Each groups features by the job they do, with one line on what happens.
+export component Shelf inherits Rectangle {
+    background: Theme.base;
+    private property <string> page: Workspace.shelf;
+    changed page => { scroll.content-y = 0px; }
+    accessible-role: groupbox;
+    accessible-label: root.heading;
+    out property <string> heading: root.page == "prepare" ? "Prepare" : root.page == "cleanup" ? "Clean up" : root.page == "transfer" ? "Import & export" : "Settings";
+    out property <string> caption: root.page == "prepare" ? "Get tracks ready to mix" :
+        root.page == "cleanup" ? "Keep files and metadata in order" :
+        root.page == "transfer" ? "Move music and libraries in and out" : "Analysis, folders, and connections";
+    scroll := ScrollView {
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        VerticalLayout {
+            private property <length> gutter: max(24px, (scroll.visible-width - 760px) / 2);
+            width: scroll.visible-width;
+            padding-left: self.gutter; padding-right: self.gutter;
+            padding-top: 20px; padding-bottom: 32px;
+            spacing: 24px;
+            alignment: start;
+
+            if root.page == "prepare" : ToolGroup {
+                title: "Mixing";
+                tools: [
+                    { icon: "mix", title: "Find mixable tracks", detail: "Matches for one track by key and tempo", action: "workflow:mix" },
+                    { icon: "phrases", title: "Phrase prep", detail: "Sections, vocals, and mix points for the selected track", action: "workflow:phrases", track: true },
+                    { icon: "cues", title: "Apply a cue template", detail: "The same cues and loops across several tracks", action: "workflow:cues" },
+                ];
+            }
+            if root.page == "prepare" : ToolGroup {
+                title: "Sets";
+                tools: [
+                    { icon: "setlist", title: "Match a set list", detail: "Paste a tracklist and turn it into a playlist", action: "workflow:setlist" },
+                    { icon: "record", title: "Record a set", detail: "Everything you play is saved as a playlist", action: "set-session" },
+                ];
+            }
+            if root.page == "prepare" : ToolGroup {
+                title: "Analysis";
+                tools: [
+                    { icon: "waveform", title: "Analyze new tracks", detail: "Waveform, BPM, and key for tracks that have none", action: "analyze-unanalyzed" },
+                    { icon: "key", title: "Find missing keys", detail: "Detect the key where it is empty", action: "missing-keys" },
+                    { icon: "spectrum", title: "Check audio quality", detail: "Spectrogram of the selected track", action: "spectrogram", track: true },
+                ];
+            }
+
+            if root.page == "cleanup" : ToolGroup {
+                title: "Files";
+                tools: [
+                    { icon: "alert", title: "Missing files", detail: "Tracks whose audio can’t be found", action: "missing" },
+                    { icon: "link", title: "Relink moved files", detail: "Point missing tracks at their new folder", action: "workflow:relink" },
+                    { icon: "duplicates", title: "Find duplicates", detail: "Compare by metadata, file, or sound", action: "workflow:duplicates" },
+                    { icon: "folder", title: "Organize and rename files", detail: "Preview new names and folders, then move", action: "workflow:organize" },
+                ];
+            }
+            if root.page == "cleanup" : ToolGroup {
+                title: "Metadata";
+                tools: [
+                    { icon: "smart", title: "Clean up metadata", detail: "Fix titles, artists, and genres in batches", action: "workflow:recipes" },
+                    { icon: "tag", title: "Manage tags", detail: "Create, rename, or delete tags", action: "manage-tags" },
+                    { icon: "file", title: "Write tags to files", detail: "Save library metadata into the audio files", action: "workflow:write-tags" },
+                ];
+            }
+
+            if root.page == "transfer" : ToolGroup {
+                title: "Bring in";
+                tools: [
+                    { icon: "incoming", title: "Import music", detail: "Choose audio files, or drop them on the window", action: "import" },
+                    { icon: "folder", title: "Import a folder", detail: "Everything inside, including subfolders", action: "import-folder" },
+                    { icon: "library", title: "Import a DJ library", detail: "Rekordbox, Traktor, Serato, VirtualDJ, iTunes, M3U, CSV", action: "workflow:import" },
+                    { icon: "tag", title: "Import tags and ratings", detail: "From a JSON file, matched by filename", action: "workflow:tags" },
+                    { icon: "watch", title: "Watch a folder", detail: "New files go straight to Incoming", action: "workflow:watch" },
+                ];
+            }
+            if root.page == "transfer" : ToolGroup {
+                title: "Send out";
+                tools: [
+                    { icon: "export", title: "Export DJ library", detail: "Tracks and playlists for another DJ app", action: "workflow:export" },
+                    { icon: "sync", title: "Update Rekordbox", detail: "Ratings, tags, and comments for tracks already there", action: "workflow:rekordbox" },
+                ];
+            }
+            if root.page == "transfer" : ToolGroup {
+                title: "Backups";
+                tools: [
+                    { icon: "backup", title: "Back up library", detail: "Save a copy of the catalog. Audio files stay put", action: "workflow:backup" },
+                    { icon: "history", title: "Restore a backup", detail: "The current catalog is saved first", action: "workflow:restore" },
+                ];
+            }
+
+            if root.page == "settings" : ToolGroup {
+                title: "Library";
+                tools: [
+                    { icon: "columns", title: "Track columns", detail: "Choose, reorder, and set row height", action: "track-columns" },
+                    { icon: "watch", title: "Watch a folder", detail: "New files go straight to Incoming", action: "workflow:watch" },
+                    { icon: "key", title: "Key analysis", detail: "Choose the model that detects keys", action: "workflow:key" },
+                    { icon: "activity", title: "Background analysis", detail: "Progress, pause, and failed tracks", action: "activity" },
+                ];
+            }
+            if root.page == "settings" : ToolGroup {
+                title: "App";
+                tools: [
+                    { icon: "keyboard", title: "Keyboard shortcuts", detail: "Every shortcut in one list", action: "shortcuts" },
+                    { icon: "plug", title: "Local API", detail: "Let other apps on this Mac read the library", action: "workflow:api" },
+                    { icon: "backup", title: "Back up library", detail: "Save a copy of the catalog. Audio files stay put", action: "workflow:backup" },
+                    { icon: "history", title: "Restore a backup", detail: "The current catalog is saved first", action: "workflow:restore" },
+                ];
+            }
+        }
+    }
+}

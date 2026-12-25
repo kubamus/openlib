@@ -5,10 +5,10 @@ use std::{
 
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
-use super::super::{BeatSegment, GridLabel, RulerTick, WaveBin};
+use super::super::{BeatSegment, GridLabel, RulerTick, WaveBin, tint::Tint, wave_image};
 
 #[derive(Clone, Copy)]
-struct Palette {
+pub(super) struct Palette {
     low: [u8; 3],
     mid: [u8; 3],
     high: [u8; 3],
@@ -60,25 +60,16 @@ const PALETTES: [Palette; 6] = [
     },
 ];
 
-fn palette(mode: usize) -> Palette {
-    PALETTES[mode.min(PALETTES.len() - 1)]
-}
+/// The palette choice after the fixed ones, and the default: colours of the track's key.
+pub(super) const MATCH_KEY: usize = PALETTES.len();
 
-fn dim(rgb: [u8; 3], factor: f32) -> [u8; 3] {
-    [
-        (f32::from(rgb[0]) * factor).round().clamp(0.0, 255.0) as u8,
-        (f32::from(rgb[1]) * factor).round().clamp(0.0, 255.0) as u8,
-        (f32::from(rgb[2]) * factor).round().clamp(0.0, 255.0) as u8,
-    ]
-}
-
-fn mix3(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
-    let t = t.clamp(0.0, 1.0);
-    [
-        (f32::from(a[0]) + (f32::from(b[0]) - f32::from(a[0])) * t).round() as u8,
-        (f32::from(a[1]) + (f32::from(b[1]) - f32::from(a[1])) * t).round() as u8,
-        (f32::from(a[2]) + (f32::from(b[2]) - f32::from(a[2])) * t).round() as u8,
-    ]
+pub(super) fn palette(mode: usize, tint: &Tint) -> Palette {
+    PALETTES.get(mode).copied().unwrap_or(Palette {
+        low: tint.wave_low,
+        mid: tint.wave_mid,
+        high: tint.wave_high,
+        mono: false,
+    })
 }
 
 fn put_pixel(
@@ -127,107 +118,36 @@ fn fill_rect(
     }
 }
 
-/// Renders a cached pair of HiDPI (played, unplayed) overview/compact waveform images.
-/// Using two static images lets Slint clip the played overlay at 60+ fps with zero CPU cost.
+/// Renders (played, unplayed) images of the whole track for the overview and for the
+/// loaded track's table row. Slint clips one over the other, so playback costs nothing.
 pub(super) fn render_overview_pair(
     peaks: &[f32],
     detail_bins: &[WaveBin],
-    duration: f64,
-    segments: &[BeatSegment],
-    mode: usize,
+    palette: Palette,
+    width: u32,
+    height: u32,
 ) -> (Image, Image) {
-    let width: usize = 1200;
-    let height: usize = 96;
-    if peaks.is_empty() && detail_bins.is_empty() {
+    let levels = if detail_bins.is_empty() {
+        openlib::envelope(peaks.len(), width as usize, |index| {
+            [peaks[index], peaks[index], 0.0, 0.0]
+        })
+    } else {
+        openlib::envelope(detail_bins.len(), width as usize, |index| {
+            let bin = &detail_bins[index];
+            [bin.peak, bin.low, bin.mid, bin.high]
+        })
+    };
+    if levels.is_empty() {
         return (Image::default(), Image::default());
     }
-    let pal = palette(mode);
-    let mut played_buf = SharedPixelBuffer::<Rgba8Pixel>::new(width as u32, height as u32);
-    let mut unplayed_buf = SharedPixelBuffer::<Rgba8Pixel>::new(width as u32, height as u32);
-    let played = played_buf.make_mut_slice();
-    let unplayed = unplayed_buf.make_mut_slice();
-
-    let center_y = height / 2;
-    let max_half = (height as f32 * 0.44).max(2.0);
-    // Crisp 2px bars with 1px gap (400 bars across 1200px).
-    let step = 3;
-    let bar_w = 2;
-    let cols = width / step;
-
-    for col in 0..cols {
-        let x = col * step;
-        let (peak, low, mid, high) = if !detail_bins.is_empty() {
-            let start = col * detail_bins.len() / cols;
-            let end = ((col + 1) * detail_bins.len() / cols).max(start + 1).min(detail_bins.len());
-            let mut p = 0.0_f32;
-            let mut l = 0.0_f32;
-            let mut m = 0.0_f32;
-            let mut h = 0.0_f32;
-            for bin in &detail_bins[start..end] {
-                p = p.max(bin.peak);
-                l = l.max(bin.low);
-                m = m.max(bin.mid);
-                h = h.max(bin.high);
-            }
-            (p, l, m, h)
-        } else {
-            let start = col * peaks.len() / cols;
-            let end = ((col + 1) * peaks.len() / cols).max(start + 1).min(peaks.len());
-            let mut p = 0.0_f32;
-            for &v in &peaks[start..end] {
-                p = p.max(v);
-            }
-            (p, p, 0.0, 0.0)
-        };
-
-        let half = (peak.clamp(0.0, 1.0) * max_half).round().max(1.0) as usize;
-        let y0 = center_y.saturating_sub(half);
-        let h_px = (half * 2).max(2).min(height - y0);
-
-        if pal.mono || detail_bins.is_empty() {
-            fill_rect(played, width, height, x, y0, bar_w, h_px, pal.low, 255);
-            fill_rect(unplayed, width, height, x, y0, bar_w, h_px, dim(pal.low, 0.56), 255);
-        } else {
-            let sum = (low + mid + high).max(0.001);
-            let low_frac = low / sum;
-            let mid_frac = (low + mid) / sum;
-            // Outer tip: high, middle: mid, inner core: low (legacy overview 3-band mix).
-            let blended = mix3(mix3(pal.low, pal.mid, mid / (low + mid).max(0.001)), pal.high, high / sum);
-            fill_rect(played, width, height, x, y0, bar_w, h_px, blended, 255);
-            fill_rect(unplayed, width, height, x, y0, bar_w, h_px, dim(blended, 0.56), 255);
-
-            let mid_half = (half as f32 * mid_frac).round() as usize;
-            if mid_half > 0 {
-                let my0 = center_y.saturating_sub(mid_half);
-                let mh = (mid_half * 2).min(height - my0);
-                fill_rect(played, width, height, x, my0, bar_w, mh, pal.mid, 220);
-                fill_rect(unplayed, width, height, x, my0, bar_w, mh, dim(pal.mid, 0.56), 220);
-            }
-            let low_half = (half as f32 * low_frac).round() as usize;
-            if low_half > 0 {
-                let ly0 = center_y.saturating_sub(low_half);
-                let lh = (low_half * 2).min(height - ly0);
-                fill_rect(played, width, height, x, ly0, bar_w, lh, pal.low, 240);
-                fill_rect(unplayed, width, height, x, ly0, bar_w, lh, dim(pal.low, 0.56), 240);
-            }
-        }
-    }
-
-    // Subtle compact beatgrid anchor ticks along the bottom (legacy parity: app.js:3379-3384).
-    if duration > 0.0 && !segments.is_empty() {
-        for seg in segments {
-            let x = ((f64::from(seg.anchor) / duration) * width as f64).round() as usize;
-            if x < width {
-                fill_rect(played, width, height, x, height - 10, 2, 10, [247, 181, 143], 220);
-                fill_rect(unplayed, width, height, x, height - 10, 2, 10, [247, 181, 143], 150);
-            }
-        }
-    }
-
-    (
-        Image::from_rgba8(played_buf),
-        Image::from_rgba8(unplayed_buf),
-    )
+    let colors = if palette.mono {
+        [palette.low; 3]
+    } else {
+        [palette.low, palette.mid, palette.high]
+    };
+    let played = wave_image::render(&levels, width, height, colors);
+    let unplayed = wave_image::render_unplayed(&levels, width, height, colors);
+    (Image::from_rgba8(played), Image::from_rgba8(unplayed))
 }
 
 pub(super) struct DetailRender {
@@ -311,7 +231,7 @@ pub(super) struct DetailRequest {
     pub bins_per_second: f32,
     pub duration: f64,
     pub segments: Arc<[BeatSegment]>,
-    pub palette: usize,
+    pub palette: Palette,
 }
 
 pub(super) struct DetailRenderer {
@@ -430,8 +350,8 @@ fn draw_detail_band(
     }
 }
 
-/// Renders the zoomed precision waveform with true peak-max pooling, DJ overlap-layered
-/// 3-band coloring, beatgrid lines and time ruler ticks. The playhead is drawn
+/// Renders the zoomed waveform with true peak-max pooling, layered like the overview,
+/// and beatgrid lines. The time ruler is drawn separately from the returned ticks. The playhead is drawn
 /// separately, so a moving viewport can translate this image between renders.
 fn render_detail_window(request: &DetailRequest) -> DetailRender {
     let DetailRequest {
@@ -441,15 +361,15 @@ fn render_detail_window(request: &DetailRequest) -> DetailRender {
         bins_per_second: detail_resolution,
         duration,
         segments,
-        palette: mode,
+        palette: pal,
     } = request;
     let duration = *duration;
     let detail_resolution = *detail_resolution;
     let window_start = window.start;
     let span = window.span;
     let width = window.width;
-    let height: usize = 220;
-    let pal = palette(*mode);
+    let height: usize = 304;
+    let pal = *pal;
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width as u32, height as u32);
     let pixels = buffer.make_mut_slice();
 
@@ -463,11 +383,11 @@ fn render_detail_window(request: &DetailRequest) -> DetailRender {
         center_y,
         width,
         1,
-        [58, 56, 52],
-        140,
+        [255, 255, 255],
+        24,
     );
 
-    let max_half = height as f32 * 0.40;
+    let max_half = height as f32 * 0.47;
     let has_detail = !detail_bins.is_empty() && detail_resolution > 0.0;
     let has_peaks = !peaks.is_empty() && duration > 0.0;
 
@@ -503,25 +423,18 @@ fn render_detail_window(request: &DetailRequest) -> DetailRender {
             if pal.mono || !has_detail {
                 draw_detail_band(pixels, width, height, x, peak_h.max(1.0), pal.low, 255);
             } else {
-                // Draw the stronger low/mid band behind the weaker band,
-                // with the high band at the core.
-                let low_h = low.clamp(0.0, 1.0) * max_half;
-                let mid_h = (mid * 0.88).clamp(0.0, 1.0) * max_half;
-                let high_h = (high * 0.54).clamp(0.0, 1.0) * max_half;
-                let (back_h, back_color, front_h, front_color) = if low_h >= mid_h {
-                    (low_h, pal.low, mid_h, pal.mid)
-                } else {
-                    (mid_h, pal.mid, low_h, pal.low)
-                };
-                draw_detail_band(pixels, width, height, x, peak_h, dim(pal.low, 0.45), 180);
-                draw_detail_band(pixels, width, height, x, back_h, back_color, 245);
-                draw_detail_band(pixels, width, height, x, front_h, front_color, 235);
-                draw_detail_band(pixels, width, height, x, high_h, pal.high, 255);
+                // Nested like the overview: the envelope, then the share of the mid and
+                // high bands, then the high band alone at the core.
+                let sum = (low + mid + high).max(f32::EPSILON);
+                let shares = [1.0, (mid + high) / sum, high / sum];
+                for (share, color) in shares.into_iter().zip([pal.low, pal.mid, pal.high]) {
+                    draw_detail_band(pixels, width, height, x, peak_h * share, color, 255);
+                }
             }
         }
     }
 
-    // Beatgrid lines, downbeat caps, cumulative multi-tempo bar numbers & beat numbers.
+    // Beatgrid lines, cumulative multi-tempo bar numbers & beat numbers.
     let mut grid_labels = Vec::new();
     if window.show_grid && !segments.is_empty() {
         let mut cumulative_beats: i64 = 0;
@@ -573,54 +486,18 @@ fn render_detail_window(request: &DetailRequest) -> DetailRender {
                         let beat_in_bar = (i + beat_offset).rem_euclid(4);
                         let is_downbeat = beat_in_bar == 0;
                         if x < width {
-                            if is_downbeat {
-                                fill_rect(
-                                    pixels,
-                                    width,
-                                    height,
-                                    x,
-                                    24,
-                                    4,
-                                    height - 42,
-                                    [247, 181, 143],
-                                    185,
-                                );
-                                // Downbeat top & bottom caps (precision.js:165-172)
-                                fill_rect(
-                                    pixels,
-                                    width,
-                                    height,
-                                    x.saturating_sub(4),
-                                    20,
-                                    12,
-                                    4,
-                                    [247, 181, 143],
-                                    240,
-                                );
-                                fill_rect(
-                                    pixels,
-                                    width,
-                                    height,
-                                    x.saturating_sub(4),
-                                    height - 18,
-                                    12,
-                                    4,
-                                    [247, 181, 143],
-                                    240,
-                                );
-                            } else {
-                                fill_rect(
-                                    pixels,
-                                    width,
-                                    height,
-                                    x,
-                                    28,
-                                    2,
-                                    height - 48,
-                                    [245, 239, 229],
-                                    72,
-                                );
-                            }
+                            let alpha = if is_downbeat { 143 } else { 43 };
+                            fill_rect(
+                                pixels,
+                                width,
+                                height,
+                                x,
+                                0,
+                                2,
+                                height,
+                                [255, 255, 255],
+                                alpha,
+                            );
                         }
                         if (0.0..1.0).contains(&frac) && grid_labels.len() < width / 25 {
                             let global_beat = if seg_idx == 0 {
@@ -637,7 +514,7 @@ fn render_detail_window(request: &DetailRequest) -> DetailRender {
                                         downbeat: true,
                                     });
                                 }
-                            } else if !is_downbeat && beat_px >= 32.0 {
+                            } else if !is_downbeat && beat_px >= 70.0 {
                                 grid_labels.push(GridLabel {
                                     label: (beat_in_bar + 1).to_string().into(),
                                     fraction: frac,
@@ -655,23 +532,6 @@ fn render_detail_window(request: &DetailRequest) -> DetailRender {
 
     // Clean 1 / 2 / 5 / 10 × 10^n time ruler ticks (precision.js:118-138).
     let ruler_ticks = compute_ruler_ticks(window_start, span, window.viewport_span, duration);
-    // Draw small ruler tick marks along bottom edge of waveform buffer.
-    for tick in &ruler_ticks {
-        let x = (tick.fraction * width as f32).round() as usize;
-        if x < width {
-            fill_rect(
-                pixels,
-                width,
-                height,
-                x,
-                height - 14,
-                2,
-                14,
-                [183, 175, 162],
-                140,
-            );
-        }
-    }
 
     DetailRender {
         pixels: buffer,
@@ -798,7 +658,7 @@ mod tests {
             bins_per_second: 100.0,
             duration,
             segments: Arc::default(),
-            palette: 0,
+            palette: PALETTES[0],
         };
         let first = render_detail_window(&request);
         let first_window = request.window;
@@ -807,13 +667,11 @@ mod tests {
         let width = first_window.width;
         let offset = (request.window.start_column - first_window.start_column) as usize;
 
-        // Exclude the ruler, which is painted over the raster at its bottom edge.
         for (a, b) in first
             .pixels
             .as_slice()
             .chunks_exact(width)
             .zip(second.pixels.as_slice().chunks_exact(width))
-            .take(first.pixels.height() as usize - 14)
         {
             assert_eq!(a[offset..], b[..width - offset]);
         }

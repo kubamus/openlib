@@ -8,7 +8,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Timer, TimerMode};
 
-use super::{Deck, Playback};
+use super::{Deck, Playback, waveform_render::MATCH_KEY};
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(default)]
@@ -16,14 +16,20 @@ pub(super) struct Preferences {
     pub volume: f32,
     pub snap: bool,
     pub palette: usize,
+    /// 0 in files written before "Match the key" became the default palette.
+    #[serde(default)]
+    version: u32,
 }
+
+const PREFERENCES_VERSION: u32 = 1;
 
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             volume: 0.8,
             snap: true,
-            palette: 0,
+            palette: MATCH_KEY,
+            version: PREFERENCES_VERSION,
         }
     }
 }
@@ -36,10 +42,22 @@ impl Preferences {
                     eprintln!("Could not read playback settings. {error}");
                     Self::default()
                 },
-                |saved| Self {
-                    volume: saved.volume.clamp(0.0, 1.0),
-                    palette: saved.palette.min(5),
-                    ..saved
+                |saved| {
+                    let mut preferences = Self {
+                        volume: saved.volume.clamp(0.0, 1.0),
+                        palette: saved.palette.min(MATCH_KEY),
+                        ..saved
+                    };
+                    // Palette 0 was the unchosen default. Move it on exactly once, so
+                    // picking it again later sticks.
+                    if preferences.version < PREFERENCES_VERSION {
+                        preferences.version = PREFERENCES_VERSION;
+                        if preferences.palette == 0 {
+                            preferences.palette = MATCH_KEY;
+                        }
+                        write_settings(path, preferences);
+                    }
+                    preferences
                 },
             ),
             Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -60,7 +78,8 @@ impl Preferences {
                     .iter()
                     .position(|name| *name == palette)
                 {
-                    preferences.palette = index;
+                    // The legacy app's first palette was its default too.
+                    preferences.palette = if index == 0 { MATCH_KEY } else { index };
                     write_settings(path, preferences);
                 }
                 preferences
@@ -147,7 +166,7 @@ impl Playback {
         let Ok(index) = usize::try_from(index) else {
             return;
         };
-        if index > 5 {
+        if index > MATCH_KEY {
             return;
         }
         let preferences = {
@@ -232,5 +251,28 @@ impl Playback {
                 self.resume();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_silent_default_palette_migrates_once() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("deck-settings.json");
+        let load = |json: &str| -> anyhow::Result<Preferences> {
+            fs::write(&path, json)?;
+            Ok(Preferences::load(&path, false))
+        };
+        assert_eq!(load(r#"{"volume":0.5,"snap":false,"palette":0}"#)?.palette, MATCH_KEY);
+        let saved = fs::read_to_string(&path)?;
+        assert!(saved.contains(r#""palette":6"#) && saved.contains(r#""version":1"#));
+        assert_eq!(load(r#"{"volume":0.5,"snap":false,"palette":3}"#)?.palette, 3);
+        assert_eq!(load(r#"{"palette":0,"version":1}"#)?.palette, 0);
+        assert_eq!(Preferences::load(&path, false).palette, 0);
+        assert_eq!(load(r#"{"volume":0.5}"#)?.palette, MATCH_KEY);
+        Ok(())
     }
 }

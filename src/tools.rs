@@ -26,7 +26,7 @@ static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:https?://|www
 static WHEEL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(1[012]|[1-9])\s*([AB])$").unwrap());
 static NOTE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^([A-G])\s*([#b♯♭]?)\s*(m|min|minor|maj|major)?$").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)^([A-G])\s*(#|b|♯|♭|flat|sharp)?\s*(m|min|minor|maj|major)?$").unwrap());
 static REQUEST_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*\d+[.)]\s*").unwrap());
 
 fn text(value: &Value) -> &str {
@@ -165,6 +165,36 @@ fn recipe_preview(tracks: &[Value], payload: &Value) -> Result<Value> {
     Ok(json!(updates))
 }
 
+/// Position on the harmonic (Camelot) wheel as `(1..=12, is_minor)`.
+pub fn wheel_position(value: &str) -> Option<(i32, bool)> {
+    camelot(value).filter(|(number, _)| (1..=12).contains(number))
+}
+
+/// The wheel code of a key in any notation: "Bm" is "10A".
+pub fn wheel_code(value: &str) -> Option<String> {
+    wheel_position(value).map(|(number, minor)| format!("{number}{}", if minor { 'A' } else { 'B' }))
+}
+
+/// Whether two spellings name the same key.
+pub fn same_key(left: &str, right: &str) -> bool {
+    wheel_position(left).is_some_and(|key| wheel_position(right) == Some(key))
+}
+
+/// Whether every word of a lowercase query is in `haystack` or belongs to a name of `key`,
+/// such as "bm", "10a" or "a flat minor". A lone letter is only ever text.
+pub fn matches_words(haystack: &str, key: &str, words: &[&str]) -> bool {
+    let Some(word) = words.first() else {
+        return true;
+    };
+    (haystack.contains(word) && matches_words(haystack, key, &words[1..]))
+        || (1..=words.len().min(3)).any(|count| {
+            let name = words[..count].join(" ");
+            name.chars().count() > 1
+                && same_key(key, &name)
+                && matches_words(haystack, key, &words[count..])
+        })
+}
+
 fn camelot(value: &str) -> Option<(i32, bool)> {
     const MAJOR: [i32; 12] = [8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1];
     const MINOR: [i32; 12] = [5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10];
@@ -183,9 +213,10 @@ fn camelot(value: &str) -> Option<(i32, bool)> {
         b'B' => 11,
         _ => return None,
     };
-    note += match &parsed[2] {
-        "#" | "♯" => 1,
-        "b" | "B" | "♭" => -1,
+    let accidental = parsed.get(2).map_or(String::new(), |part| part.as_str().to_lowercase());
+    note += match accidental.as_str() {
+        "#" | "♯" | "sharp" => 1,
+        "b" | "♭" | "flat" => -1,
         _ => 0,
     };
     let minor = parsed.get(3).is_some_and(|value| {
@@ -200,18 +231,60 @@ fn camelot(value: &str) -> Option<(i32, bool)> {
     ))
 }
 
+/// How far apart two tracks may drift in tempo and still count as mixable, in percent.
+pub const MIX_TOLERANCE: f64 = 6.0;
+
+/// Where a candidate key sits on the harmonic wheel relative to a reference key.
+/// Everything but `Other` is a harmonic match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyRelation {
+    Same,
+    Relative,
+    Up,
+    Down,
+    Other,
+}
+
+pub fn key_relation(reference: (i32, bool), candidate: (i32, bool)) -> KeyRelation {
+    let step = (candidate.0 - reference.0).rem_euclid(12);
+    if reference == candidate {
+        KeyRelation::Same
+    } else if reference.0 == candidate.0 {
+        KeyRelation::Relative
+    } else if reference.1 == candidate.1 && step == 1 {
+        KeyRelation::Up
+    } else if reference.1 == candidate.1 && step == 11 {
+        KeyRelation::Down
+    } else {
+        KeyRelation::Other
+    }
+}
+
+/// The candidate's tempo at half, same or double time, whichever is closest to the
+/// reference, and how far off that is in percent. `None` outside the tolerance.
+pub fn tempo_match(reference: f64, bpm: f64, tolerance: f64) -> Option<(f64, f64)> {
+    if !(reference.is_finite() && reference > 0. && bpm.is_finite() && bpm > 0.) {
+        return None;
+    }
+    let effective = [bpm, bpm * 2., bpm / 2.]
+        .into_iter()
+        .min_by(|a, b| (a - reference).abs().total_cmp(&(b - reference).abs()))?;
+    let offset = (effective - reference).abs() / reference * 100.;
+    (offset <= tolerance).then_some((effective, offset))
+}
+
 fn key_compatibility(
     first: Option<(i32, bool)>,
     second: Option<(i32, bool)>,
 ) -> (&'static str, u8) {
-    match (first, second) {
-        (Some(a), Some(b)) if a == b => ("Same key", 0),
-        (Some(a), Some(b)) if a.0 == b.0 => ("Relative key", 1),
-        (Some(a), Some(b)) if a.1 == b.1 && matches!((a.0 - b.0).abs(), 1 | 11) => {
-            ("Adjacent key", 1)
-        }
-        (Some(_), Some(_)) => ("Different key", 4),
-        _ => ("Key unavailable", 3),
+    let (Some(first), Some(second)) = (first, second) else {
+        return ("Key unavailable", 3);
+    };
+    match key_relation(first, second) {
+        KeyRelation::Same => ("Same key", 0),
+        KeyRelation::Relative => ("Relative key", 1),
+        KeyRelation::Up | KeyRelation::Down => ("Adjacent key", 1),
+        KeyRelation::Other => ("Different key", 4),
     }
 }
 
@@ -235,7 +308,7 @@ fn mixable_tracks(tracks: &[Value], payload: &Value) -> Result<Value> {
         .context("Choose a reference track with a BPM.")?;
     let threshold = payload
         .get("tolerance")
-        .map_or(Some(6.), number)
+        .map_or(Some(MIX_TOLERANCE), number)
         .filter(|value| *value > 0. && *value <= 100.)
         .context("Enter a BPM tolerance between 0 and 100%.")?;
     ensure!(
@@ -249,17 +322,11 @@ fn mixable_tracks(tracks: &[Value], payload: &Value) -> Result<Value> {
         if track["id"] == seed["id"] || truthy(&track["archived"]) || truthy(&track["missing"]) {
             continue;
         }
-        let Some(bpm) = number(&track["bpm"]).filter(|bpm| bpm.is_finite() && *bpm > 0.) else {
+        let Some((effective, offset)) =
+            number(&track["bpm"]).and_then(|bpm| tempo_match(tempo, bpm, threshold))
+        else {
             continue;
         };
-        let effective = [bpm, bpm * 2., bpm / 2.]
-            .into_iter()
-            .min_by(|a, b| (a - tempo).abs().total_cmp(&(b - tempo).abs()))
-            .unwrap();
-        let offset = (effective - tempo).abs() / tempo * 100.;
-        if offset > threshold {
-            continue;
-        }
         let (reason, rank) = key_compatibility(seed_key, camelot(field(track, "key")));
         if harmonic && rank > 1 {
             continue;

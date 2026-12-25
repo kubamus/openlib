@@ -32,6 +32,20 @@ export struct TrackRow {
     has-cover: bool,
 }
 
+export struct MixRow {
+    id: string,
+    title: string,
+    artist: string,
+    bpm: string,
+    delta: string,
+    key: string,
+    cover: image,
+    has-cover: bool,
+    // Set on the first row of each group only.
+    heading: string,
+    badge: string,
+}
+
 export struct NavigationRow {
     id: string,
     name: string,
@@ -111,7 +125,25 @@ export global Workspace {
     in property <int> session-count: -1;
     in-out property <float> sidebar-size;
     in-out property <float> inspector-size;
+    in-out property <bool> sidebar-hidden;
+    // Which tool page covers the library: "prepare", "cleanup", "transfer", "settings", or none.
+    in-out property <string> shelf;
+    callback open-shelf(string);
     callback save-pane-sizes();
+    in-out property <bool> panel-open: true;
+    // Mixes asked for where the panel does not stay open on its own; not remembered.
+    in-out property <bool> mixes-open;
+    // "Mixes next": what follows the loaded track, or the cursor track when nothing is loaded.
+    in property <[MixRow]> mixes;
+    in property <string> mix-label;
+    in property <string> mix-title;
+    callback refresh-mixes();
+    callback mix-command(string, string);
+    // Non-empty while the "Mixes with" filter is on, pinned to the track it started from.
+    in property <string> mix-filter-label;
+    in property <string> mix-filter-detail;
+    in property <[string]> bpm-options: ["Any BPM"];
+    in property <int> bpm-index;
     in property <int> selection-revision;
     in property <int> cursor-index: -1;
     in property <bool> ready;
@@ -186,6 +218,8 @@ export global Workspace {
     callback go-forward();
     callback drag-window();
     callback toggle-maximize();
+    // Centres the native window buttons on the row of controls beside them.
+    callback align-window-buttons();
     callback choose-menu-option(int);
     callback close-menu();
     callback expand(string);

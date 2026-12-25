@@ -1,40 +1,24 @@
-import "fonts/DMSans.ttf";
+import { Theme } from "tokens.slint";
 import { VectorIcon } from "icons.slint";
+export { Theme } from "tokens.slint";
 export { VectorIcon } from "icons.slint";
+export { TextField, Select } from "fields.slint";
 
-export global Theme {
-    out property <string> font-sans: "DM Sans";
-    out property <string> font-mono: "Menlo";
-    out property <brush> base: #1b1c1e;
-    out property <brush> smoke: #212224;
-    out property <brush> panel: #212224;
-    out property <brush> raised: #242526;
-    out property <brush> over: #292a2c;
-    out property <brush> well: #161719;
-    out property <brush> surface: #2c2d2f;
-    out property <brush> surface-hi: #363739;
-    out property <brush> hover: #28292b;
-    out property <brush> press: #303133;
-    out property <brush> line: #373839;
-    out property <brush> line-hi: #565655;
-    out property <brush> fg: #efeeeb;
-    out property <brush> muted: #c0beba;
-    out property <brush> faint: #a09e99;
-    out property <brush> dim: #82817d;
-    out property <brush> accent: #e2b77e;
-    out property <brush> accent-dim: #342b21;
-    out property <brush> accent-border: #775d40;
-    out property <brush> warm: #e5b777;
-    out property <brush> ink: #241a10;
-    out property <brush> danger: #f3a49e;
-    out property <brush> danger-surface: #432423;
-    out property <brush> selection: #383128;
-    out property <brush> success: #b9d1a2;
+export component TipBody inherits Rectangle {
+    in property <string> text;
+    background: Theme.over;
+    border-color: Theme.line-hi;
+    border-width: 1px;
+    border-radius: Theme.radius-nav;
+    HorizontalLayout {
+        padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
+        Text { text: root.text; color: Theme.fg; font-size: 12px; vertical-alignment: center; }
+    }
 }
 
 export component VinylSleeve inherits Rectangle {
-    border-radius: 3px;
-    background: #161926;
+    border-radius: Theme.radius-art;
+    background: #17181e;
     clip: true;
 
     Rectangle {
@@ -43,9 +27,9 @@ export component VinylSleeve inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: self.width / 2;
-        background: #1d2236;
+        background: #111217;
         border-width: 1px;
-        border-color: #2c3554;
+        border-color: #2a2c35;
     }
     Rectangle {
         width: parent.width * 0.56;
@@ -53,9 +37,9 @@ export component VinylSleeve inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: self.width / 2;
-        background: #151929;
+        background: #16171d;
         border-width: 1px;
-        border-color: #252d47;
+        border-color: #262831;
     }
     Rectangle {
         width: parent.width * 0.24;
@@ -63,7 +47,7 @@ export component VinylSleeve inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: self.width / 2;
-        background: #354166;
+        background: #4a4d5a;
     }
     Rectangle {
         width: max(2px, parent.width * 0.08);
@@ -71,96 +55,11 @@ export component VinylSleeve inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: self.width / 2;
-        background: #10131e;
+        background: #0b0c10;
     }
 }
 
 export component ActionButton inherits Rectangle {
-    in property <string> label;
-    in property <string> description: root.label;
-    in property <string> tooltip;
-    in property <bool> primary;
-    in property <bool> danger;
-    in property <bool> selected;
-    in property <bool> quiet;
-    in property <bool> enabled: true;
-    in property <bool> align-start;
-    in property <length> horizontal-padding: 11px;
-    in property <length> text-size: 12px;
-    callback clicked;
-    private property <bool> keyboard-focus: focus.has-focus && !root.clicked-by-mouse;
-    private property <bool> clicked-by-mouse;
-    forward-focus: focus;
-    accessible-role: button;
-    accessible-label: root.description;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if (root.enabled) { root.clicked(); } }
-    min-width: caption.preferred-width + 2 * root.horizontal-padding;
-    horizontal-stretch: 0;
-    vertical-stretch: 0;
-    min-height: 28px;
-    preferred-height: 28px;
-    max-height: 28px;
-    border-radius: 4px;
-    opacity: root.enabled ? 1.0 : 0.38;
-    border-width: root.keyboard-focus ? 1px : (root.quiet || root.primary) ? 0px : 1px;
-    border-color: root.keyboard-focus ? Theme.accent :
-        root.danger ? #ffa09640 :
-        root.selected ? Theme.accent-border :
-        hit.has-hover ? #ffffff26 : Theme.line;
-    background: root.danger ? (hit.has-hover ? #ff6e6438 : #ff6e6421) :
-        root.primary ? (hit.has-hover ? #edd0a6 : Theme.accent) :
-        root.selected ? Theme.accent-dim :
-        hit.has-hover ? (root.quiet ? Theme.hover : Theme.surface-hi) :
-        root.quiet ? transparent : Theme.surface;
-    animate background { duration: 120ms; }
-
-    caption := Text {
-        x: root.horizontal-padding;
-        width: max(0px, parent.width - 2 * root.horizontal-padding);
-        text: root.label;
-        color: root.danger ? Theme.danger :
-            root.primary ? Theme.ink :
-            root.selected ? Theme.accent :
-            root.quiet ? (hit.has-hover ? Theme.fg : Theme.muted) : Theme.fg;
-        font-size: root.text-size;
-        font-weight: root.primary ? 650 : root.selected ? 600 : 540;
-        horizontal-alignment: root.align-start ? left : center;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-
-    focus := FocusScope {
-        enabled: root.enabled;
-        changed has-focus => { if (!self.has-focus) { root.clicked-by-mouse = false; } }
-        key-pressed(event) => {
-            root.clicked-by-mouse = false;
-            if (event.text == " " || event.text == Key.Return) { root.clicked(); return accept; }
-            return reject;
-        }
-    }
-
-    hit := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { root.clicked-by-mouse = true; root.clicked(); }
-    }
-
-    if root.tooltip != "" : Tooltip {
-        Rectangle {
-            background: Theme.over;
-            border-color: Theme.line-hi;
-            border-width: 1px;
-            border-radius: 5px;
-            HorizontalLayout {
-                padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
-                Text { text: root.tooltip; color: Theme.fg; font-size: 11.5px; vertical-alignment: center; }
-            }
-        }
-    }
-}
-
-export component IconButton inherits Rectangle {
     in property <string> icon;
     in property <string> label;
     in property <string> description: root.label;
@@ -170,57 +69,67 @@ export component IconButton inherits Rectangle {
     in property <bool> selected;
     in property <bool> quiet;
     in property <bool> enabled: true;
+    in property <bool> align-start;
     in property <length> icon-size: 14px;
-    in property <length> horizontal-padding: root.label == "" ? 7px : 9px;
-    in property <length> text-size: 12px;
+    // Selected in the colour of the loaded track's key instead of plain white.
+    in property <bool> keyed;
+    in property <brush> icon-tint: root.ink;
+    in property <length> horizontal-padding: root.label == "" ? 7px : 12px;
+    in property <length> text-size: 12.5px;
     callback clicked;
-    private property <bool> keyboard-focus: focus.has-focus && !root.clicked-by-mouse;
+    out property <bool> hovered: hit.has-hover;
+    out property <bool> pressed: hit.pressed;
     private property <bool> clicked-by-mouse;
-    private property <brush> fg-color: root.danger ? Theme.danger :
+    private property <bool> keyboard-focus: focus.has-focus && !root.clicked-by-mouse;
+    private property <brush> ink: root.danger ? Theme.danger :
         root.primary ? Theme.ink :
-        root.selected ? Theme.accent :
-        root.quiet ? (hit.has-hover ? Theme.fg : Theme.muted) : Theme.fg;
+        root.selected && root.keyed ? Theme.key-text :
+        root.quiet && !root.selected && !hit.has-hover ? Theme.muted : Theme.fg;
     forward-focus: focus;
     accessible-role: button;
     accessible-label: root.description;
     accessible-enabled: root.enabled;
     accessible-action-default => { if (root.enabled) { root.clicked(); } }
-    min-width: root.label == "" ? (root.icon-size + 2 * root.horizontal-padding) : (row.preferred-width);
+    min-width: row.preferred-width;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    min-height: 28px;
-    preferred-height: 28px;
-    max-height: 28px;
-    border-radius: 4px;
+    min-height: 30px;
+    preferred-height: 30px;
+    max-height: 30px;
+    border-radius: Theme.radius;
     opacity: root.enabled ? 1.0 : 0.38;
-    border-width: root.keyboard-focus ? 1px : (root.quiet || root.primary) ? 0px : 1px;
-    border-color: root.keyboard-focus ? Theme.accent :
-        root.danger ? #ffa09640 :
-        root.selected ? Theme.accent-border :
-        hit.has-hover ? #ffffff26 : Theme.line;
-    background: root.danger ? (hit.has-hover ? #ff6e6438 : #ff6e6421) :
-        root.primary ? (hit.has-hover ? #edd0a6 : Theme.accent) :
-        root.selected ? Theme.accent-dim :
-        hit.has-hover ? (root.quiet ? Theme.hover : Theme.surface-hi) :
+    border-width: root.keyboard-focus ? 2px : 0px;
+    border-color: root.primary ? Theme.ink.transparentize(0.3) : Theme.focus;
+    background: root.danger ? (hit.has-hover ? #ff6e6440 : #ff6e642b) :
+        root.primary ? (hit.has-hover ? Theme.accent-hi : Theme.accent) :
+        hit.pressed ? Theme.press :
+        root.selected ? (root.keyed ? Theme.key-fill : Theme.press) :
+        hit.has-hover ? Theme.surface-hi :
         root.quiet ? transparent : Theme.surface;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.quick; easing: ease; }
+    // Bind the axes themselves: animating them while only `transform-scale` is set leaves them at 0.
+    transform-scale-x: hit.pressed ? 0.97 : 1.0;
+    transform-scale-y: hit.pressed ? 0.97 : 1.0;
+    animate transform-scale-x, transform-scale-y { duration: Theme.quick; easing: cubic-bezier(0.23, 1, 0.32, 1); }
 
     row := HorizontalLayout {
+        width: parent.width;
         padding-left: root.horizontal-padding;
         padding-right: root.horizontal-padding;
-        spacing: 6px;
-        alignment: center;
+        spacing: 7px;
+        alignment: root.align-start ? stretch : center;
         if root.icon != "" : VectorIcon {
             y: (parent.height - self.height) / 2;
             name: root.icon;
             size: root.icon-size;
-            tint: root.fg-color;
+            tint: root.icon-tint;
         }
         if root.label != "" : Text {
+            min-width: root.align-start ? 0px : self.preferred-width;
             text: root.label;
-            color: root.fg-color;
+            color: root.ink;
             font-size: root.text-size;
-            font-weight: root.primary ? 650 : root.selected ? 600 : 540;
+            font-weight: 600;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -238,20 +147,61 @@ export component IconButton inherits Rectangle {
 
     hit := TouchArea {
         enabled: root.enabled;
-        mouse-cursor: pointer;
         clicked => { root.clicked-by-mouse = true; root.clicked(); }
     }
 
-    if root.tooltip != "" : Tooltip {
-        Rectangle {
-            background: Theme.over;
-            border-color: Theme.line-hi;
-            border-width: 1px;
-            border-radius: 5px;
-            HorizontalLayout {
-                padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
-                Text { text: root.tooltip; color: Theme.fg; font-size: 11.5px; vertical-alignment: center; }
+    if root.tooltip != "" : Tooltip { TipBody { text: root.tooltip; } }
+}
+
+// An icon with an optional label. Icon-only buttons always need a description.
+export component IconButton inherits ActionButton { }
+
+// Two to four mutually exclusive views of the same thing.
+export component Segments inherits Rectangle {
+    in property <[string]> labels;
+    in property <int> current;
+    callback chosen(int);
+    height: 30px;
+    vertical-stretch: 0;
+    border-radius: Theme.radius;
+    background: Theme.surface;
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        for label[index] in root.labels : Rectangle {
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            min-width: caption.preferred-width + 20px;
+            border-radius: Theme.radius-art;
+            border-width: focus.has-focus && !self.by-mouse ? 2px : 0px;
+            border-color: Theme.focus;
+            private property <bool> by-mouse;
+            background: index == root.current ? Theme.press : hit.has-hover ? Theme.hover : transparent;
+            animate background { duration: Theme.quick; easing: ease; }
+            accessible-role: tab;
+            accessible-label: label;
+            accessible-item-index: index;
+            accessible-item-selected: index == root.current;
+            accessible-action-default => { root.chosen(index); }
+            forward-focus: focus;
+            caption := Text {
+                width: 100%; height: 100%;
+                text: label;
+                color: index == root.current || hit.has-hover ? Theme.fg : Theme.muted;
+                font-size: 12.5px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
             }
+            focus := FocusScope {
+                key-pressed(event) => {
+                    if (event.text == " " || event.text == Key.Return) { root.chosen(index); return accept; }
+                    if (event.text == Key.LeftArrow && root.current > 0) { root.chosen(root.current - 1); return accept; }
+                    if (event.text == Key.RightArrow && root.current + 1 < root.labels.length) { root.chosen(root.current + 1); return accept; }
+                    return reject;
+                }
+            }
+            hit := TouchArea { clicked => { parent.by-mouse = true; root.chosen(index); } }
         }
     }
 }
@@ -294,13 +244,12 @@ export component StyledSlider inherits Rectangle {
         root.changed-value(next);
     }
 
-    // Track rail (style.css:2068-2076)
     Rectangle {
         y: (parent.height - 4px) / 2;
         height: 4px;
         width: parent.width;
         border-radius: 2px;
-        background: Theme.surface-hi;
+        background: Theme.press;
     }
     // Filled track
     Rectangle {
@@ -311,14 +260,15 @@ export component StyledSlider inherits Rectangle {
         border-radius: 2px;
         background: Theme.accent;
     }
-    // Studio vertical fader thumb (8x10px, 2px radius)
+    // Thumb
     Rectangle {
-        x: clamp(root.fraction * parent.width - 4px, 0px, parent.width - 8px);
-        y: (parent.height - (touch.has-hover || touch.pressed ? 12px : 10px)) / 2;
-        width: 8px;
-        height: touch.has-hover || touch.pressed ? 12px : 10px;
-        border-radius: 2px;
-        background: Theme.fg;
+        x: clamp(root.fraction * parent.width - 5px, 0px, parent.width - 10px);
+        y: (parent.height - 10px) / 2;
+        width: 10px;
+        height: 10px;
+        transform-scale: touch.has-hover || touch.pressed ? 1.2 : 1.0;
+        border-radius: self.width / 2;
+        background: Theme.accent;
     }
 
     keys := FocusScope {
@@ -340,7 +290,6 @@ export component StyledSlider inherits Rectangle {
     }
 
     touch := TouchArea {
-        mouse-cursor: pointer;
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
                 root.update-from(self.mouse-x);
@@ -365,18 +314,7 @@ export component StyledSlider inherits Rectangle {
         }
     }
 
-    if root.tooltip != "" : Tooltip {
-        Rectangle {
-            background: Theme.over;
-            border-color: Theme.line-hi;
-            border-width: 1px;
-            border-radius: 5px;
-            HorizontalLayout {
-                padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
-                Text { text: root.tooltip; color: Theme.fg; font-size: 11.5px; vertical-alignment: center; }
-            }
-        }
-    }
+    if root.tooltip != "" : Tooltip { TipBody { text: root.tooltip; } }
 }
 
 export component StyledCheckBox inherits Rectangle {
@@ -396,9 +334,9 @@ export component StyledCheckBox inherits Rectangle {
     min-height: 24px;
     border-radius: 4px;
     opacity: root.enabled ? 1.0 : 0.45;
-    background: root.keyboard-focus ? #e2b77e14 : transparent;
+    background: root.keyboard-focus ? #ffffff0f : transparent;
     border-width: root.keyboard-focus ? 1px : 0px;
-    border-color: Theme.accent-border;
+    border-color: Theme.focus;
     forward-focus: focus;
     accessible-role: checkbox;
     accessible-label: root.text;
@@ -419,7 +357,7 @@ export component StyledCheckBox inherits Rectangle {
             y: (parent.height - 15px) / 2;
             border-radius: 3px;
             border-width: 1px;
-            border-color: root.checked || hit.has-hover || root.keyboard-focus ? Theme.accent : #6b6b68;
+            border-color: root.checked || hit.has-hover || root.keyboard-focus ? Theme.accent : #6d6f7d;
             background: root.checked ? Theme.accent : hit.has-hover ? Theme.surface : transparent;
             animate background { duration: 110ms; }
             if root.checked : VectorIcon {
@@ -453,7 +391,6 @@ export component StyledCheckBox inherits Rectangle {
 
     hit := TouchArea {
         enabled: root.enabled;
-        mouse-cursor: pointer;
         clicked => { root.clicked-by-mouse = true; root.flip(); }
     }
 }
@@ -468,4 +405,76 @@ export component Subtle inherits Text {
 export component Divider inherits Rectangle {
     height: 1px;
     background: Theme.line;
+}
+
+// A musical key in its wheel colour. Neighbouring keys mix and look alike.
+export component KeyBadge inherits Rectangle {
+    in property <string> key;
+    in property <color> tint;
+    // Unknown keys come through without a wheel colour; show them as plain text on the control fill.
+    private property <bool> known: root.tint.alpha > 0;
+    width: 38px;
+    height: 22px;
+    border-radius: Theme.radius-art;
+    background: root.known ? root.tint.with-alpha(0.15) : Theme.surface;
+    Text {
+        width: 100%; height: 100%;
+        text: root.key;
+        color: root.known ? root.tint : Theme.muted;
+        font-size: 12.5px;
+        font-weight: 650;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+export component CoverArt inherits Rectangle {
+    in property <image> cover;
+    in property <bool> has-cover;
+    border-radius: Theme.radius-art;
+    clip: true;
+    background: Theme.well;
+    if root.has-cover : Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
+    if !root.has-cover : VinylSleeve { width: 100%; height: 100%; }
+}
+
+// One entry of an underlined tab row.
+export component UnderlineTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <int> index;
+    in property <length> text-size: 13px;
+    in property <string> description: root.label;
+    callback chosen();
+    private property <bool> by-mouse;
+    width: caption.preferred-width;
+    horizontal-stretch: 0;
+    accessible-role: tab;
+    accessible-label: root.description;
+    accessible-item-index: root.index;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.chosen(); }
+    forward-focus: focus;
+    caption := Text {
+        width: 100%; height: 100%;
+        text: root.label;
+        color: root.active || hit.has-hover ? Theme.fg : Theme.faint;
+        font-size: root.text-size;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    if root.active : Rectangle { y: parent.height - 2px; height: 2px; background: Theme.key-line; }
+    if focus.has-focus && !root.by-mouse : Rectangle {
+        x: -6px; y: (parent.height - 24px) / 2; width: parent.width + 12px; height: 24px;
+        border-radius: Theme.radius-nav; border-width: 2px; border-color: Theme.focus;
+    }
+    focus := FocusScope {
+        changed has-focus => { if (!self.has-focus) { root.by-mouse = false; } }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { root.chosen(); return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea { x: -7px; width: parent.width + 14px; clicked => { root.by-mouse = true; root.chosen(); } }
 }

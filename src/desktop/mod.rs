@@ -2,9 +2,12 @@ mod actions;
 mod drag;
 mod jobs;
 mod legacy_storage;
+mod mixes;
 mod panes;
 mod playback;
 mod table;
+mod tint;
+mod wave_image;
 mod workflows;
 mod workspace;
 
@@ -79,7 +82,7 @@ fn run() -> Result<()> {
     let _workflows = workflows::install(
         &ui,
         backend,
-        workspace.refresh_callback(),
+        workspace.tool_refresh_callback(),
         workspace.context_callback(),
         workspace.prepare_backup_callback(),
     );

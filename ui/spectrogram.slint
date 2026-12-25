@@ -1,4 +1,4 @@
-import { Theme, ActionButton, IconButton, Subtle, Divider } from "theme.slint";
+import { Theme, ActionButton, IconButton, Subtle } from "theme.slint";
 
 export struct SpectrogramTick {
     label: string,
@@ -20,7 +20,7 @@ export global SpectrogramState {
 }
 
 export component SpectrogramOverlay inherits Rectangle {
-    background: #000b;
+    background: Theme.scrim;
     accessible-role: groupbox;
     accessible-label: SpectrogramState.title == "" ? "Track spectrogram" : "Spectrogram for " + SpectrogramState.title;
 
@@ -46,9 +46,9 @@ export component SpectrogramOverlay inherits Rectangle {
     Rectangle {
         width: min(parent.width - 48px, 880px);
         height: min(content.preferred-height, parent.height - 48px);
-        border-radius: 12px;
+        border-radius: Theme.radius-sheet;
         border-width: 1px;
-        border-color: Theme.line;
+        border-color: Theme.line-hi;
         background: Theme.panel;
 
         TouchArea {}
@@ -83,8 +83,6 @@ export component SpectrogramOverlay inherits Rectangle {
                     clicked => { SpectrogramState.close(); }
                 }
             }
-
-            Divider {}
 
             if SpectrogramState.loading : Rectangle {
                 height: 300px;
@@ -142,7 +140,7 @@ export component SpectrogramOverlay inherits Rectangle {
                             text: tick.label;
                             color: Theme.muted;
                             font-family: Theme.font-mono;
-                            font-size: 10.5px;
+                            font-size: 11px;
                             horizontal-alignment: right;
                             vertical-alignment: center;
                         }
@@ -182,14 +180,14 @@ export component SpectrogramOverlay inherits Rectangle {
                             y: 0px;
                             width: 1px;
                             height: parent.height;
-                            background: #f5efe5aa;
+                            background: #ffffffa0;
                         }
                         if hover.has-hover : Rectangle {
                             x: 0px;
                             y: hover.mouse-y;
                             width: parent.width;
                             height: 1px;
-                            background: #f5efe5aa;
+                            background: #ffffffa0;
                         }
 
                         // Floating hover pill inside plot
@@ -202,14 +200,14 @@ export component SpectrogramOverlay inherits Rectangle {
                             width: 150px;
                             height: 24px;
                             border-radius: 5px;
-                            background: #141418ee;
+                            background: Theme.over;
                             border-width: 1px;
                             border-color: Theme.accent;
                             Text {
                                 text: parent.readout;
                                 color: Theme.fg;
                                 font-family: Theme.font-mono;
-                                font-size: 10.5px;
+                                font-size: 11px;
                                 font-weight: 600;
                                 width: 100%;
                                 height: 100%;
@@ -232,7 +230,7 @@ export component SpectrogramOverlay inherits Rectangle {
                         text: tick;
                         color: Theme.muted;
                         font-family: Theme.font-mono;
-                        font-size: 10.5px;
+                        font-size: 11px;
                         horizontal-alignment: i == 0 ? left : i == SpectrogramState.time-ticks.length - 1 ? right : center;
                     }
                 }
@@ -242,7 +240,7 @@ export component SpectrogramOverlay inherits Rectangle {
                     padding-top: 4px;
                     padding-left: 60px;
                     spacing: 8px;
-                    Subtle { text: "−110 dBFS"; font-family: Theme.font-mono; font-size: 10.5px; }
+                    Subtle { text: "−110 dBFS"; font-family: Theme.font-mono; font-size: 11px; }
                     Rectangle {
                         width: 160px;
                         height: 10px;

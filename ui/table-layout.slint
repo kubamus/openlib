@@ -7,6 +7,8 @@ export struct TrackColumn {
     width: length,
     numeric: bool,
     flexible: bool,
+    // Shares spare width with the flexible column.
+    elastic: bool,
 }
 
 export struct ColumnOption {
@@ -19,9 +21,18 @@ export global TableLayout {
     in property <[TrackColumn]> columns;
     in property <[ColumnOption]> options;
     in property <length> total-width;
-    in property <length> row-height: 36px;
+    in property <length> elastic-width;
+    // Genre may be left out when space is short: nobody asked for it explicitly.
+    in property <bool> genre-yields;
+    in property <length> genre-width;
+    in property <length> row-height: 48px;
     in property <bool> editor-open;
     in property <bool> compact;
+    // The artist column is hidden, so the artist belongs under the title.
+    in property <bool> artist-inline;
+    // Bumped whenever new row waveforms arrive; passing it to wave() re-reads them.
+    in property <int> wave-revision;
+    pure callback wave(string, int) -> image;
     in-out property <string> preview-column;
     in-out property <length> preview-width;
     in-out property <length> preview-original;
@@ -41,11 +52,12 @@ export global TableLayout {
     callback viewport-changed(int, int);
     callback deselect-visible();
     pure callback cue-color(string, int) -> color;
+    pure callback key-color(string) -> color;
     pure callback cue-is-loop(string, int) -> bool;
 }
 
 export component TrackColumnEditor inherits Rectangle {
-    background: #000a;
+    background: Theme.scrim;
     accessible-role: groupbox;
     accessible-label: "Track columns";
     TouchArea { clicked => { TableLayout.cancel-editor(); } }
@@ -59,8 +71,8 @@ export component TrackColumnEditor inherits Rectangle {
             width: min(parent.width - 48px, 472px);
             height: min(parent.height - 40px, 632px);
             background: Theme.panel;
-            border-radius: 12px;
-            border-color: Theme.line;
+            border-radius: Theme.radius-sheet;
+            border-color: Theme.line-hi;
             border-width: 1px;
             TouchArea {}
 
@@ -69,7 +81,7 @@ export component TrackColumnEditor inherits Rectangle {
                 spacing: 12px;
                 Text { text: "Track columns"; color: Theme.fg; font-size: 16px; font-weight: 650; }
                 Text {
-                    text: "Show the columns you need. Move a column with its arrows or drag its handle. Title stays first.";
+                    text: "Drag a column by its handle to move it. Title always comes first.";
                     wrap: word-wrap;
                     color: Theme.muted;
                     font-size: 13px;
@@ -84,10 +96,10 @@ export component TrackColumnEditor inherits Rectangle {
                     vertical-stretch: 1;
                     for option[index] in TableLayout.options : Rectangle {
                         width: parent.width;
-                        height: 39px;
-                        background: destination.has-drag ? Theme.selection : mod(index, 2) == 1 ? Theme.base : Theme.panel;
+                        height: 36px;
+                        background: destination.has-drag ? Theme.selection : transparent;
                         HorizontalLayout {
-                            padding-left: 8px; padding-right: 8px;
+                            padding-right: 8px;
                             spacing: 6px;
                             StyledCheckBox {
                                 text: option.label;
@@ -130,7 +142,7 @@ export component TrackColumnEditor inherits Rectangle {
                         destination := DropArea {
                             can-drop(event) => { return TableLayout.can-drop-column(option.id, event.data) ? DragAction.move : DragAction.none; }
                             dropped(event) => {
-                                TableLayout.drop-column(option.id, event.position.y > 19px, event.data);
+                                TableLayout.drop-column(option.id, event.position.y > 18px, event.data);
                                 return DragAction.move;
                             }
                         }

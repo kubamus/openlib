@@ -11,14 +11,14 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use openlib::Backend;
+use openlib::{Backend, matches_words, same_key, wheel_code};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use super::{
-    Deck, EditorField, MainWindow, MarkerRow, NavigationRow, TagChipRow, TrackRow, Workflows,
-    Workspace, actions::Form, jobs::Jobs, playback::Playback, workflows,
+    Deck, EditorField, MainWindow, MarkerRow, NavigationRow, TableLayout, TagChipRow, TrackRow, Workflows,
+    Workspace, actions::Form, jobs::Jobs, mixes, playback::Playback, workflows,
 };
 
 const METADATA: &[(&str, &str, &str)] = &[
@@ -86,6 +86,8 @@ pub(super) struct Filters {
     pub rating: Option<i64>,
     pub prep: String,
     pub missing: String,
+    /// "Mixes with X", pinned to the reference it was switched on for.
+    pub mix: Option<mixes::Pin>,
 }
 
 impl Filters {
@@ -102,12 +104,15 @@ impl Filters {
             + i32::from(self.rating.is_some())
             + i32::from(!self.prep.is_empty())
             + i32::from(!self.missing.is_empty())
+            + i32::from(self.mix.is_some())
     }
 
     fn includes(&self, track: &Value) -> bool {
         let bpm = track["bpm"].as_f64();
-        self.bpm_min
-            .is_none_or(|min| bpm.is_some_and(|bpm| bpm >= min))
+        self.mix.as_ref().is_none_or(|mix| mix.includes(track))
+            && self
+                .bpm_min
+                .is_none_or(|min| bpm.is_some_and(|bpm| bpm >= min))
             && self
                 .bpm_max
                 .is_none_or(|max| bpm.is_some_and(|bpm| bpm <= max))
@@ -116,7 +121,9 @@ impl Filters {
                     .as_f64()
                     .is_some_and(|rating| rating >= min as f64)
             })
-            && (self.key.is_empty() || fold(string(track, "key")) == fold(&self.key))
+            && (self.key.is_empty()
+                || fold(string(track, "key")) == fold(&self.key)
+                || same_key(string(track, "key"), &self.key))
             && (self.genre.is_empty() || fold(string(track, "genre")) == fold(&self.genre))
             && self
                 .tag
@@ -170,6 +177,8 @@ pub(super) struct AnalysisFailure {
 
 pub(super) struct State {
     pub catalog: Catalog,
+    /// Counts catalog snapshots, so derived lists know when to recompute.
+    pub revision: u64,
     pub view: String,
     nav_back: Vec<String>,
     nav_forward: Vec<String>,
@@ -213,6 +222,7 @@ impl State {
     fn new(drafts: HashMap<String, Draft>) -> Self {
         Self {
             catalog: Catalog::default(),
+            revision: 0,
             view: "library".into(),
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
@@ -330,6 +340,7 @@ impl State {
                         string(track, "album"),
                         string(track, "genre"),
                         string(track, "key"),
+                        &wheel_code(string(track, "key")).unwrap_or_default(),
                         string(track, "comment"),
                         &tags(track),
                         string(track, "path"),
@@ -337,7 +348,7 @@ impl State {
                     .join(" "),
                 )
             });
-            terms.iter().all(|term| haystack.contains(term))
+            matches_words(haystack, string(track, "key"), &terms)
         });
         table.sort_tracks(&mut tracks, &self.sort, self.descending);
         tracks
@@ -363,6 +374,7 @@ struct Inner {
     analysis: Jobs,
     rows: Rc<VecModel<TrackRow>>,
     table: super::table::Table,
+    mixes: mixes::Mixes,
     metadata: Rc<VecModel<EditorField>>,
     playback: RefCell<Option<Playback>>,
     draft_path: PathBuf,
@@ -402,6 +414,7 @@ impl Controller {
             analysis: Jobs::new(backend, "openlib-analysis")?,
             rows: Rc::new(VecModel::default()),
             table,
+            mixes: mixes::Mixes::default(),
             metadata: Rc::new(VecModel::default()),
             playback: RefCell::new(None),
             draft_path,
@@ -416,9 +429,20 @@ impl Controller {
         }
         let view = ui.global::<Workspace>();
         view.set_tracks(controller.0.rows.clone().into());
+        view.set_mixes(controller.0.mixes.rows.clone().into());
+        let this = controller.clone();
+        view.on_refresh_mixes(move || this.refresh_mixes());
+        let this = controller.clone();
+        view.on_mix_command(move |id, action| {
+            if let Err(error) = this.mix_command(&id, &action) {
+                this.notice(&format!("{error:#}"), true);
+            }
+        });
         view.set_metadata(controller.0.metadata.clone().into());
         let this = controller.clone();
         view.on_navigate(move |id| this.navigate(id.as_str()));
+        let this = controller.clone();
+        view.on_open_shelf(move |shelf| this.open_shelf(shelf.as_str()));
         let this = controller.clone();
         view.on_go_back(move || this.go_back());
         let this = controller.clone();
@@ -442,6 +466,9 @@ impl Controller {
         });
         let this = controller.clone();
         view.on_sort(move |field| {
+            if field == "waveform" {
+                return;
+            }
             let mut state = this.state().borrow_mut();
             if state.sort == field.as_str() {
                 if state.descending {
@@ -532,6 +559,10 @@ impl Controller {
             .collect()
     }
 
+    pub(super) fn mixes(&self) -> &mixes::Mixes {
+        &self.0.mixes
+    }
+
     pub fn save_table_preferences(&self, payload: Value) {
         let this = self.clone();
         let queued = self.0.jobs.submit(
@@ -605,9 +636,65 @@ impl Controller {
         }
     }
 
+    fn schedule_table_waves(&self) {
+        let state = self.state().borrow();
+        let batch = self.table().wave_batch(
+            state
+                .visible
+                .iter()
+                .filter_map(|id| state.catalog.track(id)),
+        );
+        drop(state);
+        let Some(batch) = batch else { return };
+        let ids = json!(batch.ids());
+        let this = self.clone();
+        let queued = self.0.assets.submit(
+            move |backend| backend.run("getTrackBands", json!({"ids": ids})),
+            move |result| {
+                // A failed request is asked again when the view next changes.
+                let Ok(reply) = result else {
+                    this.table().waves.abandon();
+                    return;
+                };
+                if this.table().waves.receive(batch, &reply)
+                    && let Some(ui) = this.ui()
+                {
+                    let view = ui.global::<TableLayout>();
+                    view.set_wave_revision(view.get_wave_revision().wrapping_add(1));
+                }
+                this.schedule_table_waves();
+            },
+        );
+        if queued.is_err() {
+            self.table().waves.abandon();
+        }
+    }
+
+    /// Lets go of covers far from the view, in the cache and in the rows.
+    fn trim_covers(&self) {
+        let mut keep = self.0.mixes.ids();
+        let state = self.state().borrow();
+        let dropped = self.table().trim_covers(&mut keep, &state.visible);
+        if dropped.is_empty() {
+            return;
+        }
+        for (index, id) in state.visible.iter().enumerate() {
+            if dropped.contains(id)
+                && let Some(mut row) = self.0.rows.row_data(index)
+            {
+                row.cover = slint::Image::default();
+                row.has_cover = false;
+                self.0.rows.set_row_data(index, row);
+            }
+        }
+    }
+
     pub(super) fn schedule_table_covers(&self) {
+        self.schedule_table_waves();
+        let mix_ids = self.0.mixes.ids();
         let state = self.state().borrow();
         let batch = self.table().cover_batch(
+            mix_ids.iter().filter_map(|id| state.catalog.track(id)),
             state
                 .visible
                 .iter()
@@ -632,7 +719,7 @@ impl Controller {
                     let pixels = backend.track_cover_thumbnail(&id).and_then(|(_, bytes)| {
                         let img = image::load_from_memory(&bytes).ok()?;
                         let thumb = img
-                            .resize_to_fill(56, 56, image::imageops::FilterType::Triangle)
+                            .resize_to_fill(72, 72, image::imageops::FilterType::Triangle)
                             .into_rgba8();
                         let (w, h) = thumb.dimensions();
                         Some((w, h, thumb.into_raw()))
@@ -665,7 +752,19 @@ impl Controller {
                             this.0.rows.set_row_data(index, row);
                         }
                     }
+                    let mixes = &this.0.mixes.rows;
+                    for (index, mut row) in mixes.iter().enumerate().collect::<Vec<_>>() {
+                        if updated.contains(row.id.as_str())
+                            && let Some(track) = state.catalog.track(&row.id)
+                            && let Some(img) = this.table().cached_cover(track)
+                        {
+                            row.cover = img;
+                            row.has_cover = true;
+                            mixes.set_row_data(index, row);
+                        }
+                    }
                 }
+                this.trim_covers();
                 this.schedule_table_covers();
             },
         );
@@ -695,6 +794,18 @@ impl Controller {
         move || {
             if let Some(inner) = weak.upgrade() {
                 Self(inner).refresh();
+            }
+        }
+    }
+
+    /// Library tools can analyse audio again, so row waveforms are read afresh too.
+    pub fn tool_refresh_callback(&self) -> impl Fn() + 'static {
+        let weak = Rc::downgrade(&self.0);
+        move || {
+            if let Some(inner) = weak.upgrade() {
+                let this = Self(inner);
+                this.table().waves.invalidate_all();
+                this.refresh();
             }
         }
     }
@@ -860,6 +971,7 @@ impl Controller {
             state.phrase_candidates.clear();
         }
         state.catalog = catalog;
+        state.revision += 1;
         state.analysis_candidates = analysis_candidates(&state);
         if state.view.starts_with("playlist:") && state.current_playlist().is_none() {
             state.view = "library".into();
@@ -889,10 +1001,9 @@ impl Controller {
                 playback.unload();
             }
         }
+        self.refresh_mixes();
         if let Some(id) = recovered {
-            if let Some(ui) = self.ui() {
-                ui.global::<Workspace>().set_inspector_open(true);
-            }
+            self.show_panel("details");
             self.select_id(&id);
             self.notice(
                 "Recovered unsaved track edits. Review them in Track details.",
@@ -1022,6 +1133,21 @@ impl Controller {
         self.navigate_with_history(&target, false);
     }
 
+    /// Shows a page of tools over the library without losing the current view.
+    pub fn open_shelf(&self, shelf: &str) {
+        let Some(ui) = self.ui() else {
+            return;
+        };
+        if self.state().borrow().form.is_some() || ui.global::<Workflows>().get_busy() {
+            return;
+        }
+        ui.global::<Workflows>().invoke_close();
+        self.save_metadata();
+        let view = ui.global::<Workspace>();
+        view.set_menu_open(false);
+        view.set_shelf(shelf.into());
+    }
+
     fn sync_nav_history(&self) {
         if let Some(ui) = self.ui() {
             let state = self.state().borrow();
@@ -1041,6 +1167,7 @@ impl Controller {
             }
             ui.global::<Workflows>().set_open(false);
             ui.global::<Workspace>().set_menu_open(false);
+            ui.global::<Workspace>().set_shelf("".into());
             ui.invoke_reset_table();
         }
         self.save_metadata();
@@ -1250,6 +1377,7 @@ impl Controller {
         }
         drop(state);
         self.render_inspector(false);
+        self.refresh_mixes();
     }
 
     pub fn set_quick_filter(&self, kind: &str, value: &str) {
@@ -1275,6 +1403,14 @@ impl Controller {
                 } else {
                     value.to_owned()
                 };
+            }
+            "bpm" => {
+                let Some(&(_, min, max)) = BPM_PRESETS.iter().find(|preset| preset.0 == value)
+                else {
+                    return;
+                };
+                state.filters.bpm_min = min;
+                state.filters.bpm_max = max;
             }
             _ => return,
         }
@@ -1363,6 +1499,12 @@ impl Controller {
             _ => 0,
         };
         view.set_prep_index(prep_idx);
+        let (bpm_options, bpm_index) = bpm_choices(state.filters.bpm_min, state.filters.bpm_max);
+        view.set_bpm_options(model(bpm_options.into_iter().map(Into::into).collect()));
+        view.set_bpm_index(bpm_index);
+        let mix = state.filters.mix.as_ref();
+        view.set_mix_filter_label(mix.map_or("", |pin| pin.label.as_str()).into());
+        view.set_mix_filter_detail(mix.map(mixes::Pin::detail).unwrap_or_default().into());
 
         let heading = current_pl.map_or_else(
             || view_label(&state.view),
@@ -1378,7 +1520,7 @@ impl Controller {
             .sum();
         let dur = format_total_duration(total_secs);
         let count_part = if n != total {
-            format!("{n} of {total} tracks")
+            format!("{} of {} tracks", thousands(n), thousands(total))
         } else if state.view == "missing" {
             format!("{n} {} with missing audio files", if n == 1 { "track" } else { "tracks" })
         } else if state.view == "incoming" {
@@ -1388,7 +1530,7 @@ impl Controller {
         } else if n == 1 {
             "1 track".into()
         } else {
-            format!("{n} tracks")
+            format!("{} tracks", thousands(n))
         };
         let mut summary = count_part.clone();
         if !dur.is_empty() {
@@ -1399,11 +1541,11 @@ impl Controller {
         }
         view.set_summary(summary.into());
         view.set_footer_count(if n != total {
-            format!("Showing {n} of {total} tracks").into()
+            format!("{} of {}", thousands(n), thousands(total)).into()
         } else if n == 1 {
             "1 track".into()
         } else {
-            format!("{n} tracks").into()
+            format!("{} tracks", thousands(n)).into()
         });
         let rows: Vec<_> = visible
             .iter()
@@ -1818,6 +1960,12 @@ impl Controller {
         state.save_at = dirty.then(|| Instant::now() + Duration::from_millis(900));
         drop(state);
         self.persist_drafts();
+        // The field shows this already. The model has to agree, or undoing and
+        // reverting to its old value would look like no change at all.
+        if let Some(mut field) = self.0.metadata.row_data(index) {
+            field.value = value.into();
+            self.0.metadata.set_row_data(index, field);
+        }
         if let Some(ui) = self.ui() {
             let view = ui.global::<Workspace>();
             view.set_inspector_dirty(dirty);
@@ -2134,6 +2282,12 @@ impl Controller {
                     "Analysis completed with issues"
                 };
                 drop(state);
+                if !phrases {
+                    this.table().waves.invalidate([finished_id.as_str()]);
+                    if let Some(playback) = this.playback() {
+                        playback.reload_waveform(std::slice::from_ref(&finished_id));
+                    }
+                }
                 this.set_analysis_status(status);
                 this.publish_activity();
                 this.refresh();
@@ -2181,6 +2335,7 @@ impl Controller {
         let this = self.clone();
         let running = progress.clone();
         let reanalyze_fields: Vec<String> = fields.iter().map(|s| (*s).to_owned()).collect();
+        let analyzed: Vec<String> = targets.iter().map(|(id, _)| id.clone()).collect();
         let queued = self.0.analysis.submit(move |backend| {
             let mut failed = Vec::new();
             let mut unresolved = 0;
@@ -2232,6 +2387,8 @@ impl Controller {
                 Err(failure) => (format!("{failure:#}"), true)
             };
             drop(state);
+            this.table().waves.invalidate(analyzed.iter().map(String::as_str));
+            if let Some(playback) = this.playback() { playback.reload_waveform(&analyzed); }
             if let Some(ui) = this.ui() { ui.global::<Workspace>().set_manual_analysis(false); }
             this.set_analysis_status(&status);
             this.publish_activity();
@@ -2512,7 +2669,7 @@ fn add_playlists(state: &State, parent: &str, depth: i32, items: &mut Vec<Naviga
     }
 }
 
-fn make_row(track: &Value, selected: bool) -> TrackRow {
+pub(super) fn make_row(track: &Value, selected: bool) -> TrackRow {
     let rating_val = track["rating"]
         .as_f64()
         .filter(|r| *r > 0.0)
@@ -2545,11 +2702,10 @@ fn make_row(track: &Value, selected: bool) -> TrackRow {
         title: title(track).into(),
         artist: artist(track).into(),
         bpm: bpm_str.into(),
-        key: track["key"]
-            .as_str()
-            .filter(|v| !v.is_empty())
-            .unwrap_or("—")
-            .into(),
+        key: match string(track, "key") {
+            "" => "—".into(),
+            key => super::tint::key_code(key).into(),
+        },
         duration: clock(track["duration"].as_f64(), false).into(),
         genre: string(track, "genre").into(),
         rating: rating_str.into(),
@@ -2561,6 +2717,37 @@ fn make_row(track: &Value, selected: bool) -> TrackRow {
         cue_count: array(&track["cues"]).len() as i32,
         ..Default::default()
     }
+}
+
+/// The toolbar's tempo ranges; both ends are included.
+const BPM_PRESETS: &[(&str, Option<f64>, Option<f64>)] = &[
+    ("Any BPM", None, None),
+    ("Under 100", None, Some(99.99)),
+    ("100–115", Some(100.0), Some(115.0)),
+    ("115–122", Some(115.0), Some(122.0)),
+    ("122–126", Some(122.0), Some(126.0)),
+    ("126–130", Some(126.0), Some(130.0)),
+    ("130–140", Some(130.0), Some(140.0)),
+    ("140–160", Some(140.0), Some(160.0)),
+    ("Over 160", Some(160.01), None),
+];
+
+/// The tempo choices and the active one. A range typed into the filter form is listed too.
+fn bpm_choices(min: Option<f64>, max: Option<f64>) -> (Vec<String>, i32) {
+    let mut options: Vec<String> = BPM_PRESETS.iter().map(|p| p.0.to_owned()).collect();
+    let index = BPM_PRESETS
+        .iter()
+        .position(|&(_, low, high)| low == min && high == max)
+        .unwrap_or_else(|| {
+            options.push(match (min, max) {
+                (Some(min), Some(max)) => format!("{min}–{max}"),
+                (Some(min), None) => format!("From {min}"),
+                (None, Some(max)) => format!("Up to {max}"),
+                (None, None) => unreachable!("no range is the first preset"),
+            });
+            options.len() - 1
+        });
+    (options, index as i32)
 }
 
 fn format_total_duration(seconds: f64) -> String {
@@ -2593,11 +2780,22 @@ fn view_label(view: &str) -> &'static str {
 fn count_label(count: usize) -> SharedString {
     if count == 0 {
         "".into()
-    } else if count > 999 {
-        "999+".into()
     } else {
-        count.to_string().into()
+        thousands(count).into()
     }
+}
+
+/// "2,418"
+fn thousands(count: usize) -> String {
+    let digits = count.to_string();
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
 }
 
 pub(super) fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
@@ -2753,5 +2951,33 @@ fn clock(seconds: Option<f64>, detailed: bool) -> String {
         format!("{minutes}:{seconds:02}.{:03}", ms % 1000)
     } else {
         format!("{minutes}:{seconds:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_counts_are_grouped() {
+        assert_eq!(
+            [7, 999, 2418, 1_000_000].map(super::thousands),
+            ["7", "999", "2,418", "1,000,000"]
+        );
+    }
+
+    #[test]
+    fn bpm_choices_match_presets_and_list_custom_ranges() {
+        assert_eq!(bpm_choices(None, None).1, 0);
+        let (options, index) = bpm_choices(Some(122.0), Some(126.0));
+        assert_eq!((options.len(), options[index as usize].as_str()), (9, "122–126"));
+        for (min, max, label) in [
+            (Some(90.0), Some(100.0), "90–100"),
+            (Some(90.0), None, "From 90"),
+            (None, Some(124.5), "Up to 124.5"),
+        ] {
+            let (options, index) = bpm_choices(min, max);
+            assert_eq!((index, options[9].as_str()), (9, label));
+        }
     }
 }

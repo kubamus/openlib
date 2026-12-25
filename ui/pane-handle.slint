@@ -24,21 +24,8 @@ export component PaneHandle inherits Rectangle {
         width: root.active ? 2px : 0px;
         height: parent.height;
         background: hit.pressed || arrows.has-focus ? Theme.accent :
-            hit.has-hover ? Theme.accent.transparentize(0.28) : transparent;
+            hit.has-hover ? Theme.line-hi : transparent;
         animate background { duration: 100ms; }
-    }
-
-    // Subtle centered grip pill so the resizable border is visible and intuitive
-    Rectangle {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: root.active ? 3px : 2px;
-        height: root.active ? 36px : 28px;
-        border-radius: 1.5px;
-        background: hit.pressed || arrows.has-focus ? Theme.accent :
-            hit.has-hover ? Theme.accent.transparentize(0.15) : Theme.line-hi.transparentize(0.35);
-        animate background { duration: 100ms; }
-        animate height { duration: 100ms; }
     }
 
     arrows := FocusScope {

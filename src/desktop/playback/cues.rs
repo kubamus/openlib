@@ -190,7 +190,7 @@ impl Playback {
 }
 
 pub(super) fn publish(deck: &Deck<'_>, track: &Value, duration: f64) -> Vec<BeatSegment> {
-    let markers = track["cues"]
+    let mut markers = track["cues"]
         .as_array()
         .into_iter()
         .flatten()
@@ -210,10 +210,13 @@ pub(super) fn publish(deck: &Deck<'_>, track: &Value, duration: f64) -> Vec<Beat
                     .map_or_else(|| "M".to_owned(), |slot| (slot + 1).to_string())
                     .into(),
                 color: marker_color(cue, index),
+                label: cue["name"].as_str().unwrap_or_default().into(),
+                room: 0.0,
             })
         })
         .collect::<Vec<_>>();
-    let pads = (0..HOT_CUE_COLORS.len())
+    set_marker_room(&mut markers);
+    let mut pads = (0..HOT_CUE_COLORS.len())
         .map(|slot| {
             let found = track["cues"]
                 .as_array()
@@ -249,9 +252,11 @@ pub(super) fn publish(deck: &Deck<'_>, track: &Value, duration: f64) -> Vec<Beat
                 description: description.into(),
                 populated: cue.is_some(),
                 color: marker_color(cue.unwrap_or(&Value::Null), slot),
+                next: duration as f32,
             }
         })
         .collect::<Vec<_>>();
+    set_pad_ranges(&mut pads);
     let cue_count = track["cues"].as_array().map_or(0, Vec::len);
     let slotted_count = pads.iter().filter(|pad| pad.populated).count();
     deck.set_memory_count(cue_count.saturating_sub(slotted_count) as i32);
@@ -288,6 +293,29 @@ pub(super) fn publish(deck: &Deck<'_>, track: &Value, duration: f64) -> Vec<Beat
     deck.set_markers(ModelRc::from(markers.as_slice()));
     deck.set_pads(ModelRc::from(pads.as_slice()));
     segments
+}
+
+/// How much of the track each marker has before the next one (or the end) begins.
+fn set_marker_room(markers: &mut [CueMark]) {
+    let starts: Vec<f32> = markers.iter().map(|marker| marker.start).collect();
+    for marker in markers {
+        let next = starts
+            .iter()
+            .copied()
+            .filter(|&start| start > marker.start)
+            .fold(1.0, f32::min);
+        marker.room = next - marker.start;
+    }
+}
+
+/// Points each populated pad at the next one in time, whatever their slots. Of two pads at
+/// the same time the earlier slot gets an empty range, so the later one is the current one.
+fn set_pad_ranges(pads: &mut [CuePad]) {
+    let mut order: Vec<usize> = (0..pads.len()).filter(|&i| pads[i].populated).collect();
+    order.sort_by(|&a, &b| pads[a].position.total_cmp(&pads[b].position).then(a.cmp(&b)));
+    for pair in order.windows(2) {
+        pads[pair[0]].next = pads[pair[1]].position;
+    }
 }
 
 fn precise_time(seconds: f64) -> String {
@@ -458,4 +486,30 @@ fn marker_color(cue: &Value, fallback: usize) -> Color {
             u32::from_str_radix(&HOT_CUE_COLORS[fallback % HOT_CUE_COLORS.len()][1..], 16).unwrap()
         });
     Color::from_argb_encoded(0xff00_0000 | hex)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marker_room_and_pad_ranges_follow_time_not_slot() {
+        let pad = |position: f32, populated| CuePad {
+            position,
+            populated,
+            next: 100.0,
+            ..Default::default()
+        };
+        let mut pads = [pad(60.0, true), pad(10.0, true), pad(-1.0, false), pad(60.0, true)];
+        set_pad_ranges(&mut pads);
+        assert_eq!(pads.map(|pad| pad.next), [60.0, 60.0, 100.0, 100.0]);
+
+        let mark = |start| CueMark {
+            start,
+            ..Default::default()
+        };
+        let mut markers = [mark(0.5), mark(0.25), mark(0.5)];
+        set_marker_room(&mut markers);
+        assert_eq!(markers.map(|marker| marker.room), [0.5, 0.25, 0.5]);
+    }
 }

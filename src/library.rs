@@ -462,6 +462,7 @@ impl Library {
                 self.transaction(false, |db| state(db, action == "state"))
             }
             "getTrackOverviews" => track_overviews(&self.connect()?, payload),
+            "getTrackBands" => track_bands(&self.connect()?, payload),
             "getTrack" => public_tracks(&self.connect()?, Some(id(&payload["id"])?))?
                 .pop()
                 .context("Track no longer exists."),
@@ -856,6 +857,60 @@ fn track_overviews(db: &Connection, payload: &Value) -> Result<Value> {
     Ok(Value::Object(result))
 }
 
+/// Columns in the table's row waveforms.
+const BAND_COLUMNS: usize = 320;
+
+/// Per track, `BAND_COLUMNS` groups of `[peak, low, mid, high]` bytes, base64 encoded.
+/// Tracks without a stored detail waveform fall back to their peaks as a single band.
+fn track_bands(db: &Connection, payload: &Value) -> Result<Value> {
+    let ids = list(&payload["ids"], "Track IDs")?;
+    ensure!(ids.len() <= 40, "Request at most 40 track waveforms.");
+    let mut query = db.prepare(
+        "SELECT json_extract(tracks.data, '$.peaks'), waveform_details.samples FROM tracks
+         LEFT JOIN waveform_details ON waveform_details.track_id = tracks.id
+         AND waveform_details.source_path = tracks.path AND waveform_details.version = ?2
+         WHERE tracks.id = ?1",
+    )?;
+    let mut result = serde_json::Map::new();
+    for value in ids {
+        let identifier = id(value)?;
+        let Some((peaks, samples)) = query
+            .query_row(params![identifier, WAVEFORM_VERSION], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<Vec<u8>>>(1)?,
+                ))
+            })
+            .optional()?
+        else {
+            continue;
+        };
+        let level = |byte: u8| f32::from(byte) / 255.0;
+        let columns = if let Some(samples) = samples.filter(|samples| samples.len() >= 4) {
+            crate::envelope::envelope(samples.len() / 4, BAND_COLUMNS, |index| {
+                std::array::from_fn(|band| level(samples[index * 4 + band]))
+            })
+        } else {
+            let peaks: Vec<f32> = peaks
+                .and_then(|peaks| serde_json::from_str(&peaks).ok())
+                .unwrap_or_default();
+            crate::envelope::envelope(peaks.len(), BAND_COLUMNS, |index| {
+                [peaks[index], peaks[index], 0.0, 0.0]
+            })
+        };
+        if columns.is_empty() {
+            continue;
+        }
+        let bytes: Vec<u8> = columns
+            .iter()
+            .flatten()
+            .map(|level| (level * 255.0).round() as u8)
+            .collect();
+        result.insert(identifier.to_owned(), json!(STANDARD.encode(bytes)));
+    }
+    Ok(Value::Object(result))
+}
+
 fn state(db: &Connection, include_overview: bool) -> Result<Value> {
     let tracks = load_tracks(db, None, include_overview)?;
     let mut playlists = rows(db, Playlists)?;
@@ -1120,4 +1175,47 @@ fn duplicate_groups(tracks: &[Value], audio: bool) -> Vec<Value> {
                 .map(|bucket| groups(bucket, "Same artist and title", "tags")),
         )
         .collect()
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::*;
+
+    #[test]
+    fn row_bands_prefer_the_detail_waveform_and_fall_back_to_peaks() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let library = Library::open(&temp.path().join("library.sqlite"))?;
+        let db = library.connect()?;
+        for (id, path, data) in [
+            ("detailed", "/a.wav", r#"{"peaks":[0.1]}"#),
+            ("peaks", "/b.wav", r#"{"peaks":[0.25,0.5]}"#),
+            ("moved", "/c.wav", r#"{"peaks":[1.0]}"#),
+            ("empty", "/d.wav", "{}"),
+        ] {
+            db.execute("INSERT INTO tracks VALUES (?, ?, ?)", params![id, path, data])?;
+        }
+        for (id, source) in [("detailed", "/a.wav"), ("moved", "/elsewhere.wav")] {
+            db.execute(
+                "INSERT INTO waveform_details VALUES (?, ?, ?, 1.0, 100, ?)",
+                params![id, source, WAVEFORM_VERSION, vec![200_u8, 100, 50, 0]],
+            )?;
+        }
+        let ids = json!({"ids": ["detailed", "peaks", "moved", "empty", "unknown"]});
+        let bands = library.dispatch("getTrackBands", &ids)?;
+        let read = |id: &str| STANDARD.decode(bands[id].as_str().unwrap()).unwrap();
+        assert_eq!(read("detailed"), [255, 128, 64, 0].repeat(BAND_COLUMNS));
+        let peaks = read("peaks");
+        assert_eq!(peaks.len(), BAND_COLUMNS * 4);
+        assert_eq!(peaks[..4], [128, 128, 0, 0]);
+        assert_eq!(peaks[peaks.len() - 4..], [255, 255, 0, 0]);
+        // A waveform of another file is not this track's.
+        assert_eq!(read("moved")[..4], [255, 255, 0, 0]);
+        assert!(bands.get("empty").is_none() && bands.get("unknown").is_none());
+        assert!(
+            library
+                .dispatch("getTrackBands", &json!({"ids": vec!["a"; 41]}))
+                .is_err()
+        );
+        Ok(())
+    }
 }

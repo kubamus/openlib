@@ -1,3 +1,5 @@
+mod waves;
+
 use std::{
     cell::{Cell, RefCell},
     cmp::Ordering,
@@ -11,7 +13,7 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, DataTransfer};
 
 use super::{
-    ColumnOption, MainWindow, TableLayout, TrackColumn, TrackRow, Workspace, legacy_storage,
+    ColumnOption, MainWindow, TableLayout, TrackColumn, TrackRow, Workspace, legacy_storage, tint,
     workspace::{Controller, fold, model, shown, string, tags},
 };
 
@@ -40,16 +42,17 @@ const fn numeric(id: &'static str, label: &'static str, width: u16) -> Column {
     }
 }
 
-const TITLE: Column = column("title", "Title", 176);
+const TITLE: Column = column("title", "Title", 156);
 const COLUMNS: &[Column] = &[
-    column("artist", "Artist", 116),
-    numeric("bpm", "BPM", 58),
-    column("key", "Key", 60),
-    numeric("rating", "Rating", 88),
-    column("tags", "Tags", 90),
-    column("cueCount", "Hot Cues", 70),
-    column("genre", "Genre", 84),
-    numeric("duration", "Time", 54),
+    column("waveform", "Waveform", 130),
+    numeric("bpm", "BPM", 72),
+    column("key", "Key", 42),
+    numeric("rating", "Rating", 92),
+    column("genre", "Genre", 110),
+    numeric("duration", "Time", 72),
+    column("artist", "Artist", 114),
+    column("tags", "Tags", 76),
+    column("cueCount", "Cues", 58),
     column("album", "Album", 145),
     column("albumArtist", "Album artist", 130),
     numeric("year", "Year", 66),
@@ -64,9 +67,12 @@ const COLUMNS: &[Column] = &[
     column("audioSpecs", "Audio specs", 230),
 ];
 
-const ROW_CHROME: f32 = 64.0;
+// The selection column (24px) and the trailing gutter (14px).
+const ROW_CHROME: f32 = 38.0;
 const BATCH_SIZE: usize = 16;
 const COVER_BATCH_SIZE: usize = 12;
+/// Beyond this many tracks (about 40 MB), covers outside the view are forgotten.
+const COVER_LIMIT: usize = 2000;
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Preferences {
@@ -83,7 +89,7 @@ impl Default for Preferences {
             order: COLUMNS.iter().map(|column| column.id.to_owned()).collect(),
             visible: COLUMNS
                 .iter()
-                .take(8)
+                .take(6)
                 .map(|column| column.id.to_owned())
                 .collect(),
             widths: HashMap::new(),
@@ -129,6 +135,7 @@ pub(super) struct Table {
     visible: Cell<(usize, usize)>,
     pending: Cell<bool>,
     covers_pending: Cell<bool>,
+    pub(super) waves: waves::Waves,
 }
 
 impl Table {
@@ -153,6 +160,7 @@ impl Table {
             visible: Cell::new((0, 40)),
             pending: Cell::new(false),
             covers_pending: Cell::new(false),
+            waves: waves::Waves::default(),
         })
     }
 
@@ -160,7 +168,7 @@ impl Table {
         let view = ui.global::<TableLayout>();
         let layout = self.preferences.borrow();
         let active_cols: Vec<_> = layout.columns().collect();
-        let flex_id = ["title", "artist", "tags", "album", "comment", "genre"]
+        let flex_id = ["title", "waveform", "artist", "tags", "album", "comment", "genre"]
             .into_iter()
             .find(|&candidate| {
                 !layout.widths.contains_key(candidate)
@@ -172,6 +180,17 @@ impl Table {
                     .find(|col| !layout.widths.contains_key(col.id))
                     .map(|col| col.id)
             });
+        let shares = |column: &Column| {
+            column.id == "waveform"
+                && flex_id.is_some_and(|id| id != "waveform")
+                && !layout.widths.contains_key("waveform")
+        };
+        let elastic = active_cols.iter().find(|column| shares(column));
+        view.set_elastic_width(elastic.map_or(0.0, |column| layout.width(column).into()));
+        view.set_genre_yields(
+            !layout.widths.contains_key("genre") && layout.visible == Preferences::default().visible,
+        );
+        view.set_genre_width(find_column("genre").map_or(0.0, |column| column.width.into()));
         let columns = active_cols
             .into_iter()
             .map(|column| TrackColumn {
@@ -180,14 +199,16 @@ impl Table {
                 width: layout.width(column).into(),
                 numeric: column.numeric,
                 flexible: flex_id == Some(column.id),
+                elastic: shares(column),
             })
             .collect::<Vec<_>>();
         view.set_total_width(ROW_CHROME + columns.iter().map(|column| column.width).sum::<f32>());
         view.set_columns(model(columns));
+        view.set_artist_inline(!layout.visible.contains("artist"));
         view.set_row_height(if layout.density == "compact" {
             29.0
         } else {
-            36.0
+            48.0
         });
     }
 
@@ -247,20 +268,19 @@ impl Table {
             .flatten()
     }
 
+    /// Covers still to decode: `first` wherever it is, then the table's visible window.
     pub fn cover_batch<'a>(
         &self,
+        first: impl Iterator<Item = &'a Value>,
         tracks: impl Iterator<Item = &'a Value>,
     ) -> Vec<(String, String)> {
         if self.covers_pending.get() {
             return Vec::new();
         }
         let cache = self.covers.borrow();
-        let (start, end) = self.visible.get();
-        let win_start = start.saturating_sub(6);
-        let win_end = end.max(start + 24) + 12;
-        let batch: Vec<_> = tracks
-            .skip(win_start)
-            .take(win_end.saturating_sub(win_start))
+        let mut seen = HashSet::new();
+        let batch: Vec<_> = first
+            .chain(self.window(tracks))
             .filter_map(|track| {
                 if track["missing"] == true {
                     return None;
@@ -268,12 +288,36 @@ impl Table {
                 let id = string(track, "id");
                 let path = string(track, "path");
                 let cached = cache.get(id).is_some_and(|entry| entry.path == path);
-                (!cached).then(|| (id.to_owned(), path.to_owned()))
+                (!cached && seen.insert(id)).then(|| (id.to_owned(), path.to_owned()))
             })
             .take(COVER_BATCH_SIZE)
             .collect();
         self.covers_pending.set(!batch.is_empty());
         batch
+    }
+
+    fn window_bounds(&self) -> (usize, usize) {
+        let (start, end) = self.visible.get();
+        (start.saturating_sub(6), end.max(start + 24) + 12)
+    }
+
+    /// The visible rows and a margin around them.
+    fn window<'a>(
+        &self,
+        tracks: impl Iterator<Item = &'a Value>,
+    ) -> impl Iterator<Item = &'a Value> {
+        let (first, last) = self.window_bounds();
+        tracks.skip(first).take(last.saturating_sub(first))
+    }
+
+    pub fn wave_batch<'a>(
+        &self,
+        tracks: impl Iterator<Item = &'a Value>,
+    ) -> Option<waves::Batch> {
+        if !self.preferences.borrow().visible.contains("waveform") {
+            return None;
+        }
+        self.waves.batch(&self.window(tracks).collect::<Vec<_>>())
     }
 
     pub fn receive_covers(
@@ -296,6 +340,21 @@ impl Table {
         }
         self.covers_pending.set(false);
         updated
+    }
+
+    /// Past the limit, forgets the covers outside the view and `keep`. Returns their tracks.
+    pub fn trim_covers(&self, keep: &mut Vec<String>, visible: &[String]) -> HashSet<String> {
+        let mut cache = self.covers.borrow_mut();
+        if cache.len() <= COVER_LIMIT {
+            return HashSet::new();
+        }
+        let (first, last) = self.window_bounds();
+        keep.extend(visible.iter().take(last).skip(first).cloned());
+        let keep: HashSet<&String> = keep.iter().collect();
+        cache
+            .extract_if(|id, _| !keep.contains(id))
+            .map(|(id, _)| id)
+            .collect()
     }
 
     pub fn cached_display(&self, track: &Value) -> Option<String> {
@@ -398,6 +457,8 @@ impl Table {
             for track in tracks.iter() {
                 let key = if field == "tags" {
                     fold(&tags(track))
+                } else if field == "key" {
+                    fold(&tint::key_code(string(track, field)))
                 } else {
                     fold(string(track, field))
                 };
@@ -636,6 +697,8 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
         }
         save_preferences(&this, prefs);
     });
+    let this = controller.clone();
+    global.on_wave(move |id, _revision| this.table().waves.image(&id));
     global.on_cue_color(|colors, slot| {
         let encoded = colors
             .split(',')
@@ -643,6 +706,12 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
             .and_then(|hex| hex.strip_prefix('#'))
             .and_then(|hex| u32::from_str_radix(hex, 16).ok());
         slint::Color::from_argb_encoded(encoded.map_or(0xff3a_3834, |color| 0xff00_0000 | color))
+    });
+    global.on_key_color(|key| {
+        openlib::wheel_position(&key).map_or(slint::Color::default(), |(number, _)| {
+            let [r, g, b] = tint::oklch(0.84, 0.115, tint::key_hue(number));
+            slint::Color::from_rgb_u8(r, g, b)
+        })
     });
     global.on_cue_is_loop(|loops, slot| {
         loops
@@ -782,7 +851,7 @@ mod tests {
         let stored = reopened.run("getTablePreferences", json!({}))?;
         assert_eq!(
             stored["visible"],
-            json!(["audioSpecs", "albumArtist", "trackNumber"])
+            json!(["waveform", "audioSpecs", "albumArtist", "trackNumber"])
         );
         assert_eq!(
             stored["widths"],

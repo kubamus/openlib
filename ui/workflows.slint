@@ -1,5 +1,5 @@
-import { ComboBox, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
-import { ActionButton, IconButton, StyledCheckBox, Theme } from "theme.slint";
+import { ScrollView, TextEdit } from "std-widgets.slint";
+import { ActionButton, IconButton, TextField, Select, StyledCheckBox, Theme } from "theme.slint";
 import { Deck } from "deck.slint";
 import { PhraseTimeline, WorkflowPhraseMark } from "phrase-timeline.slint";
 
@@ -106,12 +106,12 @@ component WorkflowInput inherits VerticalLayout {
         enabled: !Workflows.busy;
         toggled => { Workflows.toggle-field(root.index, self.checked); }
     }
-    if root.field.options.length > 0: ComboBox {
+    if root.field.options.length > 0: Select {
         accessible-label: root.field.label;
         model: root.field.options;
         current-index: root.field.choice;
         enabled: !Workflows.busy;
-        selected => { Workflows.choose(root.index, self.current-index); }
+        chosen(index, value) => { Workflows.choose(root.index, index); }
     }
     if root.field.multiline: TextEdit {
         accessible-label: root.field.label;
@@ -122,7 +122,7 @@ component WorkflowInput inherits VerticalLayout {
     }
     if !root.field.toggle && !root.field.multiline && root.field.options.length == 0: HorizontalLayout {
         spacing: 8px;
-        LineEdit {
+        TextField {
             accessible-label: root.field.label;
             text: root.field.value;
             placeholder-text: root.field.hint;
@@ -142,24 +142,24 @@ component CueTemplateEditor inherits VerticalLayout {
     spacing: 8px;
     HorizontalLayout {
         spacing: 8px;
-        Text { text: "Markers"; color: Theme.fg; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+        Text { text: "Markers"; color: Theme.fg; font-size: 14px; font-weight: 650; vertical-alignment: center; }
         Rectangle { horizontal-stretch: 1; }
         ActionButton {
-            label: "+ Add marker";
+            label: "Add marker";
             enabled: !Workflows.busy && Workflows.markers.length < 8;
             clicked => { Workflows.add-marker(); }
         }
     }
     HorizontalLayout {
         spacing: 8px;
-        Text { min-width: 62px; horizontal-stretch: 2; text: "Name"; color: Theme.muted; font-size: 11px; font-weight: 600; }
-        Text { min-width: 70px; horizontal-stretch: 1; text: "Offset (" + Workflows.marker-unit + ")"; color: Theme.muted; font-size: 11px; font-weight: 600; }
-        Text { min-width: 70px; horizontal-stretch: 1; text: "Loop (" + Workflows.marker-unit + ")"; color: Theme.muted; font-size: 11px; font-weight: 600; }
+        Text { min-width: 62px; horizontal-stretch: 2; text: "Name"; color: Theme.muted; font-size: 12px; font-weight: 500; }
+        Text { min-width: 70px; horizontal-stretch: 1; text: "Offset (" + Workflows.marker-unit + ")"; color: Theme.muted; font-size: 12px; font-weight: 500; }
+        Text { min-width: 70px; horizontal-stretch: 1; text: "Loop (" + Workflows.marker-unit + ")"; color: Theme.muted; font-size: 12px; font-weight: 500; }
         Rectangle { width: 30px; }
     }
     for marker[i] in Workflows.markers: HorizontalLayout {
         spacing: 8px;
-        LineEdit {
+        TextField {
             min-width: 62px; horizontal-stretch: 2;
             accessible-label: "Marker " + (i + 1) + " name";
             placeholder-text: "Cue " + (i + 1);
@@ -168,7 +168,7 @@ component CueTemplateEditor inherits VerticalLayout {
             edited => { Workflows.edit-marker(i, 0, self.text); }
             accepted => { Workflows.submit-primary(); }
         }
-        LineEdit {
+        TextField {
             min-width: 70px; horizontal-stretch: 1;
             accessible-label: "Offset (" + Workflows.marker-unit + ")";
             placeholder-text: "Offset " + Workflows.marker-unit;
@@ -177,7 +177,7 @@ component CueTemplateEditor inherits VerticalLayout {
             edited => { Workflows.edit-marker(i, 1, self.text); }
             accepted => { Workflows.submit-primary(); }
         }
-        LineEdit {
+        TextField {
             min-width: 70px; horizontal-stretch: 1;
             accessible-label: "Loop length (" + Workflows.marker-unit + ")";
             placeholder-text: "Loop " + Workflows.marker-unit;
@@ -198,14 +198,12 @@ component CueTemplateEditor inherits VerticalLayout {
 component WorkflowResult inherits Rectangle {
     in property <WorkflowRow> item;
     in property <int> index;
-    border-radius: 8px;
-    border-width: 1px;
-    border-color: Theme.line;
+    border-radius: Theme.radius-card;
     background: Theme.panel;
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+        padding: 14px;
+        spacing: 10px;
         HorizontalLayout {
             spacing: 8px;
             VerticalLayout {
@@ -247,12 +245,12 @@ component WorkflowResult inherits Rectangle {
                 image-fit: fill;
             }
         }
-        if root.item.options.length > 0: ComboBox {
+        if root.item.options.length > 0: Select {
             accessible-label: root.item.title;
             model: root.item.options;
             current-index: root.item.choice;
             enabled: !Workflows.busy;
-            selected => { Workflows.choose-row(root.index, self.current-index); }
+            chosen(index, value) => { Workflows.choose-row(root.index, index); }
         }
         if root.item.extra-actions.length > 0: HorizontalLayout {
             spacing: 6px;
@@ -276,32 +274,30 @@ export component WorkflowPanel inherits Rectangle {
     changed revision => { scroll.content-y = 0px; }
 
     VerticalLayout {
-        padding: 24px;
+        padding-left: max(24px, (root.width - 760px) / 2);
+        padding-right: max(24px, (root.width - 760px) / 2);
+        padding-top: 20px;
+        padding-bottom: 20px;
         spacing: 16px;
-        HorizontalLayout {
-            spacing: 8px;
-            VerticalLayout {
-                spacing: 4px;
-                Text { text: Workflows.title; color: Theme.fg; font-size: 28px; font-weight: 700; wrap: word-wrap; }
-                if Workflows.description != "": Text {
-                    text: Workflows.description;
-                    color: Theme.muted;
-                    font-size: 14px;
-                    wrap: word-wrap;
-                }
+        // The header already names this tool; here we only say what it does.
+        if Workflows.description != "" || Workflows.can-go-back : HorizontalLayout {
+            spacing: 12px;
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: Workflows.description;
+                color: Theme.muted;
+                font-size: 14px;
+                wrap: word-wrap;
+                vertical-alignment: center;
             }
             if Workflows.can-go-back: ActionButton {
-                label: "Back";
+                icon: "chevron-left"; icon-size: 11px;
+                label: "Previous step";
                 enabled: !Workflows.busy;
                 clicked => { Workflows.back(); }
             }
-            ActionButton {
-                label: "Back to library";
-                enabled: !Workflows.busy;
-                clicked => { Workflows.close(); }
-            }
         }
-        Rectangle { height: 1px; background: Theme.line; }
         if Workflows.checkable-count > 1: HorizontalLayout {
             spacing: 8px;
             Text {
@@ -318,18 +314,23 @@ export component WorkflowPanel inherits Rectangle {
                 clicked => { Workflows.toggle-all(Workflows.checked-count < Workflows.checkable-count); }
             }
         }
-        scroll := ScrollView {
-            vertical-stretch: 1;
-            content-width: self.width - 14px;
-            horizontal-scrollbar-policy: always-off;
-            VerticalLayout {
-                width: scroll.content-width;
-                spacing: 12px;
-                if Workflows.phrase-timeline.length > 0: PhraseTimeline { marks: Workflows.phrase-timeline; duration-label: Workflows.phrase-duration; }
-                for field in Workflows.fields: WorkflowInput { field: field; index: field.index; }
-                if Workflows.marker-editor: CueTemplateEditor {}
-                for row[i] in Workflows.rows: WorkflowResult { item: row; index: i; }
-            }
+        // The scroll bar sits in the margin, so fields line up with the buttons below.
+        Rectangle {
+        vertical-stretch: 1;
+            scroll := ScrollView {
+                x: 0px; width: parent.width + 14px; height: 100%;
+                content-width: self.width - 14px;
+                horizontal-scrollbar-policy: always-off;
+                VerticalLayout {
+                    width: scroll.content-width;
+                    alignment: start;
+                    spacing: 12px;
+                    if Workflows.phrase-timeline.length > 0: PhraseTimeline { marks: Workflows.phrase-timeline; duration-label: Workflows.phrase-duration; }
+                    for field in Workflows.fields: WorkflowInput { field: field; index: field.index; }
+                    if Workflows.marker-editor: CueTemplateEditor {}
+                    for row[i] in Workflows.rows: WorkflowResult { item: row; index: i; }
+                }
+        }
         }
         if Workflows.status != "" || Workflows.actions.length > 0: Rectangle { height: 1px; background: Theme.line; }
         if Workflows.review-effect != "": Text {

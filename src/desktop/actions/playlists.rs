@@ -9,8 +9,23 @@ use super::{
 };
 
 impl Controller {
-    pub(super) fn playlist_form(&self, command: &str, current: Option<&Value>) {
+    pub(super) fn playlist_form(
+        &self,
+        command: &str,
+        current: Option<&Value>,
+        ids: Option<&[String]>,
+    ) {
         let state = self.state().borrow();
+        // Smart rules cannot say "this track, or these keys at these tempos", and
+        // leaving the filter out would save a different list without saying so.
+        if command == "smart-from-filter" && state.filters.mix.is_some() {
+            drop(state);
+            self.notice(
+                "Smart playlists can’t express the “Mixes with” filter. Turn it off first, or add the tracks to a regular playlist.",
+                true,
+            );
+            return;
+        }
         let old = if command == "edit-playlist" {
             current.cloned()
         } else {
@@ -50,13 +65,17 @@ impl Controller {
             .map(|folder| playlist_label(&state.catalog.playlists, folder))
             .unwrap_or_else(|| "Top level".into());
         let mut form = Form::new(
-            FormKind::Playlist(old.clone()),
+            FormKind::Playlist(old.clone(), ids.map(<[_]>::to_vec)),
             if old.is_some() {
                 "Edit playlist"
             } else {
                 "New playlist"
             },
-            "",
+            &match ids {
+                Some([_]) => "A manual playlist starts with this track.".to_owned(),
+                Some(ids) => format!("A manual playlist starts with these {} tracks.", ids.len()),
+                None => String::new(),
+            },
             if old.is_some() {
                 "Save playlist"
             } else {
@@ -102,15 +121,15 @@ impl Controller {
         self.show_form(form);
     }
 
-    pub(super) fn add_to_playlist_form(&self, ids: &[String]) -> Result<()> {
+    pub(in super::super) fn add_to_playlist_form(&self, ids: &[String]) -> Result<()> {
         ensure!(!ids.is_empty(), "Select tracks first.");
         let playlists = self.playlist_choices(true);
         if playlists.is_empty() {
-            self.playlist_form("new-playlist", None);
+            self.playlist_form("new-playlist", None, Some(ids));
             return Ok(());
         }
         let mut form = Form::new(
-            FormKind::AddTo(playlists.clone()),
+            FormKind::AddTo(playlists.clone(), ids.to_vec()),
             "Add to playlist",
             &format!("{} selected tracks", ids.len()),
             "Add tracks",
@@ -481,7 +500,12 @@ impl Controller {
         Ok(())
     }
 
-    pub(super) fn save_playlist(&self, form: &Form, old: Option<&Value>) -> Result<()> {
+    pub(super) fn save_playlist(
+        &self,
+        form: &Form,
+        old: Option<&Value>,
+        ids: Option<&[String]>,
+    ) -> Result<()> {
         ensure!(!form.value(0).is_empty(), "Enter a playlist name.");
         let state = self.state().borrow();
         let kind = form.value(1);
@@ -515,7 +539,10 @@ impl Controller {
                 payload["trackIds"] = old["trackIds"].clone();
             }
         } else if kind == "Manual playlist" {
-            payload["trackIds"] = json!(state.selected_ids());
+            payload["trackIds"] = match ids {
+                Some(ids) => json!(ids),
+                None => json!(state.selected_ids()),
+            };
         }
         drop(state);
         let this = self.clone();

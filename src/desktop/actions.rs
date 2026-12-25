@@ -34,8 +34,10 @@ use super::{
 enum FormKind {
     Commands(Vec<CommandEntry>),
     Actions(Vec<(String, &'static str)>),
-    Playlist(Option<Value>),
-    AddTo(Vec<(String, String)>),
+    /// The playlist being edited, or the tracks a new manual one starts with.
+    /// Without either, a new one takes the table's selection.
+    Playlist(Option<Value>, Option<Vec<String>>),
+    AddTo(Vec<(String, String)>, Vec<String>),
     Filters,
     Bulk(bulk::BulkEdit),
     Marker {
@@ -135,6 +137,7 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
                     if let Some(error) = value["gridError"].as_str() {
                         done.notice(error, true);
                     }
+                    done.table().waves.invalidate([id.as_str()]);
                     done.refresh();
                 }
                 Err(error) => {
@@ -239,9 +242,8 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
     deck.on_show_memory_cues(move |id| {
         action.select_id(id.as_str());
         if let Some(ui) = action.ui() {
-            let workspace = ui.global::<Workspace>();
-            workspace.set_inspector_open(true);
-            workspace.set_inspector_preparation(true);
+            action.show_panel("details");
+            ui.global::<Workspace>().set_inspector_preparation(true);
         }
         action.render_inspector(true);
     });
@@ -276,7 +278,7 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
         let handled = match command.as_str() {
             "edit-playlist" => {
                 if let Some(list) = playlist {
-                    this.playlist_form("edit-playlist", Some(&list));
+                    this.playlist_form("edit-playlist", Some(&list), None);
                 }
                 true
             }
@@ -626,6 +628,17 @@ impl Controller {
     }
 
     fn open_workflow(&self, id: &str) -> Result<()> {
+        match id {
+            "tools" => {
+                self.open_shelf("prepare");
+                return Ok(());
+            }
+            "settings" => {
+                self.open_shelf("settings");
+                return Ok(());
+            }
+            _ => {}
+        }
         if matches!(
             id,
             "export" | "import" | "rekordbox" | "tags" | "tags-import" | "file-tags" | "organize"
@@ -640,6 +653,89 @@ impl Controller {
         Ok(())
     }
 
+    /// Selects and scrolls to a track, leaving the view and filters only if they hide it.
+    pub(super) fn reveal_track(&self, id: &str) {
+        let Some(ui) = self.ui() else { return };
+        ui.global::<Workspace>().set_shelf("".into());
+        let shown = || self.state().borrow().visible.iter().any(|row| row == id);
+        if !shown() {
+            if ui.global::<Workflows>().get_open() && !ui.global::<Workflows>().get_busy() {
+                ui.global::<Workflows>().set_open(false);
+            }
+            if self.state().borrow().view != "library" {
+                self.navigate("library");
+            }
+            if !shown() {
+                let mut state = self.state().borrow_mut();
+                state.filters = Filters::default();
+                state.query.clear();
+                drop(state);
+                ui.global::<Workspace>().set_query("".into());
+                self.render_tracks();
+            }
+        }
+        self.select_id(id);
+        ui.invoke_reveal_cursor();
+    }
+
+    fn close_inspector(&self) {
+        self.save_metadata();
+        if let Some(ui) = self.ui() {
+            let view = ui.global::<Workspace>();
+            view.set_inspector_open(false);
+            view.set_inspector_text_focused(false);
+        }
+    }
+
+    /// Uncovers the library. Returns false while a tool is still working.
+    fn leave_tools(&self) -> bool {
+        let Some(ui) = self.ui() else {
+            return false;
+        };
+        if ui.global::<Workflows>().get_busy() {
+            return false;
+        }
+        if ui.global::<Workflows>().get_open() {
+            ui.global::<Workflows>().invoke_close();
+        }
+        ui.global::<Workspace>().set_shelf("".into());
+        true
+    }
+
+    /// The only way the right panel changes, so what it opens is always visible:
+    /// "mixes", "details", "queue", "dismiss" (back to its resting state) or "hide".
+    pub(super) fn show_panel(&self, panel: &str) {
+        if !self.leave_tools() {
+            return;
+        }
+        let Some(ui) = self.ui() else {
+            return;
+        };
+        let view = ui.global::<Workspace>();
+        let deck = ui.global::<Deck>();
+        if panel != "details" && view.get_inspector_open() {
+            self.close_inspector();
+        }
+        if (panel == "queue") != deck.get_queue_open() {
+            deck.invoke_toggle_queue();
+        }
+        view.set_mixes_open(panel == "mixes");
+        match panel {
+            "details" => {
+                view.set_inspector_open(true);
+                self.render_inspector(true);
+            }
+            "mixes" | "hide" => {
+                view.set_panel_open(panel == "mixes");
+                view.invoke_save_pane_sizes();
+            }
+            _ => {}
+        }
+        if matches!(panel, "dismiss" | "hide") {
+            ui.invoke_focus_table();
+        }
+    }
+
     pub fn command(&self, command: &str) -> Result<()> {
         let state = self.state().borrow();
         let ids = state.selected_ids();
@@ -651,7 +747,19 @@ impl Controller {
             .cloned();
         let view = state.view.clone();
         drop(state);
+        // These act on the track table, so bring it back if a tool page covers it.
+        if matches!(
+            command,
+            "inspect" | "inspect-playing" | "filters" | "select-all" | "clear-filters"
+                | "toggle-mix-filter"
+        ) && let Some(ui) = self.ui()
+        {
+            ui.global::<Workspace>().set_shelf("".into());
+        }
         match command {
+            "shelf:prepare" | "shelf:cleanup" | "shelf:transfer" => {
+                self.open_shelf(&command["shelf:".len()..]);
+            }
             "toggle-phrase-background" => {
                 let this = self.clone();
                 self.work(
@@ -680,37 +788,8 @@ impl Controller {
                 if let Some(ui) = self.ui() {
                     let id = ui.global::<Deck>().get_track_id();
                     ensure!(!id.is_empty(), "Load a track first.");
-                    let visible = self
-                        .state()
-                        .borrow()
-                        .visible
-                        .iter()
-                        .any(|row| row == id.as_str());
-                    if !visible {
-                        if ui.global::<Workflows>().get_open() && !ui.global::<Workflows>().get_busy()
-                        {
-                            ui.global::<Workflows>().set_open(false);
-                        }
-                        if self.state().borrow().view != "library" {
-                            self.navigate("library");
-                        }
-                        let still_hidden = !self
-                            .state()
-                            .borrow()
-                            .visible
-                            .iter()
-                            .any(|row| row == id.as_str());
-                        if still_hidden {
-                            let mut state = self.state().borrow_mut();
-                            state.filters = Filters::default();
-                            state.query.clear();
-                            drop(state);
-                            ui.global::<Workspace>().set_query("".into());
-                            self.render_tracks();
-                        }
-                    }
-                    self.select_id(id.as_str());
-                    ui.global::<Workspace>().set_inspector_open(true);
+                    self.reveal_track(&id);
+                    self.show_panel("details");
                     ui.global::<Workspace>().set_inspector_preparation(false);
                     self.render_inspector(true);
                     ui.invoke_reveal_cursor();
@@ -732,10 +811,7 @@ impl Controller {
                 }
             }
             "inspect" => {
-                let Some(ui) = self.ui() else {
-                    return Ok(());
-                };
-                ui.global::<Workspace>().set_inspector_open(true);
+                self.show_panel("details");
                 if cursor.is_none() {
                     let first = self.state().borrow().visible.first().cloned();
                     if let Some(id) = first {
@@ -745,13 +821,14 @@ impl Controller {
                 self.render_inspector(true);
             }
             "close-inspector" => {
-                self.save_metadata();
+                self.close_inspector();
                 if let Some(ui) = self.ui() {
-                    let view = ui.global::<Workspace>();
-                    view.set_inspector_open(false);
-                    view.set_inspector_text_focused(false);
                     ui.invoke_focus_table();
                 }
+            }
+            action if action.starts_with("panel:") => self.show_panel(&action["panel:".len()..]),
+            "leave-tools" => {
+                self.leave_tools();
             }
             "save-metadata" => self.save_metadata_explicit(),
             "revert-metadata" => self.revert_metadata(),
@@ -781,12 +858,36 @@ impl Controller {
                     ("Load demo library", "demo"),
                 ],
             ),
+            "export-options" => self.choice_actions(
+                "Export",
+                &[
+                    ("Export DJ library…", "workflow:export"),
+                    ("Update Rekordbox…", "workflow:rekordbox"),
+                    ("Back up library…", "workflow:backup"),
+                ],
+            ),
+            "view-options" => {
+                let can_undo = self.state().borrow().catalog.can_undo;
+                let mut options = vec![
+                    ("Track columns…", "track-columns"),
+                    ("More filters…", "filters"),
+                    ("Show mixes next", "panel:mixes"),
+                    ("Show track details", "panel:details"),
+                    ("Show playback queue", "panel:queue"),
+                    ("Library activity", "activity"),
+                ];
+                if can_undo {
+                    options.push(("Undo last library edit", "undo"));
+                }
+                self.choice_actions("View options", &options);
+            }
             "demo" => self.change("loadDemo", json!({}), "Demo library ready"),
             "undo" => {
                 self.save_metadata();
                 self.change("undo", json!({}), "Library change undone");
             }
             "filters" => self.filters_form(),
+            "toggle-mix-filter" => self.toggle_mix_filter()?,
             "clear-filters" => {
                 let mut state = self.state().borrow_mut();
                 state.filters = Filters::default();
@@ -798,7 +899,7 @@ impl Controller {
                 self.render_tracks();
             }
             "new-playlist" | "edit-playlist" | "smart-from-filter" => {
-                self.playlist_form(command, playlist.as_ref())
+                self.playlist_form(command, playlist.as_ref(), None)
             }
             "playlist-options" => {
                 let mut options = vec![
@@ -1129,10 +1230,11 @@ impl Controller {
             "spectrogram" => self.spectrogram(track.context("Select a track.")?),
             "manage-tags" => self.manage_tags(),
             "commands" => {
-                if self
-                    .ui()
-                    .is_some_and(|ui| ui.global::<Workspace>().get_command_mode())
-                {
+                // The mode outlives its form, so the title decides whether one is open.
+                if self.ui().is_some_and(|ui| {
+                    let view = ui.global::<Workspace>();
+                    view.get_command_mode() && !view.get_form_title().is_empty()
+                }) {
                     self.dismiss_form();
                 } else {
                     self.command_palette();
@@ -1287,6 +1389,13 @@ impl Controller {
         });
     }
 
+    /// The form has no field for "Mixes with", so applying it leaves that filter on.
+    fn apply_form_filters(&self, mut filters: Filters) {
+        let mut state = self.state().borrow_mut();
+        filters.mix = state.filters.mix.clone();
+        state.filters = filters;
+    }
+
     fn filters_form(&self) {
         let filters = self.state().borrow().filters.clone();
         let text = |value: Option<f64>| value.map(|value| value.to_string()).unwrap_or_default();
@@ -1408,22 +1517,23 @@ impl Controller {
                     self.notice(&format!("{error:#}"), true);
                 }
             }
-            FormKind::Playlist(old) => self.save_playlist(&form, old.as_ref())?,
+            FormKind::Playlist(old, ids) => {
+                self.save_playlist(&form, old.as_ref(), ids.as_deref())?
+            },
             FormKind::Filters => {
                 let filters = read_filters(&form)?;
-                self.state().borrow_mut().filters = filters;
+                self.apply_form_filters(filters);
                 self.dismiss_form();
                 self.render_tracks();
                 if let Some(ui) = self.ui() {
                     ui.invoke_reset_table();
                 }
             }
-            FormKind::AddTo(choices) => {
+            FormKind::AddTo(choices, ids) => {
                 let (_, id) = choices
                     .iter()
                     .find(|(label, _)| label == form.value(0))
                     .context("Choose a playlist.")?;
-                let ids = self.state().borrow().selected_ids();
                 self.change(
                     "updateRegularPlaylist",
                     json!({"id":id, "addTrackIds":ids}),
@@ -1458,7 +1568,7 @@ impl Controller {
             return Ok(());
         };
         match &form.kind {
-            FormKind::Playlist(_) => {
+            FormKind::Playlist(..) => {
                 if index == 0 {
                     append_rule(
                         &mut form,
@@ -1480,7 +1590,7 @@ impl Controller {
                     self.dismiss_form();
                     self.command("clear-filters")?;
                 } else {
-                    self.state().borrow_mut().filters = read_filters(&form)?;
+                    self.apply_form_filters(read_filters(&form)?);
                     self.dismiss_form();
                     self.render_tracks();
                     self.command("smart-from-filter")?;
@@ -1667,6 +1777,7 @@ fn read_filters(form: &Form) -> Result<Filters> {
         genre: form.value(3).into(),
         tag: form.value(4).into(),
         rating: metadata_change("rating", form.value(5))?.as_i64(),
+        mix: None,
         missing: match form.value(7) {
             "Musical key" => "key".into(),
             "Any" | "" => "".into(),
