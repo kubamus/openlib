@@ -213,7 +213,7 @@ export component MainWindow inherits Window {
     // What is above the table gives way before the table drops below five rows.
     private property <length> strip-height: Workspace.sidebar-hidden ? 36px : 0px;
     private property <length> below-strip: root.height - root.strip-height;
-    private property <bool> filter-row: !root.tools-open && (!root.editing || root.find-open);
+    private property <bool> filter-row: !root.tools-open;
     private property <bool> view-row: root.has-view-actions && !root.tools-open && !root.editing;
     private property <length> rows-height: (root.filter-row ? 50px : 0px) + (root.view-row ? 42px : 0px) + 32px;
     private property <length> plot-extra: Deck.phrase-ready ? 32px : 0px;
@@ -222,12 +222,10 @@ export component MainWindow inherits Window {
     private property <length> least-plot: root.editing ? 132px + root.plot-extra : 0px;
     private property <length> stage-height: root.stage-size == StageSize.full ? 252px : root.stage-size == StageSize.medium ? 204px : 64px;
     private property <StageSize> stage-size: !root.loaded || root.tools-open ? StageSize.compact :
-        root.under-stage - 252px - root.least-plot >= (root.editing ? 240px : 336px) ? StageSize.full :
+        root.under-stage - 252px - root.least-plot >= (root.editing ? 190px : 336px) ? StageSize.full :
         root.under-stage - 204px - root.least-plot >= 240px ? StageSize.medium : StageSize.compact;
     private property <length> plot-height: clamp(root.under-stage - root.stage-height - 240px, 132px + root.plot-extra, 176px + root.plot-extra);
-    // Search and filters fold away while cues are edited, until someone asks for them.
-    private property <bool> find-open;
-    changed editing => { root.find-open = false; table.reveal-cursor(); }
+    changed editing => { table.reveal-cursor(); }
     changed stage-size => { table.reveal-cursor(); }
 
     private property <length> notice-area: root.tools-open ? root.content-width : workspace.width;
@@ -267,7 +265,6 @@ export component MainWindow inherits Window {
         Workspace.save-pane-sizes();
     }
     function find() {
-        root.find-open = true;
         search.focus();
         search.select-all();
     }
@@ -353,7 +350,6 @@ export component MainWindow inherits Window {
             MenuItem { title: "Library Activity"; enabled: root.can-run-menu; activated => { Workspace.activity-open = !Workspace.activity-open; } }
             MenuSeparator {}
             MenuItem { title: Workspace.sidebar-hidden ? "Show Sidebar" : "Hide Sidebar"; shortcut: @keys(Control + Meta + S); activated => { root.toggle-sidebar(); } }
-            MenuItem { title: root.find-open ? "Hide Filter Bar" : "Show Filter Bar"; enabled: root.can-run-menu && root.editing; activated => { root.find-open = !root.find-open; } }
             MenuSeparator {}
             MenuItem { title: "Prepare"; enabled: root.can-run-menu; activated => { Workspace.open-shelf("prepare"); } }
             MenuItem { title: "Clean Up"; enabled: root.can-run-menu; activated => { Workspace.open-shelf("cleanup"); } }
@@ -398,7 +394,6 @@ export component MainWindow inherits Window {
                     Workspace.query = "";
                     Workspace.search("");
                 }
-                root.find-open = false;
                 table.activate();
                 return accept;
             }
@@ -516,8 +511,6 @@ export component MainWindow inherits Window {
                         plot-height: root.plot-height;
                         scrubbing: stage.dragging;
                         playhead: stage.playhead;
-                        filter-note: !root.find-open && (Workspace.filters-active || Workspace.query != "") ? Workspace.footer-count : "";
-                        show-filters => { root.find(); }
                         dismiss => { root.toggle-preparation(); table.activate(); }
                     }
 

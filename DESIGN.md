@@ -17,7 +17,7 @@
 |---|---|---|
 | Sidebar | Resizable, at least 180 px | Words, not a menu of icons. Library views are headings, playlists are a list, tools are small text at the bottom. The current place is brighter, with its count beside it. It has no background of its own. Hidden with ⌃⌘S; a 36 px strip then holds the window buttons. |
 | Stage | Full, short or a single line | The remaining height decides. **Add to playlist** stays in every size, except in a narrow window with the cue editor closed. The table keeps at least five rows in a normal window. |
-| Preparation | Under the stage | Cues, Beatgrid, Phrases and Timeline. Opening it moves nothing else away: the side panel stays beside it, and its waveform gets shorter before the stage does. Only the filter row folds away; ⌘F brings it back. |
+| Preparation | Under the stage | Cues, Beatgrid, Phrases and Timeline. Opening it hides nothing: the side panel stays beside it, search and filters stay above the table, and its waveform gets shorter before the stage does. |
 | Filter row | 30 px controls | Search, then filters, then the count, then adding music on the right. |
 | Table | Rows 48 px, compact 29 px | Runs from edge to edge and fades at the right edge when more columns follow. Spare width goes to the waveform and the title. |
 | Side panel | Resizable | A raised card, 8 px from the window edge. Mixes next, Details or Queue. Docked when it fits, beside the table and the cue editor; over the table when it does not. |

@@ -156,9 +156,7 @@ export component Preparation inherits Rectangle {
     in property <bool> scrubbing;
     in property <float> playhead;
     in property <length> plot-height: 176px;
-    in property <string> filter-note;
     callback dismiss();
-    callback show-filters();
     private property <bool> roomy: root.width >= 1000px;
     private property <bool> labelled: root.width >= 800px;
     // Panning and the switches move into a menu.
@@ -273,13 +271,6 @@ export component Preparation inherits Rectangle {
                 y: 9px; height: 30px;
                 width: self.preferred-width;
                 spacing: 6px;
-                if root.filter-note != "" : ActionButton {
-                    icon: "filter"; label: root.roomy ? root.filter-note : "";
-                    description: "Show search and filters, " + root.filter-note;
-                    tooltip: "The list below is filtered. Show the filters  ⌘F";
-                    selected: true; keyed: true;
-                    clicked => { root.show-filters(); }
-                }
                 if root.width >= 760px : Text {
                     text: plot.playhead-time;
                     font-family: Theme.font-mono;
