@@ -1,8 +1,10 @@
 use std::{
+    cell::{Cell, RefCell},
     fs::File,
     io::{Seek, SeekFrom, Write},
     path::Path,
     sync::atomic::{AtomicI8, Ordering},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -17,6 +19,8 @@ use symphonia::core::{
     io::MediaSourceStream,
 };
 use tempfile::NamedTempFile;
+
+use super::timing::{SteadyClock, output_latency};
 
 define_class!(
     // NSObject has no subclassing requirements. Delegate calls only update atomic state.
@@ -41,11 +45,31 @@ define_class!(
     }
 );
 
+/// How far ahead playback is scheduled. `play` itself takes about 12 ms, and a start in
+/// the past would skip that much of the sound.
+const START_DELAY: f64 = 0.020;
+/// How long a drawn frame takes to reach the eye. An assumption, about a frame and a
+/// half at 60 Hz: macOS does not say.
+const DISPLAY_DELAY: f64 = 0.025;
+const LATENCY_REFRESH: Duration = Duration::from_secs(1);
+
 pub(super) struct NativePlayer {
     player: Retained<AVAudioPlayer>,
     delegate: Retained<AudioPlayerDelegate>,
     _decoded_wav: Option<NamedTempFile>,
     pub(super) duration: f64,
+    running: Cell<bool>,
+    /// Where it rests or, while running, where it started from.
+    origin: Cell<f64>,
+    /// The device time of the first sample since then.
+    began: Cell<f64>,
+    /// Whether `play` can start from `origin` without loading audio first.
+    prepared: Cell<bool>,
+    last_raw: Cell<f64>,
+    drawn: Cell<f64>,
+    latency: Cell<f64>,
+    latency_read: Cell<Instant>,
+    clock: RefCell<SteadyClock>,
 }
 
 impl NativePlayer {
@@ -81,33 +105,182 @@ impl NativePlayer {
             delegate,
             _decoded_wav: decoded_wav,
             duration,
+            running: Cell::new(false),
+            origin: Cell::new(0.0),
+            began: Cell::new(0.0),
+            prepared: Cell::new(true),
+            last_raw: Cell::new(0.0),
+            drawn: Cell::new(0.0),
+            latency: Cell::new(0.0),
+            latency_read: Cell::new(Instant::now()),
+            clock: RefCell::default(),
         })
     }
 
+    /// Starts from where it rests. AVAudioPlayer only starts on time, and at the right
+    /// place, after a full stop: after a plain pause or a jump it is up to 60 ms off.
     pub(super) fn play(&self) -> Result<()> {
-        self.delegate.ivars().store(0, Ordering::Release);
-        if self.position() >= self.duration {
-            self.seek(0.0);
+        if self.origin.get() >= self.duration {
+            self.rest_at(0.0);
         }
-        ensure!(unsafe { self.player.play() }, "Could not start playback.");
+        if !self.prepared.get() {
+            self.prepare();
+        }
+        self.delegate.ivars().store(0, Ordering::Release);
+        self.read_latency();
+        let started = unsafe {
+            let now = self.player.deviceCurrentTime();
+            self.began.set(now + START_DELAY);
+            if now > 0.0 {
+                self.player.playAtTime(self.began.get())
+            } else {
+                self.player.play()
+            }
+        };
+        ensure!(started, "Could not start playback.");
+        self.prepared.set(false);
+        self.running.set(true);
         Ok(())
     }
 
+    /// Stops on the picture last drawn, so that nothing on screen moves.
     pub(super) fn pause(&self) {
-        unsafe { self.player.pause() }
+        if !self.running.get() {
+            return;
+        }
+        let heard = self.position();
+        let drawn = self.drawn.get();
+        // Nothing is drawn while the window is hidden.
+        let recent = (drawn - heard).abs() < 0.1;
+        self.halt(if recent { drawn } else { heard });
+        self.prepare();
     }
 
+    fn halt(&self, seconds: f64) {
+        self.running.set(false);
+        self.rest_at(seconds);
+        // Unlike reaching the end, this does not call the delegate.
+        unsafe { self.player.stop() }
+    }
+
+    fn rest_at(&self, seconds: f64) {
+        self.origin.set(seconds);
+        self.drawn.set(seconds);
+        self.last_raw.set(seconds);
+        self.clock.borrow_mut().reset();
+        self.prepared.set(false);
+    }
+
+    fn prepare(&self) {
+        unsafe {
+            self.player.stop();
+            self.player.setCurrentTime(self.origin.get());
+            self.player.prepareToPlay();
+        }
+        self.prepared.set(true);
+    }
+
+    /// The position being heard now.
     pub(super) fn position(&self) -> f64 {
-        unsafe { self.player.currentTime() }.clamp(0.0, self.duration)
+        self.ahead(0.0)
     }
 
-    pub(super) fn seek(&self, seconds: f64) {
+    /// The position that will be heard once a frame drawn now is seen.
+    pub(super) fn draw_position(&self) -> f64 {
+        let position = self.ahead(DISPLAY_DELAY);
+        self.drawn.set(position);
+        position
+    }
+
+    fn ahead(&self, delay: f64) -> f64 {
+        let origin = self.origin.get();
+        if !self.running.get() {
+            return origin;
+        }
+        let measured = self.raw_position() - self.latency.get();
+        let heard = self.clock.borrow_mut().read(Instant::now(), measured);
+        (heard + delay).clamp(origin, self.duration)
+    }
+
+    /// The position being handed to the output, which is heard only later. Below the
+    /// starting point until the scheduled start.
+    pub(super) fn raw_position(&self) -> f64 {
+        if !self.running.get() {
+            return self.origin.get();
+        }
+        let (now, playing, position) = unsafe {
+            (
+                self.player.deviceCurrentTime(),
+                self.player.isPlaying(),
+                self.player.currentTime(),
+            )
+        };
+        if now > 0.0 && now < self.began.get() {
+            return self.origin.get() + now - self.began.get();
+        }
+        // At the end the player jumps back to 0 before it says that it finished.
+        if playing {
+            self.last_raw.set(position.clamp(0.0, self.duration));
+        }
+        self.last_raw.get()
+    }
+
+    /// Where playback last started from.
+    pub(super) fn origin(&self) -> f64 {
+        self.origin.get()
+    }
+
+    pub(super) fn seek(&self, seconds: f64) -> Result<()> {
+        if !seconds.is_finite() {
+            return Ok(());
+        }
+        let seconds = seconds.clamp(0.0, self.duration);
+        if !self.running.get() {
+            self.rest_at(seconds);
+            return Ok(());
+        }
+        self.halt(seconds);
+        if seconds >= self.duration {
+            // Playing from the very end would start over.
+            self.delegate.ivars().store(1, Ordering::Release);
+            return Ok(());
+        }
+        self.play()
+    }
+
+    /// Jumps without stopping, for previews while scrubbing. Until the next `seek` or
+    /// `pause` the clock is not exact.
+    pub(super) fn seek_roughly(&self, seconds: f64) {
         if seconds.is_finite() {
-            unsafe {
-                self.player
-                    .setCurrentTime(seconds.clamp(0.0, self.duration))
+            let seconds = seconds.clamp(0.0, self.duration);
+            self.rest_at(seconds);
+            if self.running.get() {
+                unsafe { self.player.setCurrentTime(seconds) }
             }
         }
+    }
+
+    /// Follows a change of output device while playing.
+    pub(super) fn refresh_latency(&self) {
+        if self.latency_read.get().elapsed() >= LATENCY_REFRESH {
+            self.read_latency();
+        }
+    }
+
+    fn read_latency(&self) {
+        self.latency.set(output_latency());
+        self.latency_read.set(Instant::now());
+    }
+
+    /// The player's own clock, the same moment counted by the device since the scheduled
+    /// start, and the latency.
+    #[cfg(debug_assertions)]
+    pub(super) fn clocks(&self) -> (f64, f64, f64) {
+        let before = unsafe { self.player.deviceCurrentTime() };
+        let raw = self.raw_position();
+        let after = unsafe { self.player.deviceCurrentTime() };
+        let device = self.origin.get() + (before + after) / 2.0 - self.began.get();
+        (raw, device, self.latency.get())
     }
 
     pub(super) fn volume(&self, volume: f32) {
@@ -117,7 +290,11 @@ impl NativePlayer {
     pub(super) fn finished(&self) -> Option<bool> {
         match self.delegate.ivars().swap(0, Ordering::AcqRel) {
             0 => None,
-            result => Some(result == 1),
+            result => {
+                self.running.set(false);
+                self.rest_at(0.0);
+                Some(result == 1)
+            }
         }
     }
 }

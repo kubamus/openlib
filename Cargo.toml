@@ -46,6 +46,11 @@ slint = { version = "=1.18.1", default-features = false, features = ["std", "bac
 [build-dependencies]
 slint-build = "=1.18.1"
 
+# `cargo run --profile scale -- --scale-test` measures optimised code.
+[profile.scale]
+inherits = "release"
+debug-assertions = true
+
 # Keep offline inference usable when running the desktop from source.
 [profile.dev.package.rten]
 opt-level = 3

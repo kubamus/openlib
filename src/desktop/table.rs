@@ -260,6 +260,20 @@ impl Table {
         }
     }
 
+    /// The first and last row the table last asked to have ready, margins included.
+    #[cfg(debug_assertions)]
+    pub fn visible_range(&self) -> (usize, usize) {
+        self.visible.get()
+    }
+
+    /// Cached covers, and whether each of `ids` is one of them.
+    #[cfg(debug_assertions)]
+    pub fn cover_cache<'a>(&self, ids: impl Iterator<Item = &'a str>) -> (usize, bool) {
+        let cache = self.covers.borrow();
+        let mut ids = ids;
+        (cache.len(), ids.all(|id| cache.contains_key(id)))
+    }
+
     pub fn cached_cover(&self, track: &Value) -> Option<slint::Image> {
         let cache = self.covers.borrow();
         let entry = cache.get(string(track, "id"))?;

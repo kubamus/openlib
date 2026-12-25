@@ -207,9 +207,11 @@ impl Playback {
         }
         let resume = state.playing && pause;
         let Some(player) = &state.player else { return };
-        let position = player.position();
         if resume {
             player.pause();
+        }
+        let position = player.position();
+        if resume {
             state.playing = false;
         }
         state.active_loop = None;
@@ -235,7 +237,7 @@ impl Playback {
         }
         scrub.previewed_at = Some(Instant::now());
         if let Some(player) = &state.player {
-            player.seek(f64::from(seconds));
+            player.seek_roughly(f64::from(seconds));
         }
     }
 

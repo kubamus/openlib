@@ -29,6 +29,10 @@ cargo run --locked -- --smoke-test
 
 The smoke test opens a real macOS window and checks search, playback, seeking, metadata saves, playlist creation, and the export workflow against a disposable demo library.
 
+To time the library table on 10,000 generated tracks, run `cargo run --locked --profile scale -- --scale-test`. It opens a real window on a disposable library, prints each measurement against its budget, and exits with an error if one is missed.
+
+To check that the zoomed waveform moves steadily and with the sound, run `cargo run --locked --profile scale -- --playback-test`. It plays a generated track in silence for about half a minute. Leave the window in view, and keep the computer otherwise idle.
+
 ## Supported interchange
 
 OpenLib reads and writes Rekordbox XML, Traktor NML, VirtualDJ database XML, Apple Music/iTunes XML, M3U/M3U8, CSV and legacy Serato crate files. Serato crates carry ordered file references. VirtualDJ XML carries track data, and M3U carries playlist order. Choose the active library, playlists, selected tracks, or the current table results when exporting. The preview shows track counts, unavailable paths, and format limitations. When you select a file to import, OpenLib detects its format and previews changes and conflicts. Existing values are kept by default, and reimporting the same file updates previously imported playlists.

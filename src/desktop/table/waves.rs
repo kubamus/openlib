@@ -157,6 +157,21 @@ impl Waves {
         }
     }
 
+    /// Whether the track has current bands to draw.
+    #[cfg(debug_assertions)]
+    pub(in super::super) fn ready(&self, id: &str) -> bool {
+        self.bands
+            .borrow()
+            .get(id)
+            .is_some_and(|entry| !entry.stale && entry.levels.is_some())
+    }
+
+    /// Tracks with bands, and drawn images.
+    #[cfg(debug_assertions)]
+    pub(in super::super) fn sizes(&self) -> (usize, usize) {
+        (self.bands.borrow().len(), self.images.borrow().len())
+    }
+
     pub(in super::super) fn image(&self, id: &str) -> slint::Image {
         self.clock.set(self.clock.get() + 1);
         let now = self.clock.get();

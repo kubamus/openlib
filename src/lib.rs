@@ -11,7 +11,7 @@ mod mix_phrase;
 mod rekordbox;
 mod tools;
 
-pub use audio::grid_is_protected;
+pub use audio::{DetailWave, grid_is_protected};
 pub use envelope::envelope;
 pub use tools::{KeyRelation, MIX_TOLERANCE, key_relation, matches_words, tempo_match, same_key, wheel_code, wheel_position};
 mod watch;

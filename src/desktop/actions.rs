@@ -1,12 +1,20 @@
 mod bulk;
 mod commands;
 mod markers;
+#[cfg(debug_assertions)]
+mod playback;
 mod playlists;
+#[cfg(debug_assertions)]
+mod scale;
 #[cfg(debug_assertions)]
 mod smoke;
 
 use commands::CommandEntry;
 use playlists::append_rule;
+#[cfg(debug_assertions)]
+pub(super) use playback::{generate as generate_playback_library, run_playback};
+#[cfg(debug_assertions)]
+pub(super) use scale::{generate as generate_scale_library, run_scale};
 #[cfg(debug_assertions)]
 pub(super) use smoke::run_smoke;
 

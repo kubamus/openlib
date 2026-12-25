@@ -286,6 +286,10 @@ export component MainWindow inherits Window {
     forward-focus: app-focus;
     init => { Palette.color-scheme = ColorScheme.dark; }
 
+    // Reading the animation tick keeps frames coming, so only while playing.
+    private property <duration> frame-clock: Deck.playing ? animation-tick() : 0ms;
+    changed frame-clock => { Deck.frame(); }
+
     private property <bool> tools-open: Workflows.open || Workspace.shelf != "";
     private property <bool> loaded: Deck.track-id != "";
     private property <bool> editing: Deck.preparation-open && root.loaded && !root.tools-open;

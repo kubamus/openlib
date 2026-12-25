@@ -31,8 +31,10 @@ pub fn launch() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let details = format!("{error:#}");
-            eprintln!("OpenLib could not start. {details}");
-            if !env::args_os().any(|arg| arg == "--smoke-test") {
+            if test_flag() {
+                eprintln!("{details}");
+            } else {
+                eprintln!("OpenLib could not start. {details}");
                 MessageDialog::new()
                     .set_level(MessageLevel::Error)
                     .set_title("OpenLib could not start")
@@ -44,12 +46,28 @@ pub fn launch() -> ExitCode {
     }
 }
 
+fn has_arg(flag: &str) -> bool {
+    env::args_os().any(|arg| arg == flag)
+}
+
+/// Whether a native check was asked for on the command line.
+fn test_flag() -> bool {
+    has_arg("--smoke-test") || has_arg("--scale-test") || has_arg("--playback-test")
+}
+
+/// Native checks run on a throwaway library. Release builds do not have them.
+pub(crate) fn isolated_run() -> bool {
+    cfg!(debug_assertions) && test_flag()
+}
+
 fn run() -> Result<()> {
-    #[cfg(debug_assertions)]
-    let smoke = env::args_os().any(|arg| arg == "--smoke-test");
-    #[cfg(not(debug_assertions))]
-    let smoke = false;
-    let temporary = smoke.then(tempfile::tempdir).transpose()?;
+    let isolated = isolated_run();
+    // Without this a release build would run on the user's own library.
+    anyhow::ensure!(
+        isolated || !test_flag(),
+        "This build has no native checks. Use a debug build or `--profile scale`."
+    );
+    let temporary = isolated.then(tempfile::tempdir).transpose()?;
     let directory = temporary
         .as_ref()
         .map_or_else(data_directory, |dir| Ok(dir.path().into()))?;
@@ -61,10 +79,22 @@ fn run() -> Result<()> {
     let directory = directory.canonicalize()?;
     let _instance_lock = lock_catalog(&directory)?;
     let backend = Backend::open(&directory.join("library.sqlite"))?;
+    #[cfg(debug_assertions)]
+    let scale = has_arg("--scale-test");
+    #[cfg(debug_assertions)]
+    if scale {
+        actions::generate_scale_library(&directory)?;
+    }
+    #[cfg(debug_assertions)]
+    let steady = has_arg("--playback-test");
+    #[cfg(debug_assertions)]
+    if steady {
+        actions::generate_playback_library(&directory)?;
+    }
     let ui = MainWindow::new()?;
 
     let workspace = workspace::Controller::install(&ui, backend.clone(), &directory)?;
-    let migrate_legacy = env::var_os("OPENLIB_DATA_DIR").is_none() && !smoke;
+    let migrate_legacy = env::var_os("OPENLIB_DATA_DIR").is_none() && !isolated;
     panes::bind(&ui, &directory, migrate_legacy);
     let playback = playback::Playback::install(
         &ui,
@@ -72,11 +102,13 @@ fn run() -> Result<()> {
         workspace.refresh_callback(),
         &directory,
         migrate_legacy,
-        !smoke,
+        !isolated,
     );
     playback.on_track_recorded(workspace.playback_recorded());
     workspace.set_playback(playback);
-    if let Err(error) = workflows::migrate_legacy_duplicate_review(&backend, &directory) {
+    if !isolated
+        && let Err(error) = workflows::migrate_legacy_duplicate_review(&backend, &directory)
+    {
         eprintln!("Could not migrate reviewed duplicate groups. {error:#}");
     }
     let _workflows = workflows::install(
@@ -104,8 +136,14 @@ fn run() -> Result<()> {
     workspace.refresh();
 
     #[cfg(debug_assertions)]
-    if smoke {
-        return workspace.run_smoke(&ui);
+    if isolated {
+        return if scale {
+            workspace.run_scale(&ui, &directory)
+        } else if steady {
+            workspace.run_playback(&ui, &directory)
+        } else {
+            workspace.run_smoke(&ui)
+        };
     }
 
     ui.run()?;

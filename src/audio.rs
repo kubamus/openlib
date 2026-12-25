@@ -2,6 +2,7 @@ mod beat_fit;
 mod beat_model;
 mod beat_refine;
 mod compatibility;
+mod detail;
 mod drone_key;
 mod key_analysis;
 mod myna_key;
@@ -9,6 +10,8 @@ pub(crate) mod phrases;
 mod spectrogram;
 #[cfg(target_os = "macos")]
 mod thumbnail;
+
+pub use detail::DetailWave;
 
 use crate::library::{BeatCacheKey, FileSignature, Library, signature_from_metadata};
 use anyhow::{Context, Result, bail, ensure};
@@ -218,6 +221,7 @@ pub fn metadata(path: &Path) -> Value {
 
 struct Waveform {
     rate: f64,
+    resolution: f64,
     bins: Vec<u8>,
     count: usize,
     end: usize,
@@ -231,12 +235,14 @@ struct Waveform {
 }
 
 impl Waveform {
-    fn new(rate: f64) -> Self {
+    fn new(rate: f64, resolution: u32) -> Self {
+        let resolution = f64::from(resolution);
         Self {
             rate,
+            resolution,
             bins: Vec::new(),
             count: 0,
-            end: (rate / f64::from(RESOLUTION)).ceil() as usize,
+            end: (rate / resolution).ceil() as usize,
             low_alpha: (1.0 - (-TAU * 220.0 / rate).exp()) as f32,
             upper_alpha: (1.0 - (-TAU * 1900.0 / rate).exp()) as f32,
             low_first: 0.0,
@@ -254,7 +260,7 @@ impl Waveform {
         );
         self.levels = [0.0; 4];
         self.end =
-            ((self.bins.len() / 4 + 1) as f64 * self.rate / f64::from(RESOLUTION)).ceil() as usize;
+            ((self.bins.len() / 4 + 1) as f64 * self.rate / self.resolution).ceil() as usize;
     }
 
     fn push(&mut self, value: f32) {
@@ -277,7 +283,7 @@ impl Waveform {
 
     fn finish(&mut self) {
         if self.count
-            != ((self.bins.len() / 4) as f64 * self.rate / f64::from(RESOLUTION)).ceil() as usize
+            != ((self.bins.len() / 4) as f64 * self.rate / self.resolution).ceil() as usize
         {
             self.flush();
         }
@@ -305,12 +311,13 @@ enum DecodePurpose {
     Phrase,
     Key,
     Analyze { sample_seconds: u32 },
+    Detail,
 }
 
 impl DecodePurpose {
     fn sample_seconds(self) -> u32 {
         match self {
-            Self::Verify => 0,
+            Self::Verify | Self::Detail => 0,
             Self::Fingerprint => KEY_SAMPLE_SECONDS,
             Self::Phrase => 15 * 60,
             Self::Key => FAST_KEY_SAMPLE_SECONDS,
@@ -324,6 +331,7 @@ struct DecodedAudio {
     rate: f64,
     samples: Vec<f32>,
     waveform: Option<Waveform>,
+    detail: Option<detail::DetailBuilder>,
 }
 
 pub(crate) fn decode_first_audio(path: &Path) -> Result<()> {
@@ -336,12 +344,21 @@ pub(crate) fn fingerprint_samples(path: &Path) -> Result<(Vec<f32>, f64, f64)> {
 }
 
 fn decode(path: &Path, purpose: DecodePurpose) -> Result<DecodedAudio> {
-    match decode_native(path, purpose) {
+    decode_while(path, purpose, &|| true)
+}
+
+/// Decodes for as long as `wanted` says so.
+fn decode_while(
+    path: &Path,
+    purpose: DecodePurpose,
+    wanted: &dyn Fn() -> bool,
+) -> Result<DecodedAudio> {
+    match decode_native(path, purpose, wanted) {
         Err(error)
             if matches!(
                 error.downcast_ref::<DecodeError>(),
                 Some(DecodeError::Unsupported(_))
-            ) =>
+            ) && wanted() =>
         {
             let temporary = tempfile::tempdir()?;
             let wave = temporary.path().join("converted.wav");
@@ -353,7 +370,7 @@ fn decode(path: &Path, purpose: DecodePurpose) -> Result<DecodedAudio> {
             compatibility::convert(path, &wave, seconds).with_context(|| {
                 format!("The native decoder does not support this audio format ({error})")
             })?;
-            decode_native(&wave, purpose)
+            decode_native(&wave, purpose, wanted)
         }
         result => result,
     }
@@ -418,7 +435,11 @@ fn audio_specs(path: &Path) -> Result<Value> {
     )
 }
 
-fn decode_native(path: &Path, purpose: DecodePurpose) -> Result<DecodedAudio> {
+fn decode_native(
+    path: &Path,
+    purpose: DecodePurpose,
+    wanted: &dyn Fn() -> bool,
+) -> Result<DecodedAudio> {
     let mut container = open_audio_container(path)?;
     let track = container
         .default_track(TrackType::Audio)
@@ -439,6 +460,7 @@ fn decode_native(path: &Path, purpose: DecodePurpose) -> Result<DecodedAudio> {
     let mut frame_limit = 0usize;
     let mut sample_limit = 0usize;
     while let Some(packet) = container.next_packet()? {
+        ensure!(wanted(), "Decoding was cancelled.");
         if packet.track_id != track_id {
             continue;
         }
@@ -471,7 +493,9 @@ fn decode_native(path: &Path, purpose: DecodePurpose) -> Result<DecodedAudio> {
                 rate,
                 samples: Vec::new(),
                 waveform: matches!(purpose, DecodePurpose::Analyze { .. })
-                    .then(|| Waveform::new(rate)),
+                    .then(|| Waveform::new(rate, RESOLUTION)),
+                detail: matches!(purpose, DecodePurpose::Detail)
+                    .then(|| detail::DetailBuilder::new(f64::from(source_rate), step)),
             }
         });
         if matches!(purpose, DecodePurpose::Verify) {
@@ -479,19 +503,19 @@ fn decode_native(path: &Path, purpose: DecodePurpose) -> Result<DecodedAudio> {
         }
         let frames = audio.frames().min(frame_limit - frame_count);
         let start = (step - frame_count % step) % step;
-        if start < frames && (result.waveform.is_some() || result.samples.len() < sample_limit) {
+        if let Some(detail) = result.detail.as_mut() {
+            audio.copy_to_vec_interleaved(&mut interleaved);
+            for frame in interleaved[..frames * channels].chunks_exact(channels) {
+                detail.push(mono(frame));
+            }
+        } else if start < frames && (result.waveform.is_some() || result.samples.len() < sample_limit) {
             audio.copy_to_vec_interleaved(&mut interleaved);
             for frame in interleaved[..frames * channels]
                 .chunks_exact(channels)
                 .skip(start)
                 .step_by(step)
             {
-                let mono = frame.iter().sum::<f32>() / channels as f32;
-                let sample = if mono.is_finite() {
-                    mono.clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                };
+                let sample = mono(frame);
                 if let Some(waveform) = result.waveform.as_mut() {
                     waveform.push(sample);
                 }
@@ -513,6 +537,15 @@ fn decode_native(path: &Path, purpose: DecodePurpose) -> Result<DecodedAudio> {
         waveform.finish();
     }
     Ok(audio)
+}
+
+fn mono(frame: &[f32]) -> f32 {
+    let mono = frame.iter().sum::<f32>() / frame.len() as f32;
+    if mono.is_finite() {
+        mono.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 fn round(value: f64, factor: f64) -> f64 {

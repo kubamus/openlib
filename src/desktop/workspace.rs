@@ -398,11 +398,11 @@ impl Controller {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
             Err(error) => return Err(error).context("Could not read the saved track edits."),
         };
-        let imported = import_legacy_drafts(directory, &mut drafts);
+        let imported = !super::isolated_run() && import_legacy_drafts(directory, &mut drafts);
         let import_legacy_layout = std::env::var_os("OPENLIB_DATA_DIR")
             .filter(|path| !path.is_empty())
             .is_none()
-            && !std::env::args_os().any(|arg| arg == "--smoke-test");
+            && !super::isolated_run();
         let table = super::table::Table::new(&backend, import_legacy_layout)?;
         let controller = Self(Rc::new(Inner {
             ui: ui.as_weak(),
@@ -2552,6 +2552,16 @@ impl Controller {
             self.save_draft(id, false);
         }
         self.0.jobs.finish();
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn run_scale(&self, ui: &MainWindow, directory: &Path) -> Result<()> {
+        super::actions::run_scale(self, ui, directory)
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn run_playback(&self, ui: &MainWindow, directory: &Path) -> Result<()> {
+        super::actions::run_playback(self, ui, directory)
     }
 
     #[cfg(debug_assertions)]

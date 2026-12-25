@@ -194,7 +194,8 @@ pub(super) fn install_file_drop(ui: &MainWindow, controller: &Controller) -> Rc<
         {
             chrome_ref.set(true);
         }
-        if !matches!(event, WindowEvent::CursorMoved { .. })
+        // `Destroyed` arrives while AppKit is taking the title bar apart. Leave its views alone.
+        if !matches!(event, WindowEvent::CursorMoved { .. } | WindowEvent::Destroyed)
             && let Some(ui) = weak.upgrade()
         {
             align_window_buttons(&ui);

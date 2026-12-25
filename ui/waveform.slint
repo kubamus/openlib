@@ -97,6 +97,8 @@ export component Waveform inherits Rectangle {
     in property <bool> detail;
     in property <bool> overview;
     in property <bool> follow: true;
+    // Whether 'left' keeps the playhead in the middle.
+    in property <bool> centered;
     in property <bool> show-grid: true;
     in property <float> span: 8;
     in property <float> left;
@@ -133,38 +135,60 @@ export component Waveform inherits Rectangle {
     private property <length> image-height: root.height - root.image-top - (!root.detail ? 0px : root.ruler ? 18px : 4px);
     private property <bool> by-mouse;
     out property <float> displayed-start: root.window-start;
-    private property <float> progress: clamp((root.playhead - root.window-start) / root.window-duration, 0, 1);
+    // One column of the detail image is one physical pixel. Columns count from the start of the
+    // track, and everything drawn over the image goes through the same rounding, so all of it
+    // moves together and by whole pixels. An even count keeps a centered playhead still.
+    private property <int> columns: max(2, 2 * floor(root.width / 2phx));
+    private property <int> rows: max(1, floor(root.image-height / 1phx));
+    private property <float> rate: root.columns / root.window-duration;
+    private property <int> playhead-column: round(root.playhead * root.rate);
+    private property <int> left-column: root.scrolls-during-drag && (root.dragging ? !root.drag-pans : root.centered) ?
+        root.playhead-column - root.columns / 2 : round(root.window-start * root.rate);
+    private property <length> plot-width: root.detail ? root.columns * 1phx : max(root.width, 1px);
+    private property <length> playhead-x: root.time-x(root.playhead);
     private property <bool> playhead-visible: root.playhead >= root.window-start &&
         root.playhead <= root.window-start + root.window-duration;
+    private property <float> image-scale: root.rate / Deck.detail-image-rate;
+    private property <length> image-x: (Deck.detail-image-column * root.image-scale - root.left-column) * 1phx;
+    private property <length> image-width: Deck.detail-image.width * root.image-scale * 1phx;
+    private property <bool> image-covers: root.image-x <= 0px && root.image-x + root.image-width >= root.plot-width;
     private property <float> wheel-distance;
     private property <string> track: Deck.track-id;
     changed track => { root.dragging = false; }
-    changed window-start => { if (root.detail) { Deck.request-detail(root.window-start, root.window-duration, root.show-grid); } }
-    changed window-duration => { if (root.detail) { Deck.request-detail(root.window-start, root.window-duration, root.show-grid); } }
-    changed show-grid => { if (root.detail) { Deck.request-detail(root.window-start, root.window-duration, root.show-grid); } }
+    changed left-column => { root.request-detail(); }
+    changed columns => { root.request-detail(); }
+    changed rows => { root.request-detail(); }
+    changed rate => { root.request-detail(); }
+    changed show-grid => { root.request-detail(); }
 
     public function focus-waveform() { root.by-mouse = true; keys.focus(); }
+
+    public function request-detail() {
+        if (root.detail) {
+            Deck.request-detail(root.left-column, root.columns, root.rate, root.rows, root.show-grid);
+        }
+    }
 
     pure function pan-start() -> float {
         return clamp(root.drag-start + root.drag-distance, -root.span / 2, Deck.duration - root.span / 2);
     }
 
     function update-drag(x: length) {
-        root.drag-distance = (root.drag-origin - x) / max(root.width, 1px) * root.window-duration;
+        root.drag-distance = (root.drag-origin - x) / root.plot-width * root.window-duration;
         if (abs(x - root.drag-origin) >= 3px) { root.moved-during-scrub = true; }
         if (!root.drag-pans) { root.preview = root.track-time(x); }
     }
 
     function track-time(x: length) -> float {
-        let fraction = clamp(x / max(root.width, 1px), 0, 1);
+        let fraction = clamp(x / root.plot-width, 0, 1);
         let relative = root.scrolls-during-drag && !root.drag-pans && root.moved-during-scrub;
         return clamp(relative ? root.initial-position + root.drag-distance :
             root.drag-start + fraction * root.window-duration, 0, Deck.duration);
     }
 
-    pure function detail-x(fraction: float) -> length {
-        return (Deck.detail-image-start + fraction * Deck.detail-image-span - root.window-start)
-            * root.width / root.window-duration;
+    pure function time-x(time: float) -> length {
+        return root.detail ? (round(time * root.rate) - root.left-column) * 1phx :
+            (time - root.window-start) * root.width / root.window-duration;
     }
     min-width: 40px;
     clip: root.detail;
@@ -184,10 +208,10 @@ export component Waveform inherits Rectangle {
     // Loops shade the stretch they repeat.
     for cue in Deck.markers : Rectangle {
         visible: cue.end > cue.start;
-        x: (cue.start * Deck.duration - root.window-start) * root.width / root.window-duration;
+        x: root.time-x(cue.start * Deck.duration);
         y: root.image-top;
         height: root.image-height;
-        width: max(1px, (cue.end - cue.start) * Deck.duration * root.width / root.window-duration);
+        width: max(1px, root.time-x(cue.end * Deck.duration) - self.x);
         background: cue.color.with-alpha(0.16);
     }
 
@@ -202,7 +226,7 @@ export component Waveform inherits Rectangle {
     if !root.detail && Deck.overview-played.width > 0 : Rectangle {
         x: 0px;
         y: root.plot-top;
-        width: clamp(root.progress * parent.width, 0px, parent.width);
+        width: clamp(root.playhead-x, 0px, parent.width);
         height: root.plot-height;
         clip: true;
         Image {
@@ -215,15 +239,31 @@ export component Waveform inherits Rectangle {
         }
     }
 
-    // Position the cached detail image by its source time so it tracks the
-    // viewport without waiting for the renderer.
-    if root.detail && Deck.detail-image.width > 0 : Image {
-        x: root.detail-x(0);
+    // Until the detail image arrives, after a jump or a new track, the whole track stands in.
+    if root.detail && Deck.overview-played.width > 0 && !root.image-covers : Image {
+        x: root.time-x(0);
         y: root.image-top;
-        width: Deck.detail-image-span * root.width / root.window-duration;
+        width: Deck.duration * root.rate * 1phx;
         height: root.image-height;
-        source: Deck.detail-image;
+        source: Deck.overview-played;
         image-fit: fill;
+    }
+    // At its own zoom the image maps to the screen pixel for pixel. A picture of another zoom
+    // is stretched for the moment it takes to replace it.
+    if root.detail && Deck.detail-image.width > 0 : Rectangle {
+        x: root.image-x;
+        y: root.image-top;
+        width: root.image-width;
+        height: root.rows * 1phx;
+        // Loops show through the picture. The stand-in must not.
+        background: root.image-covers ? transparent : Theme.well;
+        Image {
+            width: 100%;
+            height: 100%;
+            source: Deck.detail-image;
+            image-fit: fill;
+            image-rendering: pixelated;
+        }
     }
     // What the detail waveform shows.
     if root.overview && root.overview-span > 0 && root.overview-span < Deck.duration : Rectangle {
@@ -243,7 +283,7 @@ export component Waveform inherits Rectangle {
         height: 20px;
         y: root.plot-top;
         for tick in Deck.detail-grid-labels : Text {
-            x: root.detail-x(tick.fraction) + 6px;
+            x: root.time-x(tick.time) + 6px;
             visible: self.x >= 2px && self.x + self.width <= root.width - 2px;
             y: 2px;
             height: 18px;
@@ -260,7 +300,7 @@ export component Waveform inherits Rectangle {
         y: parent.height - 16px;
         height: 16px;
         for tick in Deck.detail-ruler-ticks : Rectangle {
-            x: root.detail-x(tick.fraction);
+            x: root.time-x(tick.time);
             width: 1px;
             background: Theme.line-hi;
             Text {
@@ -279,7 +319,7 @@ export component Waveform inherits Rectangle {
         y: root.image-top;
         height: root.image-height;
         for phrase in Deck.phrases : Rectangle {
-            x: (phrase.start - root.window-start) * root.width / root.window-duration;
+            x: root.time-x(phrase.start);
             visible: self.x >= 0px && self.x < root.width;
             width: 1px;
             background: Theme.mark-soft;
@@ -289,7 +329,7 @@ export component Waveform inherits Rectangle {
     // Cue flags: a line with a numbered tag, and the name where there is room for it.
     for cue in Deck.markers : flag := Rectangle {
         private property <length> tag-width: max(15px, tag-text.preferred-width + 10px);
-        x: (cue.start * Deck.duration - root.window-start) * root.width / root.window-duration;
+        x: root.time-x(cue.start * Deck.duration);
         y: root.detail ? root.image-top : 0px;
         width: 1.5px;
         height: root.detail ? root.image-height : root.height;
@@ -329,8 +369,8 @@ export component Waveform inherits Rectangle {
 
     // Dashed snap indicator
     if root.detail && Deck.snap && !root.dragging && root.position == Deck.position && abs(Deck.snapped-position - Deck.position) > 0.001 : Rectangle {
-        x: (Deck.snapped-position - root.window-start) * root.width / root.window-duration;
-        visible: self.x >= 0px && self.x < root.width && abs(self.x - root.progress * root.width) >= 5px;
+        x: root.time-x(Deck.snapped-position);
+        visible: self.x >= 0px && self.x < root.width && abs(self.x - root.playhead-x) >= 5px;
         width: 1px;
         height: root.image-height;
         y: root.image-top;
@@ -345,14 +385,14 @@ export component Waveform inherits Rectangle {
     }
 
     if Deck.duration > 0 && root.playhead-visible : Rectangle {
-        x: root.progress * root.width - 1px;
+        x: root.playhead-x - 1px;
         y: root.detail ? root.plot-top : root.plot-top - 4px;
         height: root.detail ? root.plot-height : root.plot-height + 7px;
         width: 2px;
         background: Theme.mark;
     }
     if root.detail && Deck.duration > 0 && root.playhead-visible : Path {
-        x: root.progress * root.width - 5px;
+        x: root.playhead-x - 5px;
         y: root.plot-top;
         width: 10px;
         height: 7px;
@@ -371,7 +411,7 @@ export component Waveform inherits Rectangle {
         border-width: 1px;
         border-color: Theme.line-hi;
         hover-time := Subtle {
-            text: root.format-millis(clamp(root.window-start + clamp(pointer.mouse-x / max(root.width, 1px), 0, 1) * root.window-duration, 0, Deck.duration));
+            text: root.format-millis(clamp(root.window-start + clamp(pointer.mouse-x / root.plot-width, 0, 1) * root.window-duration, 0, Deck.duration));
             color: Theme.fg;
             font-size: 11px;
             horizontal-alignment: center;
@@ -460,7 +500,7 @@ export component Waveform inherits Rectangle {
                 if (root.wheel-distance * (event.delta-y / 1px) < 0) { root.wheel-distance = 0; }
                 root.wheel-distance += event.delta-y / 1px;
                 if (abs(root.wheel-distance) >= 32) {
-                    root.zoomed(root.wheel-distance > 0 ? 1 : -1, clamp(self.mouse-x / root.width, 0, 1));
+                    root.zoomed(root.wheel-distance > 0 ? 1 : -1, clamp(self.mouse-x / root.plot-width, 0, 1));
                     root.wheel-distance = 0;
                 }
                 return accept;
@@ -475,8 +515,9 @@ export component Waveform inherits Rectangle {
     arrangement := PhraseStrip {
         visible: root.detail && Deck.phrase-ready;
         y: 0px;
-        start: root.window-start;
-        span: root.window-duration;
+        // Moves with the picture below it, by whole pixels.
+        start: root.left-column / root.rate;
+        span: root.width / 1phx / root.rate;
         position: root.playhead;
         jumped(time) => { root.phrase-jumped(time); }
     }

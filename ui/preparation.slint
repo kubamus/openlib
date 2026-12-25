@@ -202,7 +202,7 @@ export component Preparation inherits Rectangle {
         root.follow = true;
         root.grid-quality = Deck.grid-model;
         root.grid-fit = Deck.grid-fit-mode;
-        Deck.request-detail(root.left, root.span, root.show-grid);
+        plot.request-detail();
     }
     changed saved-grid-quality => { root.grid-quality = root.saved-grid-quality; }
     changed saved-grid-fit => { root.grid-fit = root.saved-grid-fit; }
@@ -217,7 +217,7 @@ export component Preparation inherits Rectangle {
         Deck.view-span = root.span;
         Deck.view-start = plot.displayed-start;
         plot.focus-waveform();
-        Deck.request-detail(root.left, root.span, root.show-grid);
+        plot.request-detail();
     }
 
     // Painting only: the stage draws a box around the visible part of the track.
@@ -397,6 +397,7 @@ export component Preparation inherits Rectangle {
             detail: true;
             ruler: Deck.preparation-tab == 3;
             follow: root.follow;
+            centered: root.follow || root.scrubbing;
             show-grid: root.show-grid;
             span: root.span;
             left: root.left;

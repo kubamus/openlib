@@ -334,7 +334,8 @@ impl Playback {
         {
             let mut state = self.0.state.borrow_mut();
             if let Some(player) = &state.player {
-                player.seek(start);
+                // Not playing yet, so this only sets the starting point.
+                let _ = player.seek(start);
             }
             state.active_loop = looping.then_some((start, end));
             state.phrase_restore_playing = true;

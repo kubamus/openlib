@@ -51,7 +51,7 @@ A complete redesign, before the new features. The design language is in [DESIGN.
 - [x] Command palette, menus and keyboard shortcuts
 - [x] Empty, loading, progress, error and confirmation states
 - [x] Readable contrast and visible focus
-- [ ] Cover art and row waveforms checked on a library of 10,000 tracks
+- [x] Cover art and row waveforms checked on a library of 10,000 tracks
 - [ ] Full keyboard and VoiceOver pass
 - [ ] Reduced motion
 - [ ] Light theme

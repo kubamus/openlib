@@ -47,13 +47,13 @@ export struct BeatSegment {
 
 export struct GridLabel {
     label: string,
-    fraction: float,
+    time: float,
     downbeat: bool,
 }
 
 export struct RulerTick {
     label: string,
-    fraction: float,
+    time: float,
 }
 
 export struct DeckSection {
@@ -87,11 +87,15 @@ export global Deck {
     in property <image> row-played;
     in property <image> row-unplayed;
     in property <image> detail-image;
-    in property <float> detail-image-start;
-    in property <float> detail-image-span: 1;
+    // Its first column, counted from the start of the track, and its columns per second.
+    in property <int> detail-image-column;
+    in property <float> detail-image-rate: 1;
     in property <[GridLabel]> detail-grid-labels;
     in property <[RulerTick]> detail-ruler-ticks;
-    callback request-detail(float, float, bool);
+    // First column, columns, columns per second, rows, and whether to draw the grid.
+    callback request-detail(int, int, float, int, bool);
+    // Moves the playhead. Runs before each frame while playing.
+    callback frame();
     callback drain-updates();
     in property <bool> playing;
     in property <bool> has-previous;

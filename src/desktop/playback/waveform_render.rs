@@ -5,6 +5,8 @@ use std::{
 
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
+use openlib::DetailWave;
+
 use super::super::{BeatSegment, GridLabel, RulerTick, WaveBin, tint::Tint, wave_image};
 
 #[derive(Clone, Copy)]
@@ -156,71 +158,78 @@ pub(super) struct DetailRender {
     pub ruler_ticks: Vec<RulerTick>,
 }
 
-const DETAIL_VIEWPORT_WIDTH: usize = 2400;
-const DETAIL_PADDING: usize = DETAIL_VIEWPORT_WIDTH / 4;
+/// The part of the track on screen. A column is one physical pixel and the span of time
+/// `[column / rate, (column + 1) / rate)`, counted from the start of the track. The same
+/// column of the same zoom therefore always gets the same pixels.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct DetailView {
+    pub left: i64,
+    pub columns: usize,
+    /// Columns per second, exactly as the interface computed it.
+    pub rate: f32,
+    pub rows: usize,
+    pub show_grid: bool,
+}
+
+/// The largest texture every Mac takes.
+const MAX_COLUMNS: usize = 16_384;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct DetailWindow {
-    pub start: f64,
-    pub span: f64,
-    start_column: i64,
+    pub start: i64,
     width: usize,
-    viewport_start: f64,
-    viewport_span: f64,
+    pub view: DetailView,
     revision: u64,
-    show_grid: bool,
 }
 
 impl DetailWindow {
-    pub(super) fn around(
-        left: f64,
-        span: f64,
-        duration: f64,
-        revision: u64,
-        show_grid: bool,
-    ) -> Self {
-        let padding = if span >= duration { 0 } else { DETAIL_PADDING };
-        let column_span = span / DETAIL_VIEWPORT_WIDTH as f64;
-        // Every refill uses the same sampling grid for this zoom level.
-        let start_column = (left / column_span).round() as i64 - padding as i64;
-        let width = DETAIL_VIEWPORT_WIDTH + padding * 2;
+    pub(super) fn around(view: DetailView, duration: f64, revision: u64) -> Self {
+        let whole = view.columns as f64 >= duration * f64::from(view.rate) - 1.0;
+        let padding = if whole {
+            0
+        } else {
+            (view.columns / 2).min(MAX_COLUMNS.saturating_sub(view.columns) / 2)
+        };
         Self {
-            start: start_column as f64 * column_span,
-            span: width as f64 * column_span,
-            start_column,
-            width,
-            viewport_start: left,
-            viewport_span: span,
+            start: view.left - padding as i64,
+            width: view.columns + padding * 2,
+            view,
             revision,
-            show_grid,
         }
     }
 
+    fn end(self) -> i64 {
+        self.start + self.width as i64
+    }
+
     pub(super) fn covers(self, desired: Self, refill: bool) -> bool {
-        let left = desired.viewport_start;
+        let view = desired.view;
         let margin = if refill {
-            (self.span - self.viewport_span) * 0.25
+            (self.width - self.view.columns) as i64 / 4
         } else {
-            0.0
+            0
         };
         self.matches(desired)
-            && left >= self.start + margin - 1e-6
-            && left + desired.viewport_span <= self.start + self.span - margin + 1e-6
+            && view.left >= self.start + margin
+            && view.left + view.columns as i64 <= self.end() - margin
     }
 
     fn matches(self, other: Self) -> bool {
         self.revision == other.revision
-            && self.show_grid == other.show_grid
-            && self.viewport_span == other.viewport_span
+            && DetailView {
+                left: other.view.left,
+                ..self.view
+            } == other.view
     }
 
-    pub(super) fn coverage(self, desired: Self) -> f64 {
+    /// How many columns of the desired view this window holds.
+    pub(super) fn coverage(self, desired: Self) -> i64 {
         if !self.matches(desired) {
-            return 0.0;
+            return 0;
         }
-        let start = self.start.max(desired.viewport_start);
-        let end = (self.start + self.span).min(desired.viewport_start + desired.viewport_span);
-        (end - start).max(0.0)
+        let view = desired.view;
+        let end = self.end().min(view.left + view.columns as i64);
+        (end - self.start.max(view.left)).max(0)
     }
 }
 
@@ -229,6 +238,8 @@ pub(super) struct DetailRequest {
     pub peaks: Arc<[f32]>,
     pub bins: Arc<[WaveBin]>,
     pub bins_per_second: f32,
+    /// Replaces the saved waveform once the file has been decoded.
+    pub wave: Option<Arc<DetailWave>>,
     pub duration: f64,
     pub segments: Arc<[BeatSegment]>,
     pub palette: Palette,
@@ -283,162 +294,268 @@ impl Drop for DetailRenderer {
     }
 }
 
-fn sample_levels(
-    start: f64,
-    span: f64,
-    len: usize,
-    levels: impl Fn(usize) -> [f32; 4],
-) -> [f32; 4] {
-    let last = (len - 1) as f64;
-    if span <= 1.0 {
-        // Bins describe intervals, so use their centers when interpolating.
-        let center = (start + span * 0.5 - 0.5).clamp(0.0, last);
-        let first = center.floor() as usize;
-        let fraction = center.fract() as f32;
-        let a = levels(first);
-        let b = levels((first + 1).min(len - 1));
-        return std::array::from_fn(|i| a[i] + (b[i] - a[i]) * fraction);
-    }
+/// The bins that belong to a column, for `bins` bins in each column. Every bin goes to the
+/// column in which it ends, so none is dropped or shown before it happened.
+fn bins_of(column: i64, bins: f64, len: usize) -> std::ops::Range<usize> {
+    let end = ((column + 1) as f64 * bins).floor();
+    // A column narrower than a bin repeats the last one that ended.
+    let start = (column as f64 * bins).floor().min(end - 1.0);
+    let end = (end.max(0.0) as usize).min(len);
+    (start.max(0.0) as usize).min(end)..end
+}
 
-    let first = start.floor().clamp(0.0, last) as usize;
-    let end = ((start + span).ceil() as usize).clamp(first + 1, len);
-    let mut peaks = levels(first);
-    for index in first + 1..end {
-        for (peak, level) in peaks.iter_mut().zip(levels(index)) {
+fn loudest<const N: usize>(
+    range: std::ops::Range<usize>,
+    levels: impl Fn(usize) -> [f32; N],
+) -> [f32; N] {
+    let mut loudest = [0.0_f32; N];
+    for index in range {
+        for (peak, level) in loudest.iter_mut().zip(levels(index)) {
             *peak = peak.max(level);
         }
     }
-    peaks
+    loudest
 }
 
-fn draw_detail_band(
+/// The saved waveform has 100 bins a second. Zoomed in further, it is interpolated.
+fn saved_levels(
+    column: i64,
+    bins: f64,
+    len: usize,
+    levels: impl Fn(usize) -> [f32; 4],
+) -> [f32; 4] {
+    if bins > 1.0 {
+        return loudest(bins_of(column, bins, len), levels);
+    }
+    // Bins describe intervals, so use their centers when interpolating.
+    let last = (len - 1) as f64;
+    let center = ((column as f64 + 0.5) * bins - 0.5).clamp(0.0, last);
+    let first = center.floor() as usize;
+    let fraction = center.fract() as f32;
+    let a = levels(first);
+    let b = levels((first + 1).min(len - 1));
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * fraction)
+}
+
+/// What one column shows, in samples between -1 and 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Column {
+    top: f32,
+    bottom: f32,
+    /// Low, mid and high.
+    bands: [f32; 3],
+}
+
+/// 0 draws the mirrored envelope, 1 the wave itself. The wave takes over while a column
+/// shrinks from 2 to 1 ms. Wider columns would cut it into a flickering comb.
+fn wave_share(rate: f32) -> f32 {
+    let share = (rate / 500.0).log2().clamp(0.0, 1.0);
+    share * share * (3.0 - 2.0 * share)
+}
+
+/// The envelope holds a peak this long, half a cycle of 50 Hz, so that bass is one solid
+/// shape. It only looks back: nothing shows before it is heard.
+const HOLD: f64 = 0.010;
+
+fn wave_column(wave: &DetailWave, column: i64, rate: f32, share: f32) -> Column {
+    let held = |per_second: u32, len: usize| {
+        let range = bins_of(column, f64::from(per_second) / f64::from(rate), len);
+        // Nothing is held past the end of the audio.
+        let hold = if range.is_empty() {
+            0
+        } else {
+            (HOLD * f64::from(per_second)) as usize
+        };
+        (range.start.saturating_sub(hold)..range.end, range)
+    };
+    let extremes = wave.extremes();
+    let (hold, own) = held(DetailWave::EXTREMES_PER_SECOND, extremes.len());
+    let reach = |range: std::ops::Range<usize>| {
+        loudest(range, |index| {
+            let [lowest, highest] =
+                extremes[index].map(|value| f32::from(value) / f32::from(i16::MAX));
+            [highest, -lowest]
+        })
+    };
+    // Each side is filled from the center line.
+    let [above, below] = reach(own);
+    let [top, bottom] = reach(hold);
+    let peak = top.max(bottom);
+    let (hold, own) = held(DetailWave::BANDS_PER_SECOND, wave.band_count());
+    let smooth = loudest(hold, |index| wave.bands(index));
+    let sharp = loudest(own, |index| wave.bands(index));
+    Column {
+        top: peak + (above - peak) * share,
+        bottom: -(peak + (below - peak) * share),
+        bands: std::array::from_fn(|i| smooth[i] + (sharp[i] - smooth[i]) * share),
+    }
+}
+
+/// Fills one column between two heights, softening the partly covered pixels at its ends.
+fn draw_span(
     pixels: &mut [Rgba8Pixel],
     width: usize,
     height: usize,
     x: usize,
-    half: f32,
+    (top, bottom): (f32, f32),
     color: [u8; 3],
-    alpha: u8,
 ) {
-    let center = height / 2;
-    let whole = half.floor() as usize;
-    if whole > 0 {
-        fill_rect(
-            pixels,
-            width,
-            height,
-            x,
-            center - whole,
-            1,
-            whole * 2,
-            color,
-            alpha,
-        );
-    }
-    let edge_alpha = (half.fract() * f32::from(alpha)).round() as u8;
-    if edge_alpha > 0 {
-        put_pixel(
-            pixels,
-            width,
-            height,
-            x,
-            center - whole - 1,
-            color,
-            edge_alpha,
-        );
-        put_pixel(pixels, width, height, x, center + whole, color, edge_alpha);
+    let first = top.max(0.0).floor() as usize;
+    let last = (bottom.ceil() as usize).min(height);
+    for y in first..last {
+        let covered = (bottom.min((y + 1) as f32) - top.max(y as f32)).clamp(0.0, 1.0);
+        let alpha = (covered * 255.0).round() as u8;
+        if alpha > 0 {
+            put_pixel(pixels, width, height, x, y, color, alpha);
+        }
     }
 }
 
-/// Renders the zoomed waveform with true peak-max pooling, layered like the overview,
-/// and beatgrid lines. The time ruler is drawn separately from the returned ticks. The playhead is drawn
-/// separately, so a moving viewport can translate this image between renders.
+fn mix(a: [u8; 3], b: [u8; 3], share: f32) -> [u8; 3] {
+    std::array::from_fn(|i| {
+        (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * share).round() as u8
+    })
+}
+
+/// The loudest peak ends this share of the half height from the center line.
+const FULL_SCALE: f32 = 0.94;
+
+fn draw_column(
+    pixels: &mut [Rgba8Pixel],
+    (width, height): (usize, usize),
+    x: usize,
+    column: Column,
+    palette: Palette,
+    share: f32,
+) {
+    let center = height as f32 / 2.0;
+    let scale = center * FULL_SCALE;
+    let middle = center - (column.top + column.bottom) / 2.0 * scale;
+    // Never thinner than the line that silence leaves.
+    let half = ((column.top - column.bottom) / 2.0 * scale).max(1.0);
+    let mut span = |half: f32, color| {
+        draw_span(
+            pixels,
+            width,
+            height,
+            x,
+            (middle - half, middle + half),
+            color,
+        );
+    };
+    let [low, mid, high] = column.bands;
+    let sum = low + mid + high;
+    if palette.mono || sum <= 0.0 {
+        span(half, palette.low);
+        return;
+    }
+    // Nested like the overview: the envelope, then the share of the mid and high bands,
+    // then the high band alone at the core. Layers would hide the wave, so its
+    // color is their mixture, squared so that the loudest band stands out.
+    let weights = [low * low, mid * mid, high * high];
+    let total: f32 = weights.iter().sum();
+    let blend: [u8; 3] = std::array::from_fn(|i| {
+        let layers = [palette.low, palette.mid, palette.high];
+        let mixture: f32 = layers
+            .iter()
+            .zip(weights)
+            .map(|(c, w)| f32::from(c[i]) * w)
+            .sum();
+        (mixture / total).round() as u8
+    });
+    if share >= 1.0 {
+        span(half, blend);
+        return;
+    }
+    let shares = [1.0, (mid + high) / sum, high / sum];
+    for (layer, color) in shares
+        .into_iter()
+        .zip([palette.low, palette.mid, palette.high])
+    {
+        span(half * layer, mix(color, blend, share));
+    }
+}
+
+/// Renders the zoomed waveform and the beatgrid lines. The time ruler is drawn separately
+/// from the returned ticks, and so is the playhead: a moving view shifts this image by
+/// whole pixels between renders.
 fn render_detail_window(request: &DetailRequest) -> DetailRender {
     let DetailRequest {
         window,
         peaks,
         bins: detail_bins,
-        bins_per_second: detail_resolution,
+        bins_per_second,
+        wave,
         duration,
         segments,
-        palette: pal,
+        palette,
     } = request;
     let duration = *duration;
-    let detail_resolution = *detail_resolution;
-    let window_start = window.start;
-    let span = window.span;
-    let width = window.width;
-    let height: usize = 304;
-    let pal = *pal;
+    let view = window.view;
+    let rate = f64::from(view.rate);
+    let (width, height) = (window.width, view.rows);
+    let window_start = window.start as f64 / rate;
+    let span = width as f64 / rate;
+    let viewport_span = view.columns as f64 / rate;
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width as u32, height as u32);
     let pixels = buffer.make_mut_slice();
 
     // Subtle center baseline
-    let center_y = height / 2;
     fill_rect(
         pixels,
         width,
         height,
         0,
-        center_y,
+        height / 2,
         width,
         1,
         [255, 255, 255],
         24,
     );
 
-    let max_half = height as f32 * 0.47;
-    let has_detail = !detail_bins.is_empty() && detail_resolution > 0.0;
-    let has_peaks = !peaks.is_empty() && duration > 0.0;
-
-    if has_detail || has_peaks {
-        let column_span = window.viewport_span / DETAIL_VIEWPORT_WIDTH as f64;
-        let bins_per_second = if has_detail {
-            f64::from(detail_resolution)
+    let share = wave.as_ref().map_or(0.0, |_| wave_share(view.rate));
+    let saved = |column: i64| {
+        let [peak, low, mid, high] = if !detail_bins.is_empty() && *bins_per_second > 0.0 {
+            let bins = f64::from(*bins_per_second) / rate;
+            saved_levels(column, bins, detail_bins.len(), |index| {
+                let bin = &detail_bins[index];
+                [bin.peak, bin.low, bin.mid, bin.high]
+            })
+        } else if !peaks.is_empty() && duration > 0.0 {
+            let bins = peaks.len() as f64 / duration / rate;
+            saved_levels(column, bins, peaks.len(), |index| {
+                [peaks[index], 0.0, 0.0, 0.0]
+            })
         } else {
-            peaks.len() as f64 / duration
+            return None;
         };
-        let bin_span = column_span * bins_per_second;
-        for x in 0..width {
-            // Derive the sample from the absolute column index so overlapping
-            // windows produce identical pixels, even at fractional bin boundaries.
-            let column = window.start_column + x as i64;
-            let time = column as f64 * column_span;
-            if time + column_span <= 0.0 || time >= duration {
-                continue;
-            }
-            let start_bin = column as f64 * bin_span;
-            let [peak, low, mid, high] = if has_detail {
-                sample_levels(start_bin, bin_span, detail_bins.len(), |index| {
-                    let bin = &detail_bins[index];
-                    [bin.peak, bin.low, bin.mid, bin.high]
-                })
-            } else {
-                sample_levels(start_bin, bin_span, peaks.len(), |index| {
-                    [peaks[index], 0.0, 0.0, 0.0]
-                })
-            };
-
-            let peak_h = peak.clamp(0.0, 1.0) * max_half;
-            if pal.mono || !has_detail {
-                draw_detail_band(pixels, width, height, x, peak_h.max(1.0), pal.low, 255);
-            } else {
-                // Nested like the overview: the envelope, then the share of the mid and
-                // high bands, then the high band alone at the core.
-                let sum = (low + mid + high).max(f32::EPSILON);
-                let shares = [1.0, (mid + high) / sum, high / sum];
-                for (share, color) in shares.into_iter().zip([pal.low, pal.mid, pal.high]) {
-                    draw_detail_band(pixels, width, height, x, peak_h * share, color, 255);
-                }
-            }
+        let peak = peak.clamp(0.0, 1.0);
+        Some(Column {
+            top: peak,
+            bottom: -peak,
+            bands: [low, mid, high],
+        })
+    };
+    let first = window.start.max(0);
+    let last = window.end().min((duration * rate).ceil() as i64);
+    for column in first..last {
+        let levels = match wave {
+            Some(wave) => Some(wave_column(wave, column, view.rate, share)),
+            None => saved(column),
+        };
+        if let Some(levels) = levels {
+            let x = (column - window.start) as usize;
+            draw_column(pixels, (width, height), x, levels, *palette, share);
         }
     }
 
     // Beatgrid lines, cumulative multi-tempo bar numbers & beat numbers.
     let mut grid_labels = Vec::new();
-    if window.show_grid && !segments.is_empty() {
+    if view.show_grid && !segments.is_empty() {
         let mut cumulative_beats: i64 = 0;
         let win_end = window_start + span;
+        // A line is two columns wide, so one may begin just outside.
+        let line_start = window_start - 2.0 / rate;
         for (seg_idx, seg) in segments.iter().enumerate() {
             let period = f64::from(seg.period);
             if period <= 0.001 {
@@ -452,7 +569,7 @@ fn render_detail_window(request: &DetailRequest) -> DetailRender {
             // Compute cumulative bar offset from segment start
             let seg_first_index = ((seg_start - anchor) / period - 1e-7).ceil() as i64;
             let seg_last_index = ((seg_end - anchor) / period + 1e-7).floor() as i64;
-            let beat_px = (period / window.viewport_span) * 600.0;
+            let beat_px = (period / viewport_span) * 600.0;
 
             // Align stride to multiples of 4 when zoomed out so downbeats stay true!
             let stride: i64 = if beat_px < 4.0 {
@@ -465,7 +582,7 @@ fn render_detail_window(request: &DetailRequest) -> DetailRender {
                 1
             };
 
-            let vis_start = seg_start.max(window_start);
+            let vis_start = seg_start.max(line_start);
             let vis_end = seg_end.min(win_end);
             if vis_end > vis_start {
                 let first = ((vis_start - anchor) / period - 1e-7).ceil() as i64;
@@ -481,25 +598,27 @@ fn render_detail_window(request: &DetailRequest) -> DetailRender {
                 while i <= last {
                     let time = anchor + i as f64 * period;
                     if time >= seg_start - 1e-6 && time <= seg_end + 1e-6 {
-                        let frac = ((time - window_start) / span) as f32;
-                        let x = (frac * width as f32).round() as usize;
+                        // The interface places its own lines with the same rounding.
+                        let column = (time * rate).round() as i64 - window.start;
                         let beat_in_bar = (i + beat_offset).rem_euclid(4);
                         let is_downbeat = beat_in_bar == 0;
-                        if x < width {
-                            let alpha = if is_downbeat { 143 } else { 43 };
-                            fill_rect(
-                                pixels,
-                                width,
-                                height,
-                                x,
-                                0,
-                                2,
-                                height,
-                                [255, 255, 255],
-                                alpha,
-                            );
+                        let alpha = if is_downbeat { 143 } else { 43 };
+                        for x in [column, column + 1] {
+                            if let Ok(x) = usize::try_from(x) {
+                                fill_rect(
+                                    pixels,
+                                    width,
+                                    height,
+                                    x,
+                                    0,
+                                    1,
+                                    height,
+                                    [255, 255, 255],
+                                    alpha,
+                                );
+                            }
                         }
-                        if (0.0..1.0).contains(&frac) && grid_labels.len() < width / 25 {
+                        if (0..width as i64).contains(&column) && grid_labels.len() < width / 25 {
                             let global_beat = if seg_idx == 0 {
                                 i + beat_offset
                             } else {
@@ -510,14 +629,14 @@ fn render_detail_window(request: &DetailRequest) -> DetailRender {
                                 if bar_num > 0 {
                                     grid_labels.push(GridLabel {
                                         label: bar_num.to_string().into(),
-                                        fraction: frac,
+                                        time: time as f32,
                                         downbeat: true,
                                     });
                                 }
                             } else if !is_downbeat && beat_px >= 70.0 {
                                 grid_labels.push(GridLabel {
                                     label: (beat_in_bar + 1).to_string().into(),
-                                    fraction: frac,
+                                    time: time as f32,
                                     downbeat: false,
                                 });
                             }
@@ -531,7 +650,7 @@ fn render_detail_window(request: &DetailRequest) -> DetailRender {
     }
 
     // Clean 1 / 2 / 5 / 10 × 10^n time ruler ticks (precision.js:118-138).
-    let ruler_ticks = compute_ruler_ticks(window_start, span, window.viewport_span, duration);
+    let ruler_ticks = compute_ruler_ticks(window_start, span, viewport_span, duration);
 
     DetailRender {
         pixels: buffer,
@@ -574,14 +693,11 @@ fn compute_ruler_ticks(
     let end = (window_start + span).min(duration);
     let mut ticks = Vec::new();
     let mut t = first;
-    while t <= end + 1e-6 && ticks.len() < 20 {
-        let frac = ((t - window_start) / span) as f32;
-        if (0.0..1.0).contains(&frac) {
-            ticks.push(RulerTick {
-                label: format_ruler_time(t, decimals).into(),
-                fraction: frac,
-            });
-        }
+    while t <= end + 1e-6 && ticks.len() < 40 {
+        ticks.push(RulerTick {
+            label: format_ruler_time(t, decimals).into(),
+            time: t as f32,
+        });
         t += step;
     }
     ticks
@@ -613,67 +729,237 @@ fn format_ruler_time(seconds: f64, decimals: usize) -> String {
 mod tests {
     use super::*;
 
+    fn view(left: i64, rate: f32) -> DetailView {
+        DetailView {
+            left,
+            columns: 400,
+            rate,
+            rows: 100,
+            show_grid: true,
+        }
+    }
+
     #[test]
     fn padded_detail_reuses_render_and_refills_before_exposing_an_edge() {
-        let at = |left| DetailWindow::around(left, 4.0, 60.0, 0, true);
-        let cached = at(12.0);
+        let at = |left| DetailWindow::around(view(left, 100.0), 60.0, 0);
+        let cached = at(1200);
 
-        assert!(cached.covers(at(12.5), true));
-        assert!(!cached.covers(at(12.9), true));
-        assert!(cached.covers(at(12.9), false));
-        assert!(!cached.covers(at(13.1), false));
-        assert!(!cached.covers(at(10.9), false));
+        assert!(cached.covers(at(1300), true));
+        assert!(!cached.covers(at(1301), true));
+        assert!(cached.covers(at(1400), false));
+        assert!(!cached.covers(at(1401), false));
+        assert!(!cached.covers(at(999), false));
+        assert_eq!(cached.coverage(at(1500)), 300);
+        assert_eq!(cached.coverage(at(3000)), 0);
     }
 
     #[test]
-    fn detail_cache_accounts_for_grid_zoom_and_waveform_changes() {
-        let cached = DetailWindow::around(0.0, 60.0, 60.0, 0, true);
-        assert_eq!(cached.span, 60.0);
+    fn detail_cache_accounts_for_grid_zoom_size_and_waveform_changes() {
+        let whole = view(0, 400.0 / 60.0);
+        let cached = DetailWindow::around(whole, 60.0, 0);
+        assert_eq!((cached.start, cached.width), (0, 400));
         assert!(cached.covers(cached, true));
-        for request in [
-            DetailWindow::around(0.0, 60.0, 60.0, 1, true),
-            DetailWindow::around(0.0, 60.0, 60.0, 0, false),
-            DetailWindow::around(0.0, 32.0, 60.0, 0, true),
+        assert!(!cached.covers(DetailWindow::around(whole, 60.0, 1), false));
+        for changed in [
+            DetailView {
+                show_grid: false,
+                ..whole
+            },
+            DetailView {
+                rate: 20.0,
+                ..whole
+            },
+            DetailView { rows: 99, ..whole },
+            DetailView {
+                columns: 398,
+                ..whole
+            },
         ] {
-            assert!(!cached.covers(request, false));
+            assert!(!cached.covers(DetailWindow::around(changed, 60.0, 0), false));
+        }
+    }
+
+    fn request(view: DetailView, wave: Option<Arc<DetailWave>>) -> DetailRequest {
+        let duration = 10.0;
+        DetailRequest {
+            window: DetailWindow::around(view, duration, 0),
+            peaks: Arc::default(),
+            bins: (0..1000)
+                .map(|index| WaveBin {
+                    peak: (index % 17) as f32 / 16.0,
+                    low: (index % 7) as f32 / 8.0,
+                    mid: (index % 11) as f32 / 12.0,
+                    high: (index % 5) as f32 / 5.0,
+                })
+                .collect::<Vec<_>>()
+                .into(),
+            bins_per_second: 100.0,
+            wave,
+            duration,
+            segments: Arc::new([BeatSegment {
+                anchor: 0.113,
+                start: 0.0,
+                end: duration as f32,
+                period: 0.4767,
+                beat: 1,
+            }]),
+            palette: PALETTES[0],
+        }
+    }
+
+    fn noise() -> Arc<DetailWave> {
+        let samples = (0..441_000_u32).map(|index| {
+            let value = index.wrapping_mul(2_654_435_761) >> 16;
+            (value as f32 / 32_768.0 - 1.0) * (index % 9_000) as f32 / 9_000.0
+        });
+        Arc::new(DetailWave::from_samples(samples, 44_100))
+    }
+
+    #[test]
+    fn a_column_looks_the_same_from_every_window() {
+        for wave in [None, Some(noise())] {
+            // Awkward rates, on both sides of every switch in how columns are made.
+            for rate in [41.3, 99.7, 187.77, 733.1, 2399.9, 5120.0] {
+                let a = request(view((2.0 * rate) as i64, rate), wave.clone());
+                let first = render_detail_window(&a);
+                for shift in [1, 137, 350] {
+                    let b = request(view((2.0 * rate) as i64 + shift, rate), wave.clone());
+                    let second = render_detail_window(&b);
+                    let offset = (b.window.start - a.window.start) as usize;
+                    let width = a.window.width;
+                    for (a, b) in first
+                        .pixels
+                        .as_slice()
+                        .chunks_exact(width)
+                        .zip(second.pixels.as_slice().chunks_exact(width))
+                    {
+                        assert!(a[offset..] == b[..width - offset], "{rate} {shift}");
+                    }
+                }
+            }
         }
     }
 
     #[test]
-    fn overlapping_detail_renders_keep_the_same_waveform_pixels() {
-        let duration = 10.0;
-        let bins = (0..1000)
-            .map(|index| WaveBin {
-                peak: (index % 17) as f32 / 16.0,
-                low: (index % 7) as f32 / 8.0,
-                mid: (index % 11) as f32 / 12.0,
-                high: (index % 5) as f32 / 5.0,
-            })
-            .collect::<Vec<_>>()
-            .into();
-        let mut request = DetailRequest {
-            window: DetailWindow::around(2.013, 2.0, duration, 0, false),
-            peaks: Arc::default(),
-            bins,
-            bins_per_second: 100.0,
-            duration,
-            segments: Arc::default(),
-            palette: PALETTES[0],
+    fn zoomed_out_bass_is_one_solid_shape_and_close_up_shows_its_cycles() {
+        let samples =
+            (0..441_000).map(|i| (i as f32 / 44_100.0 * 55.0 * std::f32::consts::TAU).sin());
+        let wave = DetailWave::from_samples(samples, 44_100);
+        let heights = |rate: f32| {
+            let first = (2.0 * rate) as i64;
+            (first..first + rate as i64)
+                .map(|column| wave_column(&wave, column, rate, wave_share(rate)))
+                .collect::<Vec<_>>()
         };
-        let first = render_detail_window(&request);
-        let first_window = request.window;
-        request.window = DetailWindow::around(3.127, 2.0, duration, 0, false);
-        let second = render_detail_window(&request);
-        let width = first_window.width;
-        let offset = (request.window.start_column - first_window.start_column) as usize;
-
-        for (a, b) in first
-            .pixels
-            .as_slice()
-            .chunks_exact(width)
-            .zip(second.pixels.as_slice().chunks_exact(width))
-        {
-            assert_eq!(a[offset..], b[..width - offset]);
+        for rate in [60.0, 255.0, 500.0] {
+            assert!(
+                heights(rate)
+                    .iter()
+                    .all(|c| c.top > 0.99 && c.bottom < -0.99),
+                "{rate}"
+            );
         }
+        // A file may claim to be longer than its audio, which here stops at full level.
+        for rate in [60.0_f32, 255.0, 2040.0] {
+            let past = wave_column(&wave, (10.1 * rate) as i64, rate, wave_share(rate));
+            assert_eq!(past, Column::default(), "{rate}");
+        }
+        let close = heights(2040.0);
+        assert!(close.iter().any(|c| c.top > 0.99 && c.bottom == 0.0));
+        assert!(close.iter().any(|c| c.top == 0.0 && c.bottom < -0.99));
+    }
+
+    #[test]
+    fn an_attack_shows_up_in_its_own_column_and_never_before() {
+        let attack = 3.217_f64;
+        let first = (attack * 44_100.0).ceil() as u32;
+        let samples = (0..441_000_u32).map(|index| {
+            if index < first {
+                0.0
+            } else {
+                -0.8 * (f64::from(index - first) * 0.3).cos() as f32
+            }
+        });
+        let wave = DetailWave::from_samples(samples, 44_100);
+        for rate in [60.0_f32, 250.0, 1000.0, 2560.0, 6000.0] {
+            let due = (attack * f64::from(rate)).floor() as i64;
+            let share = wave_share(rate);
+            for column in due - 50..due {
+                let column = wave_column(&wave, column, rate, share);
+                assert_eq!((column.top, column.bottom), (0.0, 0.0), "{rate}");
+            }
+            // At most a quarter of a millisecond and one column late.
+            let late = (f64::from(rate) / 4000.0).ceil() as i64 + 1;
+            assert!(
+                (due..=due + late).any(|c| wave_column(&wave, c, rate, share).bottom < -0.7),
+                "{rate}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_zoom_drops_a_peak() {
+        // Single samples, each alone in its second.
+        let spikes = [
+            (20_011, 0.9_f32),
+            (65_432, -0.7),
+            (110_250, 0.5),
+            (400_123, -1.0),
+        ];
+        let samples = (0..441_000).map(|index| {
+            spikes
+                .iter()
+                .find(|spike| spike.0 == index)
+                .map_or(0.0, |spike| spike.1)
+        });
+        let wave = DetailWave::from_samples(samples, 44_100);
+        for rate in [3.7_f32, 40.0, 133.3, 187.77, 733.1, 2560.0, 7000.0] {
+            for (index, height) in spikes {
+                let column = (f64::from(index) / 44_100.0 * f64::from(rate)) as i64;
+                let found = (column - 1..=column + 3)
+                    .map(|column| wave_column(&wave, column.max(0), rate, wave_share(rate)))
+                    .map(|column| column.top.max(-column.bottom))
+                    .fold(0.0, f32::max);
+                assert!(
+                    (found - height.abs()).abs() < 0.001,
+                    "{rate} {index}: {found}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_wave_is_filled_from_the_center_to_its_lowest_and_highest_sample() {
+        // A square wave from -0.25 to 0.75, far wider than a column.
+        let samples = (0..441_000).map(|index| if index % 2 == 0 { 0.75 } else { -0.25 });
+        let wave = DetailWave::from_samples(samples, 44_100);
+        assert_eq!(wave_share(500.0), 0.0);
+        assert_eq!(wave_share(1000.0), 1.0);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.001;
+        let column = wave_column(&wave, 5000, 1000.0, wave_share(1000.0));
+        assert!(near(column.top, 0.75) && near(column.bottom, -0.25));
+        let column = wave_column(&wave, 500, 100.0, wave_share(100.0));
+        assert!(near(column.top, 0.75) && near(column.bottom, -0.75));
+
+        let mut pixels = vec![Rgba8Pixel::default(); 100];
+        let column = wave_column(&wave, 5000, 1000.0, 1.0);
+        draw_column(&mut pixels, (1, 100), 0, column, PALETTES[0], 1.0);
+        let filled = |y: usize| pixels[y].a == 255;
+        // The center is row 50 and full scale 47 rows, so it spans 14.75 to 61.75.
+        assert!(!filled(14) && filled(15) && filled(60) && !filled(61));
+        // Even a full-scale peak leaves some room.
+        let mut pixels = vec![Rgba8Pixel::default(); 100];
+        let full = Column {
+            top: 1.0,
+            bottom: -1.0,
+            bands: [1.0; 3],
+        };
+        draw_column(&mut pixels, (1, 100), 0, full, PALETTES[0], 1.0);
+        assert!(
+            pixels[..3]
+                .iter()
+                .chain(&pixels[97..])
+                .all(|pixel| pixel.a == 0)
+        );
     }
 }
