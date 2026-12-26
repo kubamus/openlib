@@ -81,6 +81,7 @@ impl Library {
                 "The backup contains invalid track paths."
             );
             remove_energy(Tracks, track);
+            energy::clean(track);
         }
         for playlist in &mut playlists {
             remove_energy(Playlists, playlist);
@@ -89,6 +90,7 @@ impl Library {
         let has_waveform = has_table(&snapshot, "waveform_details")?;
         let has_plays = has_table(&snapshot, "play_events")?;
         let has_phrases = has_table(&snapshot, "phrase_maps")?;
+        let has_energy = has_table(&snapshot, "energy_estimates")?;
         let sets = sets::read_backup(&snapshot)?;
 
         let previous_backup = self
@@ -130,6 +132,10 @@ impl Library {
             if has_settings && let Some(prefs) = get_setting(&snapshot, TABLE_PREFERENCES)?.filter(Value::is_object) {
                 set_setting(db, TABLE_PREFERENCES, &table_preferences(&prefs))?;
             }
+            if has_energy {
+                energy::copy_snapshot(&snapshot, db)?;
+            }
+            energy::copy_scale(has_settings.then_some(&*snapshot), db)?;
             sets::replace(db, &sets)?;
             db.execute("DELETE FROM history", [])?;
             self.analysis_generation.fetch_add(1, Ordering::Relaxed);

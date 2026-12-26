@@ -227,12 +227,13 @@ pub(super) struct SlotText {
     pub spoken: String,
 }
 
-/// `bpm` and `key` are shown as in the table, "—" when unknown.
+/// `bpm` and `key` are shown as in the table, "—" when unknown. `energy` is only said.
 pub(super) fn slot_text(
     slot: &Value,
     number: usize,
     (bpm, key): (&str, &str),
     file_missing: bool,
+    energy: &str,
     (join, rating): (&str, i32),
     target: bool,
 ) -> SlotText {
@@ -278,6 +279,9 @@ pub(super) fn slot_text(
         if !matches!(key, "" | "—") {
             said.push(format!("key {key}"));
         }
+    }
+    if !energy.is_empty() {
+        said.push(energy.to_owned());
     }
     if !join.is_empty() {
         let weak = if rating == 3 {
@@ -512,28 +516,29 @@ mod tests {
 
         let track =
             json!({"trackId": "t", "title": "Night Driver", "artist": "Low", "inLibrary": true});
-        let text = slot_text(&track, 2, ("124", "8A"), false, join(&set, 1), true);
+        let energy = "energy 7, planned energy 6";
+        let text = slot_text(&track, 2, ("124", "8A"), false, energy, join(&set, 1), true);
         assert_eq!((text.kind, text.detail.as_str()), (0, "Low"));
         assert_eq!(
             text.spoken,
-            "Night Driver, Low, slot 2, 124 BPM, key 8A, \
+            "Night Driver, Low, slot 2, 124 BPM, key 8A, energy 7, planned energy 6, \
              weak transition from the slot before: −4 BPM, key clash, the next track goes here"
         );
         let gone =
             json!({"trackId": "t", "title": "Night Driver", "artist": "Low", "inLibrary": false});
-        let text = slot_text(&gone, 1, ("", ""), false, ("", 0), false);
+        let text = slot_text(&gone, 1, ("", ""), false, "", ("", 0), false);
         assert_eq!(
             (text.kind, text.detail.as_str()),
             (2, "No longer in the library")
         );
         let empty = json!({"trackId": null, "title": "", "artist": ""});
-        let text = slot_text(&empty, 3, ("", ""), false, ("", 0), false);
+        let text = slot_text(&empty, 3, ("", ""), false, "", ("", 0), false);
         assert_eq!(
             (text.title.as_str(), text.spoken.as_str()),
             ("Choose a track", "Empty slot 3")
         );
         let asked = json!({"trackId": null, "title": "Low - Unknown", "artist": ""});
-        let text = slot_text(&asked, 3, ("", ""), false, ("", 0), false);
+        let text = slot_text(&asked, 3, ("", ""), false, "", ("", 0), false);
         assert_eq!(
             (text.title.as_str(), text.detail.as_str()),
             ("Low - Unknown", "Choose a track")

@@ -1,15 +1,16 @@
 //! The set builder's forms, commands and menus. The sets themselves are in `desktop/sets.rs`.
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::{
-    Controller, Form, FormKind,
+    Controller, Form, FormKind, choice_field,
     menus::{MenuTarget, enabled, item, section},
     string, text_field,
 };
 use crate::desktop::{
     MenuOption,
+    curve::{SHAPES, shaped},
     sets::{changed_details, minutes, read_details},
 };
 
@@ -28,6 +29,16 @@ fn details(name: &str, date: &str, target: Option<f64>, overlap: f64) -> Vec<sup
             "32",
         ),
     ]
+}
+
+/// Where the choice of an energy curve is in the form of a new set.
+const ENERGY: usize = 3;
+
+fn energy_field() -> super::EditorField {
+    let shapes = ["None"]
+        .into_iter()
+        .chain(SHAPES.iter().map(|shape| shape.1));
+    choice_field("Energy curve", "None", shapes.map(str::to_owned).collect())
 }
 
 impl Controller {
@@ -68,6 +79,16 @@ impl Controller {
                 );
             }
             "set-from-history" => self.history_for_set(),
+            "set-curve" | "set-timeline" => {
+                self.open_set_curve(&self.require_open_set()?, command == "set-timeline");
+            }
+            "playlist-timeline" => {
+                let list = playlist
+                    .filter(|list| list["isFolder"] != true)
+                    .context("Choose a playlist.")?;
+                self.open_playlist_timeline(string(list, "id"), string(list, "name"));
+            }
+            "session-timeline" => self.open_session_timeline(None),
             "add-to-set" => {
                 // The keyboard can be on a track without selecting it.
                 let cursor = self.state().borrow().cursor.clone();
@@ -89,6 +110,7 @@ impl Controller {
     fn new_set_form(&self, name: &str, description: &str, ids: Option<Vec<String>>) {
         let mut form = Form::new(FormKind::NewSet(ids), "New set", description, "Create set");
         form.fields = details(name, "", None, 32.0);
+        form.fields.insert(ENERGY, energy_field());
         self.show_form(form);
     }
 
@@ -113,12 +135,16 @@ impl Controller {
     }
 
     pub(super) fn submit_set_form(&self, form: &Form) -> Result<()> {
-        let mut fields =
-            read_details([form.value(0), form.value(1), form.value(2), form.value(3)])?;
+        let new = matches!(form.kind, FormKind::NewSet(_));
+        let overlap = form.value(if new { ENERGY + 1 } else { 3 });
+        let mut fields = read_details([form.value(0), form.value(1), form.value(2), overlap])?;
         let this = self.clone();
         match &form.kind {
             FormKind::NewSet(ids) => {
                 fields["trackIds"] = json!(ids);
+                if let Some(shape) = SHAPES.iter().find(|shape| shape.1 == form.value(ENERGY)) {
+                    fields["curve"] = json!(shaped(shape.0)?);
+                }
                 self.run_action("createSet", fields, move |result| match result {
                     Ok(set) => {
                         this.dismiss_form();
@@ -135,7 +161,7 @@ impl Controller {
                     self.dismiss_form();
                     return Ok(());
                 }
-                self.save_set_details(id, changes, |this, result| match result {
+                self.save_set_details(id, changes, Value::Null, |this, result| match result {
                     Ok(set) => {
                         this.dismiss_form();
                         this.set_details_saved(&set);
@@ -219,6 +245,8 @@ fn row_menu() -> Vec<MenuOption> {
     vec![
         item("Open", "open"),
         item("Rename and details…", "details"),
+        section(item("Energy curve…", "curve")),
+        item("Energy, BPM and key…", "timeline"),
         section(item("Duplicate", "duplicate")),
         item("Save as playlist", "playlist"),
         delete(),
@@ -229,6 +257,8 @@ fn open_menu() -> Vec<MenuOption> {
     vec![
         item("Rename and details…", "details"),
         item("Add an empty slot", "add-empty"),
+        section(item("Energy curve…", "curve")),
+        item("Energy, BPM and key…", "timeline"),
         section(item("Duplicate", "duplicate")),
         item("Save as playlist", "playlist"),
         section(item("Close set", "close")),

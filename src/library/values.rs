@@ -55,6 +55,7 @@ const COLUMNS: &[&str] = &[
     "trackNumber",
     "addedAt",
     "audioSpecs",
+    "energyLevel",
 ];
 
 pub(super) type Vocabulary = BTreeMap<String, String>;
@@ -233,7 +234,7 @@ pub(super) fn fold(value: &str) -> String {
     value.case_fold().collect()
 }
 
-fn number(value: &Value) -> Option<f64> {
+pub(super) fn number(value: &Value) -> Option<f64> {
     match value {
         Value::Bool(value) => Some(u8::from(*value).into()),
         Value::String(value) => value.trim().parse().ok(),
@@ -319,7 +320,9 @@ pub(super) fn track_changes(values: &Value, vocabulary: &mut Vocabulary) -> Resu
             } else {
                 json!(list(value, key)?)
             }
-        } else if matches!(field, "archived" | "incoming") {
+        } else if field == "energyManual" {
+            super::energy::manual_edit(value)?
+        } else if matches!(field, "archived" | "incoming" | "energyReference") {
             json!(truthy(value))
         } else {
             continue;
@@ -332,6 +335,7 @@ pub(super) fn track_changes(values: &Value, vocabulary: &mut Vocabulary) -> Resu
 pub(super) fn merge(value: &Value, updates: Object) -> Value {
     let mut result = value.as_object().cloned().unwrap_or_default();
     result.extend(updates);
+    super::energy::tidy(&mut result);
     Value::Object(result)
 }
 
@@ -468,6 +472,10 @@ pub(super) fn matches_rule(track: &Value, rule: &Value) -> bool {
                 _ => false,
             };
     }
+    // Not knowing the energy of a track is not the same as it being different.
+    if field == "energyLevel" && op == "isNot" && current.is_null() {
+        return false;
+    }
     match op {
         "exact" => current
             .as_str()
@@ -498,7 +506,7 @@ pub(super) fn matches_rule(track: &Value, rule: &Value) -> bool {
             let right = fold(&text(expected));
             let same = if let Some(items) = current.as_array() {
                 items.iter().any(|item| fold(&text(item)) == right)
-            } else if NUMBER_FIELDS.contains(&field)
+            } else if (NUMBER_FIELDS.contains(&field) || field == "energyLevel")
                 && number(current).is_some()
                 && number(expected).is_some()
             {

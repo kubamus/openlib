@@ -87,17 +87,18 @@ Sets become their own object, separate from playlists. This phase needs no new a
 
 Energy is a separate field from star ratings. An earlier version of OpenLib had an energy score that was later removed, so check its accuracy before turning it on by default.
 
-- [ ] Local energy analysis on a 1–10 scale
-- [ ] Manual correction that later analysis never overwrites
-- [ ] Reference tracks to tune the scale to each library
-- [ ] Energy column, filter, sort, bulk edit and smart playlist rule
-- [ ] Optional export of energy as stars (two points per star) or as a comment such as `E07`
-- [ ] New set setup: length, energy range and shape
-- [ ] Shapes: slow build, peaks and valleys, dip and climb, opening set, closing set and freehand
-- [ ] Editable target curve
-- [ ] Target curve shown against the energy of the chosen tracks
-- [ ] Anchor sets: choose an opener, a closer and one to three peaks, then generate the curve between them
-- [ ] Timeline of energy, BPM and key for any playlist, set or past session
+- [x] Local energy analysis on a 1–10 scale, only when asked for
+- [ ] Compare the estimates with what DJs hear, before any of it runs by default
+- [x] Manual correction that later analysis never overwrites
+- [x] Reference tracks to tune the scale to each library
+- [x] Energy column, filter, sort, bulk edit and smart playlist rule
+- [x] Optional export of energy as stars (two points per star) or as a comment such as `E07`
+- [x] New set setup: length and energy curve
+- [x] Shapes: slow build, peaks and valleys, dip and climb, opening set, closing set and freehand
+- [x] Editable target curve
+- [x] Target curve shown against the energy of the chosen tracks
+- [x] Anchor sets: choose an opener, a closer and one to three peaks, then generate the curve between them
+- [x] Timeline of energy, BPM and key for any playlist, set or past session
 
 ## Phase 4: Suggestions for each slot
 

@@ -189,7 +189,7 @@ impl Controller {
     }
 
     /// Runs something on a set once its accepted edits are through. Errors become a message.
-    pub(super) fn after_set_edits(
+    pub(in crate::desktop) fn after_set_edits(
         &self,
         id: &str,
         action: &'static str,
@@ -208,11 +208,13 @@ impl Controller {
         self.enqueue(id, false, turn);
     }
 
-    /// Saves changed details. The window is busy until then, as for any other form.
+    /// Saves changed details. The window is busy until then, as for any other form. With a
+    /// revision, not null, the library refuses when the set is no longer at it.
     pub(in crate::desktop) fn save_set_details(
         &self,
         id: &str,
         changes: Value,
+        revision: Value,
         done: impl FnOnce(&Controller, anyhow::Result<Value>) + 'static,
     ) {
         let Some(ui) = self.ui() else { return };
@@ -223,7 +225,7 @@ impl Controller {
         set_busy(&ui, true);
         let turn = Turn::Task {
             action: "updateSet",
-            payload: json!({"id": id, "changes": changes}),
+            payload: json!({"id": id, "changes": changes, "expectedRevision": revision}),
             needs_edits: false,
             done: Box::new(move |this, result| {
                 if let Some(ui) = this.ui() {

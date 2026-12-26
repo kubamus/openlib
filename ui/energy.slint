@@ -1,0 +1,141 @@
+import { Theme, ActionButton, StyledCheckBox } from "theme.slint";
+import { Workspace } from "workspace-data.slint";
+import { Focus } from "focus.slint";
+
+// The energy of the track in Track details. The logic is in src/desktop/actions/energy.rs.
+export global Energy {
+    // What the user set and what was estimated, 1 to 10. 0 is none.
+    in property <int> level;
+    in property <int> estimate;
+    // Where the value is from, and what to do about it, if anything.
+    in property <string> origin;
+    in property <string> offer;
+    in property <bool> reference;
+    // 0 clears.
+    callback set(int);
+    callback offered();
+    callback refer(bool);
+}
+
+// Ten steps. A set value fills them, an estimate only outlines them.
+component EnergySteps inherits Rectangle {
+    private property <int> shown: Energy.level > 0 ? Energy.level : Energy.estimate;
+    private property <length> pitch: (root.width + 3px) / 10;
+    height: 26px;
+    accessible-role: slider;
+    accessible-label: Energy.level > 0 ? "Energy" : Energy.estimate > 0 ? "Estimated energy" : "Energy, not set";
+    accessible-value: root.shown;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 10;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.step(1); }
+    accessible-action-decrement => { root.step(-1); }
+    accessible-action-set-value(value) => { if (value.is-float()) { root.choose(round(value.to-float())); } }
+    forward-focus: keys;
+
+    function choose(level: int) {
+        let next = clamp(level, 0, 10);
+        if (next != Energy.level) { Energy.set(next); }
+    }
+    // From the estimate when nothing is set.
+    function step(by: int) {
+        if (root.shown + by >= 1) { root.choose(min(10, root.shown + by)); }
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.alt || event.modifiers.control || event.modifiers.meta) { return reject; }
+            if (event.text == Key.RightArrow || event.text == Key.UpArrow) { root.step(1); return accept; }
+            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) { root.step(-1); return accept; }
+            if (event.text == Key.Home) { root.choose(1); return accept; }
+            if (event.text == Key.End) { root.choose(10); return accept; }
+            if (event.text == Key.Delete || event.text == Key.Backspace) { root.choose(0); return accept; }
+            // Agrees with the estimate.
+            if (event.text == Key.Return) { root.choose(root.shown); return accept; }
+            return reject;
+        }
+    }
+    for index in 10 : Rectangle {
+        private property <bool> filled: index < Energy.level;
+        private property <bool> outlined: Energy.level == 0 && index < Energy.estimate;
+        x: index * root.pitch;
+        width: root.pitch - 3px;
+        border-radius: 4px;
+        background: hit.pressed ? Theme.press : self.filled ? Theme.key-fill : hit.has-hover ? Theme.surface-hi : self.outlined ? transparent : Theme.surface;
+        border-width: self.outlined ? 1px : 0px;
+        border-color: Theme.key-line;
+        Text {
+            width: 100%; height: 100%;
+            text: index + 1;
+            color: parent.filled ? Theme.key-text : hit.has-hover || parent.outlined ? Theme.fg : Theme.faint;
+            font-size: 11.5px;
+            font-weight: index + 1 == root.shown ? 700 : 500;
+            horizontal-alignment: center; vertical-alignment: center;
+            accessible-role: none;
+        }
+        hit := TouchArea {
+            clicked => { keys.focus(); root.choose(index + 1); }
+        }
+    }
+    if keys.has-focus && Focus.by-keys : Rectangle {
+        x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px;
+        border-radius: Theme.radius; border-width: 2px; border-color: Theme.focus;
+    }
+}
+
+export component EnergyControl inherits VerticalLayout {
+    spacing: 5px;
+    HorizontalLayout {
+        height: 20px;
+        spacing: 6px;
+        Text { accessible-role: none; text: "Energy"; color: Theme.muted; font-size: 12px; font-weight: 500; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+        Text {
+            text: Energy.level > 0 ? Energy.level + " / 10" : Energy.estimate > 0 ? "~" + Energy.estimate + " / 10" : "";
+            color: Theme.faint; font-size: 12px; vertical-alignment: center;
+            accessible-role: none;
+        }
+        if Energy.level > 0 : ActionButton {
+            label: "Clear"; quiet: true;
+            description: "Clear energy";
+            min-height: 20px; preferred-height: 20px; max-height: 20px;
+            horizontal-padding: 6px; text-size: 12px;
+            clicked => { Energy.set(0); Focus.settle(); }
+        }
+    }
+    EnergySteps {}
+    // As high as its button or two lines of text, so what follows stays put.
+    HorizontalLayout {
+        height: 32px;
+        spacing: 2px;
+        Text {
+            horizontal-stretch: 1; min-width: 0px;
+            text: Energy.origin;
+            color: Theme.muted; font-size: 12px; wrap: word-wrap; vertical-alignment: center;
+        }
+        if Energy.offer != "" : ActionButton {
+            y: 1px;
+            label: Energy.offer; quiet: true;
+            description: Energy.offer == "Estimate" ? "Estimate energy…" : "Use estimated energy " + Energy.estimate;
+            enabled: Energy.offer != "Estimate" || (!Workspace.inspector-missing && !Workspace.busy);
+            horizontal-padding: 4px; text-size: 12px;
+            clicked => { Energy.offered(); Focus.settle(); }
+        }
+    }
+    // Here for every estimated track, so setting a value does not push the rest down.
+    if Energy.estimate > 0 : VerticalLayout {
+        check := StyledCheckBox {
+            text: "Use as a reference";
+            enabled: Energy.level > 0;
+            checked: Energy.reference;
+            // A click replaces the binding above, so later values are copied in.
+            private property <bool> source: Energy.reference;
+            changed source => { self.checked = self.source; }
+            toggled => { Energy.refer(self.checked); }
+        }
+        Text {
+            text: Energy.level > 0 ? "Settings → Energy can fit the other estimates to the value you set here." : "Set the energy yourself first. Then it can guide the other estimates.";
+            color: Theme.faint; font-size: 12px; wrap: word-wrap;
+        }
+    }
+}

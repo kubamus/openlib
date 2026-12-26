@@ -47,6 +47,8 @@ export global TableLayout {
     callback set-visible(string, bool);
     callback move-column(int, int);
     pure callback drag-column(string) -> data-transfer;
+    // The checkbox before the title, with room on both sides. Also in src/desktop/table.rs.
+    out property <length> select-width: 40px;
     callback can-drop-column(string, data-transfer) -> bool;
     callback drop-column(string, bool, data-transfer);
     callback reorder-header-column(string, bool, data-transfer);
@@ -103,7 +105,12 @@ export component TrackColumnEditor inherits Rectangle {
                         width: list.visible-width;
                         for option[index] in TableLayout.options : Rectangle {
                             height: 36px;
+                            private property <bool> drop-after;
                             background: destination.has-drag ? Theme.selection : transparent;
+                            if destination.has-drag : Rectangle {
+                                y: drop-after ? parent.height - 2px : 0px; height: 2px;
+                                background: Theme.accent;
+                            }
                             private property <int> moved: root.moved;
                             changed moved => {
                                 if (index != root.moved-to) { return; }
@@ -148,7 +155,7 @@ export component TrackColumnEditor inherits Rectangle {
                                         x: (parent.width - 14px) / 2;
                                         y: (parent.height - 14px) / 2;
                                     }
-                                    DragArea {
+                                    grip := DragArea {
                                         allow-move: true;
                                         data: TableLayout.drag-column(option.id);
                                         TouchArea { mouse-cursor: grab; }
@@ -156,7 +163,10 @@ export component TrackColumnEditor inherits Rectangle {
                                 }
                             }
                             destination := DropArea {
-                                can-drop(event) => { return TableLayout.can-drop-column(option.id, event.data) ? DragAction.move : DragAction.none; }
+                                can-drop(event) => {
+                                    drop-after = event.position.y > 18px;
+                                    return TableLayout.can-drop-column(option.id, event.data) ? DragAction.move : DragAction.none;
+                                }
                                 dropped(event) => {
                                     TableLayout.drop-column(option.id, event.position.y > 18px, event.data);
                                     return DragAction.move;

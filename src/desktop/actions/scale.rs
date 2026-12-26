@@ -404,17 +404,14 @@ fn script() -> VecDeque<Step> {
     }));
     add(Step::Settle("search cleared"));
 
-    // A first click only focuses a column header, so Return does the sorting.
-    add(Step::Send(Click(BPM_X, HEADER_Y), Other));
     for _ in 0..2 {
-        add(Step::Action("sort change", Press(Key::Return, false)));
+        add(Step::Action("sort change", Click(BPM_X, HEADER_Y)));
     }
     add(Step::Expect("the BPM header sorts", |view| {
         view.get_sort_field() == "bpm" && view.get_sort_descending()
     }));
     add(Step::Settle("sorted by BPM"));
-    add(Step::Send(Click(TITLE_X, HEADER_Y), Other));
-    add(Step::Action("sort change", Press(Key::Return, false)));
+    add(Step::Action("sort change", Click(TITLE_X, HEADER_Y)));
     add(Step::Expect("the Title header sorts", |view| {
         view.get_sort_field() == "title"
     }));
@@ -458,6 +455,18 @@ fn script() -> VecDeque<Step> {
     }
     add(Step::Scrolling(false));
     add(Step::Screenshot);
+    add(Step::Set("open the timeline", |_, ui| ui.global::<Sets>().invoke_command("timeline".into())));
+    for _ in 0..20 {
+        add(Step::Set("timeline key", |_, ui| ui.global::<super::super::Curves>().invoke_key("next".into())));
+    }
+    add(Step::Screenshot);
+    add(Step::Set("close the timeline", |_, ui| ui.global::<super::super::Curves>().invoke_cancel()));
+    add(Step::Set("open the curve", |_, ui| ui.global::<Sets>().invoke_command("curve".into())));
+    add(Step::Set("choose a shape", |_, ui| ui.global::<super::super::Curves>().invoke_choose_shape(2)));
+    for _ in 0..20 {
+        add(Step::Set("curve key", |_, ui| ui.global::<super::super::Curves>().invoke_key("up".into())));
+    }
+    add(Step::Set("apply the curve", |_, ui| ui.global::<super::super::Curves>().invoke_apply()));
     steps
 }
 
@@ -881,7 +890,11 @@ fn report(measures: &Measures, frames: &[Duration]) -> Vec<&'static str> {
         worst(walk.iter().copied())
     );
     // Once each for a change; every turn of the wheel counts.
-    for name in ["open", "add", "remove the first slot", "covers", "wheel"] {
+    for name in [
+        "open", "add", "remove the first slot", "covers", "wheel", "open the timeline",
+        "timeline key", "close the timeline", "open the curve", "choose a shape", "curve key",
+        "apply the curve",
+    ] {
         let times = measures.set.iter().filter(|(of, _)| *of == name);
         println!(
             "set of {SLOTS} slots, {name}: UI thread busy for {:.1} ms at most",

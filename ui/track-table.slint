@@ -23,7 +23,7 @@ component SelectionBox inherits Rectangle {
     forward-focus: focus;
 
     Rectangle {
-        x: 5px;
+        x: 14px;
         width: 15px; height: 15px;
         opacity: root.resting && !press.has-hover && !focus.has-focus ? 0 : 1;
         border-width: 1px; border-radius: 4px;
@@ -83,7 +83,8 @@ component ColumnHeader inherits Rectangle {
 
     Text {
         x: root.column.id == "title" ? root.art-size + 10px : root.column.id == "key" ? 4px : 10px;
-        width: max(0px, root.width - self.x - 10px);
+        // The narrow Key column needs the room for its arrow.
+        width: max(0px, root.width - self.x - (root.column.id == "key" ? 2px : 10px));
         height: parent.height;
         text: root.column.label + (root.active ? (Workspace.sort-descending ? " ↓" : " ↑") : "");
         color: root.active || (touch.has-hover && root.sortable) ? Theme.fg : Theme.faint;
@@ -91,9 +92,28 @@ component ColumnHeader inherits Rectangle {
         vertical-alignment: center;
         horizontal-alignment: root.column.numeric && root.column.id != "rating" ? right : left;
         overflow: elide;
+        opacity: drag.dragging ? 0.4 : 1;
         accessible-role: none;
     }
-    DragArea {
+    // Below the drag area: on top it would swallow the press that starts a drag or sorts.
+    sort-focus := FocusScope {
+        // Genre steps aside by getting no width.
+        enabled: root.width > 0px;
+        changed has-focus => { if (!self.has-focus) { root.grabbed = false; } }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { root.sort(); return accept; }
+            if (event.modifiers.alt || event.modifiers.control || event.modifiers.meta) { return reject; }
+            if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                let step = event.modifiers.shift ? 24px : 8px;
+                let movement = event.text == Key.LeftArrow ? -step : step;
+                TableLayout.resize-column(root.column.id, (root.width + movement).clamp(root.minimum, 2400px));
+                return accept;
+            }
+            if (event.text == Key.Home) { TableLayout.resize-column(root.column.id, 0px); return accept; }
+            return reject;
+        }
+    }
+    drag := DragArea {
         enabled: root.column.id != "title";
         width: parent.width - 8px; x: 0px;
         allow-move: true;
@@ -115,23 +135,6 @@ component ColumnHeader inherits Rectangle {
         dropped(event) => {
             TableLayout.reorder-header-column(root.column.id, event.position.x > root.width / 2, event.data);
             return DragAction.move;
-        }
-    }
-    sort-focus := FocusScope {
-        // Genre steps aside by getting no width.
-        enabled: root.width > 0px;
-        changed has-focus => { if (!self.has-focus) { root.grabbed = false; } }
-        key-pressed(event) => {
-            if (event.text == " " || event.text == Key.Return) { root.sort(); return accept; }
-            if (event.modifiers.alt || event.modifiers.control || event.modifiers.meta) { return reject; }
-            if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
-                let step = event.modifiers.shift ? 24px : 8px;
-                let movement = event.text == Key.LeftArrow ? -step : step;
-                TableLayout.resize-column(root.column.id, (root.width + movement).clamp(root.minimum, 2400px));
-                return accept;
-            }
-            if (event.text == Key.Home) { TableLayout.resize-column(root.column.id, 0px); return accept; }
-            return reject;
         }
     }
     Rectangle {
@@ -226,17 +229,19 @@ component RowCell inherits Rectangle {
         root.column.id == "mix" ? root.track.mix :
         root.column.id == "trackNumber" ? root.track.track-number :
         root.column.id == "addedAt" ? root.track.added-at :
+        root.column.id == "energyLevel" ? root.track.energy :
         root.column.id == "audioSpecs" ? root.track.audio-specs : "";
     private property <bool> quick-edit: root.column.id == "tags";
     private property <bool> plain: root.column.id != "cueCount" && root.column.id != "title" && root.column.id != "key" && root.column.id != "rating" && root.column.id != "waveform";
     // What the row says already, or a button over it.
     private property <bool> told: root.quick-edit || root.value == "" || root.value == "—" ||
-        root.column.id == "artist" || root.column.id == "bpm" || root.column.id == "duration";
+        root.column.id == "artist" || root.column.id == "bpm" || root.column.id == "duration" || root.column.id == "energyLevel";
     private property <int> hover-star: 0;
     private property <string> tip: root.column.id == "cueCount" ?
         (root.track.cue-count > 0 ? "\{root.track.cue-count} cues/loops" : "") :
         root.column.id == "rating" ?
             (root.track.rating-value > 0 ? "Rated \{root.track.rating-value} / 5 (click a star to change or clear)" : "Click a star to rate") :
+        root.column.id == "energyLevel" ? (root.value == "" ? "" : root.track.energy-estimated ? "Estimated. Check it by ear" : "Set by you") :
         (root.value == "—" ? "" : root.value);
     function edit() {
         Workspace.context-command(root.index, "tags-track");
@@ -507,7 +512,7 @@ component RowContent inherits HorizontalLayout {
     in property <bool> hide-genre;
     in property <bool> hovered;
     padding-right: 14px;
-    Rectangle { width: 24px; }
+    Rectangle { width: TableLayout.select-width; }
     for column in TableLayout.columns : RowCell {
         track: root.track;
         index: root.index;
@@ -565,13 +570,14 @@ export component TrackTable inherits Rectangle {
             (track.missing ? ", file missing" : track.incoming ? ", new" : "") +
             root.told("", track.bpm, " BPM") + root.told("key ", track.key, "") + root.told("", track.duration, "") +
             (track.rating-value > 0 ? ", " + track.rating-value + (track.rating-value == 1 ? " star" : " stars") : "") +
+            (track.energy-level > 0 ? (track.energy-estimated ? ", estimated energy " : ", energy ") + track.energy-level : "") +
             (track.cue-count > 0 ? ", " + track.cue-count + (track.cue-count == 1 ? " cue" : " cues") : "");
     }
     // Under the row's title, for the menu of the row at the cursor.
     function menu-at-cursor() {
         root.reveal-cursor();
         Workspace.open-context-menu("track", "", Workspace.cursor-index,
-            list.absolute-position.x + 34px + (TableLayout.row-height <= 30px ? 22px : 34px),
+            list.absolute-position.x + TableLayout.select-width + 10px + (TableLayout.row-height <= 30px ? 22px : 34px),
             list.absolute-position.y + list.content-y + (Workspace.cursor-index + 1) * TableLayout.row-height - 4px);
     }
 
@@ -681,7 +687,7 @@ export component TrackTable inherits Rectangle {
                     width: root.content-width;
                     padding-right: 14px;
                     SelectionBox {
-                        width: 24px;
+                        width: TableLayout.select-width;
                         checked: Workspace.tracks.length > 0 && Workspace.selection-count - Workspace.hidden-selection-count == Workspace.tracks.length;
                         resting: Workspace.selection-count < 2;
                         mixed: Workspace.selection-count - Workspace.hidden-selection-count > 0 && !self.checked;
@@ -780,7 +786,7 @@ export component TrackTable inherits Rectangle {
                             }
                         }
                         check := SelectionBox {
-                            x: 0px; width: 24px;
+                            x: 0px; width: TableLayout.select-width;
                             resting: !row.hovered && Workspace.selection-count < 2;
                             checked: track.selected;
                             label: (self.checked ? "Deselect " : "Select ") + track.title;
@@ -788,7 +794,7 @@ export component TrackTable inherits Rectangle {
                             right-clicked(x, y) => { Workspace.open-context-menu("track", track.id, index, x, y); }
                         }
                         play := RowPlayButton {
-                            x: 24px; y: (parent.height - self.height) / 2;
+                            x: TableLayout.select-width; y: (parent.height - self.height) / 2;
                             width: row.art-size; height: row.art-size;
                             revealed: row.hovered;
                             index: index; missing: track.missing; playing: row.is-playing;

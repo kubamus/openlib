@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -18,7 +18,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, Vec
 
 use super::{
     Deck, EditorField, MainWindow, MarkerRow, NavigationRow, TableLayout, TagOption, TrackRow, Workflows,
-    Workspace, actions::{Form, MenuTarget, analysis_fields as fields_for}, jobs::Jobs, mixes, playback::Playback, sets::Sets, tags as tagging, workflows,
+    Workspace, actions::{Energy, Form, MenuTarget, analysis_fields as fields_for}, jobs::Jobs, mixes, playback::Playback, sets::Sets, tags as tagging, workflows,
 };
 
 const METADATA: &[(&str, &str, &str)] = &[
@@ -32,6 +32,8 @@ const METADATA: &[(&str, &str, &str)] = &[
     ("tags", "Tags", "Separate tags with commas"),
     ("comment", "Comment", "Production or set notes"),
 ];
+
+const WAIT_TO_RETRY: &str = "Wait for the analysis that is running, or stop it. Then try again.";
 
 #[derive(Default)]
 pub(super) struct Catalog {
@@ -84,6 +86,8 @@ pub(super) struct Filters {
     pub genre: String,
     pub tag: String,
     pub rating: Option<i64>,
+    pub energy_min: Option<u8>,
+    pub energy_max: Option<u8>,
     pub prep: String,
     pub missing: String,
     /// "Mixes with X", pinned to the reference it was switched on for.
@@ -102,6 +106,8 @@ impl Filters {
             + i32::from(!self.genre.is_empty())
             + i32::from(!self.tag.is_empty())
             + i32::from(self.rating.is_some())
+            + i32::from(self.energy_min.is_some())
+            + i32::from(self.energy_max.is_some())
             + i32::from(!self.prep.is_empty())
             + i32::from(!self.missing.is_empty())
             + i32::from(self.mix.is_some())
@@ -109,6 +115,7 @@ impl Filters {
 
     fn includes(&self, track: &Value) -> bool {
         let bpm = track["bpm"].as_f64();
+        let energy = track["energyLevel"].as_u64();
         self.mix.as_ref().is_none_or(|mix| mix.includes(track))
             && self
                 .bpm_min
@@ -116,6 +123,12 @@ impl Filters {
             && self
                 .bpm_max
                 .is_none_or(|max| bpm.is_some_and(|bpm| bpm <= max))
+            && self
+                .energy_min
+                .is_none_or(|min| energy.is_some_and(|level| level >= min.into()))
+            && self
+                .energy_max
+                .is_none_or(|max| energy.is_some_and(|level| level <= max.into()))
             && self.rating.is_none_or(|min| {
                 track["rating"]
                     .as_f64()
@@ -173,6 +186,7 @@ pub(super) struct AnalysisFailure {
     pub reanalyze: Vec<String>,
     pub missing_key: bool,
     pub phrases: bool,
+    pub energy: bool,
 }
 
 pub(super) struct State {
@@ -183,6 +197,8 @@ pub(super) struct State {
     nav_back: Vec<String>,
     nav_forward: Vec<String>,
     pub menu_target: MenuTarget,
+    /// The rows of the menu's File submenu.
+    pub menu_files: Vec<super::MenuOption>,
     collection_views: HashMap<String, ViewState>,
     pub visible: Vec<String>,
     pub selected: HashSet<String>,
@@ -204,6 +220,8 @@ pub(super) struct State {
     pub form: Option<Form>,
     pub ready: bool,
     refresh_pending: bool,
+    /// Read again after the refresh on its way, which may have looked too early.
+    refresh_after: bool,
     last_refresh: Instant,
     watch_revision: Option<u64>,
     last_watch_poll: Instant,
@@ -215,7 +233,7 @@ pub(super) struct State {
     analysis_running: bool,
     pub analysis_paused: bool,
     pub analysis_failures: Vec<AnalysisFailure>,
-    manual_analysis: Option<Arc<AnalysisProgress>>,
+    pub manual_analysis: Option<Arc<AnalysisProgress>>,
     pub spectrogram_gen: u64,
 }
 
@@ -228,6 +246,7 @@ impl State {
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
             menu_target: MenuTarget::default(),
+            menu_files: Vec::new(),
             collection_views: HashMap::new(),
             visible: Vec::new(),
             selected: HashSet::new(),
@@ -249,6 +268,7 @@ impl State {
             form: None,
             ready: false,
             refresh_pending: false,
+            refresh_after: false,
             last_refresh: Instant::now(),
             watch_revision: None,
             last_watch_poll: Instant::now() - Duration::from_secs(10),
@@ -360,10 +380,26 @@ impl State {
     }
 }
 
-struct AnalysisProgress {
-    total: usize,
-    done: AtomicUsize,
-    cancel: AtomicBool,
+pub(super) struct AnalysisProgress {
+    pub total: usize,
+    pub done: AtomicUsize,
+    pub cancel: AtomicBool,
+    /// The worker is through with it.
+    pub ended: Mutex<bool>,
+    /// It estimates energy, which analysis does not.
+    pub energy: bool,
+}
+
+impl AnalysisProgress {
+    pub fn end(&self) {
+        *self.ended.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    }
+
+    /// The job cannot end while this runs, so what it stops is never the next job.
+    pub fn unless_ended(&self, stop: impl FnOnce() -> Result<Value>) -> Result<Value> {
+        let ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+        if *ended { Ok(Value::Null) } else { stop() }
+    }
 }
 
 struct Inner {
@@ -378,6 +414,7 @@ struct Inner {
     table: super::table::Table,
     mixes: mixes::Mixes,
     sets: Sets,
+    energy: Energy,
     metadata: Rc<VecModel<EditorField>>,
     inspector_tags: Rc<VecModel<TagOption>>,
     form_tags: Rc<VecModel<TagOption>>,
@@ -421,6 +458,7 @@ impl Controller {
             table,
             mixes: mixes::Mixes::default(),
             sets: Sets::default(),
+            energy: Energy::default(),
             metadata: Rc::new(VecModel::default()),
             inspector_tags: Rc::new(VecModel::default()),
             form_tags: Rc::new(VecModel::default()),
@@ -539,6 +577,7 @@ impl Controller {
         super::table::bind(ui, &controller);
         super::drag::bind(ui, &controller);
         super::sets::bind(ui, &controller);
+        super::curve::bind(ui, &controller);
         let weak = Rc::downgrade(&controller.0);
         controller
             .0
@@ -587,6 +626,14 @@ impl Controller {
 
     pub(super) fn sets(&self) -> &Sets {
         &self.0.sets
+    }
+
+    pub(super) fn energy(&self) -> &Energy {
+        &self.0.energy
+    }
+
+    pub(super) fn analysis(&self) -> &Jobs {
+        &self.0.analysis
     }
 
     pub(super) fn jobs(&self) -> &Jobs {
@@ -913,7 +960,9 @@ impl Controller {
             let state = self.state().borrow();
             let manual = state.manual_analysis.as_ref().map(|job| {
                 let count = job.done.load(Ordering::Relaxed);
-                let status = if job.cancel.load(Ordering::Relaxed) {
+                let status = if job.energy {
+                    super::actions::estimate_progress(job)
+                } else if job.cancel.load(Ordering::Relaxed) {
                     format!("Stopping analysis · {count} of {} tracks", job.total)
                 } else {
                     format!("Analyzing · {count} of {} tracks", job.total)
@@ -944,10 +993,24 @@ impl Controller {
             if let Some(ui) = self.ui() {
                 ui.global::<Workspace>().set_activity_progress(frac);
             }
+            self.show_new_estimates();
         }
         self.schedule_analysis();
         self.schedule_table_specs();
         self.schedule_table_covers();
+    }
+
+    /// For what another worker than the library's has written. A refresh that is on its way may
+    /// have read the library before that, so one more follows it.
+    pub fn refresh_again(&self) {
+        let pending = {
+            let mut state = self.state().borrow_mut();
+            state.refresh_after = state.refresh_pending;
+            state.refresh_pending
+        };
+        if !pending {
+            self.refresh();
+        }
     }
 
     pub fn refresh(&self) {
@@ -973,14 +1036,18 @@ impl Controller {
                 Ok(value)
             },
             move |result| {
-                {
+                let again = {
                     let mut state = this.state().borrow_mut();
                     state.refresh_pending = false;
                     state.last_refresh = Instant::now();
-                }
+                    std::mem::take(&mut state.refresh_after)
+                };
                 match result {
                     Ok(snapshot) => this.receive_snapshot(snapshot, open_set.as_deref()),
                     Err(error) => this.notice(&format!("{error:#}"), true),
+                }
+                if again {
+                    this.refresh();
                 }
             },
         );
@@ -1017,6 +1084,7 @@ impl Controller {
         }
         state.catalog = catalog;
         state.tag_edits.snapshot();
+        self.energy().snapshot();
         state.revision += 1;
         state.analysis_candidates = analysis_candidates(&state);
         if state.view.starts_with("playlist:") && state.current_playlist().is_none() {
@@ -1749,6 +1817,8 @@ impl Controller {
         let Some(id) = id else {
             view.set_inspector_id("".into());
             view.set_inspector_dirty(false);
+            drop(state);
+            self.render_energy();
             return;
         };
         let track = state.catalog.track(&id).expect("existing track");
@@ -1865,6 +1935,7 @@ impl Controller {
             .collect::<Vec<_>>();
         view.set_markers(refill(view.get_markers(), markers));
         drop(state);
+        self.render_energy();
         if (changed || force) && view.get_inspector_open() && view.get_inspector_specs().is_empty()
         {
             self.load_cover(id);
@@ -1985,7 +2056,7 @@ impl Controller {
     }
 
     /// `done` learns whether the edit was saved, before the catalog is read again.
-    fn queue_edit(
+    pub(super) fn queue_edit(
         &self,
         action: &'static str,
         payload: Value,
@@ -2342,6 +2413,7 @@ impl Controller {
                         reanalyze: Vec::new(),
                         missing_key: false,
                         phrases,
+                        energy: false,
                     }),
                     Ok(value) if value["keyError"].is_string() => {
                         state.analysis_failures.push(AnalysisFailure {
@@ -2350,6 +2422,7 @@ impl Controller {
                             reanalyze: vec!["key".into()],
                             missing_key: true,
                             phrases: false,
+                            energy: false,
                         });
                     }
                     _ => {}
@@ -2412,6 +2485,8 @@ impl Controller {
             total: count,
             done: AtomicUsize::new(0),
             cancel: AtomicBool::new(false),
+            ended: Mutex::new(false),
+            energy: false,
         });
         state.manual_analysis = Some(Arc::clone(&progress));
         drop(state);
@@ -2465,6 +2540,7 @@ impl Controller {
                             reanalyze: again.clone(),
                             missing_key,
                             phrases: false,
+                            energy: false,
                         });
                     }
                     if state.analysis_failures.len() > 50 {
@@ -2487,7 +2563,8 @@ impl Controller {
             this.set_analysis_status(&status);
             this.publish_activity();
             this.notice(&status, error);
-            this.refresh();
+            this.refresh_again();
+            this.retry_estimates(progress.cancel.load(Ordering::Relaxed));
         });
         if let Err(error) = queued {
             self.state().borrow_mut().manual_analysis = None;
@@ -2502,6 +2579,12 @@ impl Controller {
         let mut state = self.state().borrow_mut();
         if let Some(job) = &state.manual_analysis {
             job.cancel.store(true, Ordering::Relaxed);
+            if job.energy {
+                let job = Arc::clone(job);
+                drop(state);
+                self.cancel_estimates(job);
+                return;
+            }
         }
         // Stopping analysis also pauses background auto-analysis (legacy parity: app.js:5169-5172).
         state.analysis_paused = true;
@@ -2543,14 +2626,22 @@ impl Controller {
             if rev_index >= len {
                 return;
             }
-            state.analysis_failures.remove(len - 1 - rev_index)
+            let index = len - 1 - rev_index;
+            if state.manual_analysis.is_some() && !state.analysis_failures[index].phrases {
+                drop(state);
+                self.notice(WAIT_TO_RETRY, false);
+                return;
+            }
+            state.analysis_failures.remove(index)
         };
         if failure.phrases {
             self.retry_phrase(failure.id);
             return;
         }
         self.publish_activity();
-        if failure.missing_key {
+        if failure.energy {
+            self.run_estimates(vec![failure.id], true);
+        } else if failure.missing_key {
             self.analyze_missing_keys(vec![failure.id]);
         } else {
             self.analyze_selection(vec![failure.id], failure.reanalyze);
@@ -2571,6 +2662,11 @@ impl Controller {
     pub fn retry_analysis(&self) {
         let failures = {
             let mut state = self.state().borrow_mut();
+            if state.manual_analysis.is_some() {
+                drop(state);
+                self.notice(WAIT_TO_RETRY, false);
+                return;
+            }
             let prev = std::mem::take(&mut state.analysis_failures);
             state.analysis_attempted.clear();
             state.analysis_candidates = analysis_candidates(&state);
@@ -2583,6 +2679,8 @@ impl Controller {
         for failure in failures {
             if failure.phrases {
                 self.retry_phrase(failure.id);
+            } else if failure.energy {
+                self.energy().retry_later(failure);
             } else {
                 retry_ids.push(failure.id);
             }
@@ -2590,6 +2688,7 @@ impl Controller {
         if !retry_ids.is_empty() {
             self.analyze_selection(retry_ids, Vec::new());
         }
+        self.retry_estimates(false);
     }
 
     pub fn drag_state(&self, active: bool) {
@@ -3072,6 +3171,32 @@ mod tests {
         }
         // A model made in Slint cannot be changed in place.
         assert_eq!(refill(ModelRc::default(), vec![1]).iter().collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn the_energy_filter_takes_a_range_and_what_is_missing() {
+        let levels = [
+            json!({"energyLevel": 3}),
+            json!({"energyLevel": 7}),
+            json!({"energyLevel": null}),
+            json!({}),
+        ];
+        let shown = |filters: Filters| levels.each_ref().map(|track| filters.includes(track));
+        let range = |energy_min, energy_max| Filters {
+            energy_min,
+            energy_max,
+            ..Default::default()
+        };
+        assert_eq!(shown(range(None, None)), [true; 4]);
+        assert_eq!(shown(range(Some(4), None)), [false, true, false, false]);
+        assert_eq!(shown(range(None, Some(3))), [true, false, false, false]);
+        assert_eq!(shown(range(Some(3), Some(7))), [true, true, false, false]);
+        assert_eq!(range(Some(3), Some(7)).count(), 2);
+        let missing = Filters {
+            missing: "energyLevel".into(),
+            ..Default::default()
+        };
+        assert_eq!(shown(missing), [false, false, true, true]);
     }
 
     #[test]

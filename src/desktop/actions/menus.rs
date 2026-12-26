@@ -95,6 +95,7 @@ fn track_menu(menu: TrackMenu<'_>) -> (Vec<MenuOption>, Vec<MenuOption>) {
     }
     items.push(item("Create set…", "create-set"));
     items.push(item("Tags…", "tag-selection"));
+    items.push(MenuOption { opens: true, ..item("Energy", "energy-menu") });
     items.push(if one {
         item("Details", "inspect")
     } else {
@@ -198,11 +199,14 @@ pub(super) fn bind(workspace: &Workspace<'_>, controller: &Controller) {
         step(&disabled, from, direction)
     });
     let this = controller.clone();
-    workspace.on_menu_opener(move || {
-        this.menu_rows(false)
-            .iter()
-            .position(|row| row.opens)
-            .map_or(-1, |index| index as i32)
+    workspace.on_open_sub_menu(move |index| {
+        let rows = match this.menu_rows(false).get(index.max(0) as usize) {
+            Some(row) if row.action == "energy-menu" => this.energy_menu(),
+            _ => this.state().borrow().menu_files.clone(),
+        };
+        if let Some(ui) = this.ui() {
+            ui.global::<Workspace>().set_menu_sub_items(model(rows));
+        }
     });
 }
 
@@ -224,7 +228,11 @@ impl Controller {
     ) {
         let Some(ui) = self.ui() else { return };
         let view = ui.global::<Workspace>();
-        self.state().borrow_mut().menu_target = target;
+        {
+            let mut state = self.state().borrow_mut();
+            state.menu_target = target;
+            state.menu_files.clone_from(&files);
+        }
         view.set_menu_title(title.into());
         view.set_menu_items(model(items));
         view.set_menu_sub_items(model(files));
@@ -462,6 +470,7 @@ impl Controller {
                 }
                 if list.is_some_and(|list| list["isFolder"] != true) {
                     items.push(section(item("Create set…", "set-from-playlist")));
+                    items.push(item("Energy, BPM and key…", "playlist-timeline"));
                 }
                 items.extend([
                     section(item("Compare or merge…", "compare")),
@@ -494,6 +503,7 @@ fn playlist_menu(folder: bool, manual: bool, favorite: bool) -> Vec<MenuOption> 
         let compare = item("Compare or merge…", "compare");
         items.push(if manual { compare } else { section(compare) });
         items.push(item("Create set…", "set-from-playlist"));
+        items.push(item("Energy, BPM and key…", "playlist-timeline"));
         items.push(without_shortcut(item("Export…", "workflow:export")));
     }
     items.push(section(item(
@@ -518,11 +528,11 @@ mod tests {
     #[test]
     fn one_track_gets_the_whole_menu() {
         let (items, files) = track_menu(TrackMenu { count: 1, view: "library", ..Default::default() });
-        assert_eq!(items.len(), 14);
+        assert_eq!(items.len(), 15);
         assert_eq!(items[0].label, "Play");
         assert_eq!(items.iter().filter(|item| item.section).count(), 3);
         assert!(items.iter().chain(&files).all(|item| !item.icon.is_empty() && !item.disabled));
-        assert!(find(&items, "file-menu").opens && find(&items, "delete-tracks").danger);
+        assert!(find(&items, "energy-menu").opens && find(&items, "file-menu").opens && find(&items, "delete-tracks").danger);
         assert!(!actions(&files).contains(&"relink"));
         assert!(!actions(&items).contains(&"add-to-set"));
         let (items, _) = track_menu(TrackMenu { count: 1, set_open: true, ..Default::default() });

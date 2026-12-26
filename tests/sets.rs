@@ -972,3 +972,680 @@ fn lists_many_sets_over_a_large_library() {
     println!("listSets: {:?}", started.elapsed());
     assert_eq!(sets.as_array().unwrap().len(), 500);
 }
+
+impl App {
+    fn energy(&self, id: &str, level: u8) {
+        self.database()
+            .execute(
+                "UPDATE tracks SET data = json_set(data, '$.energyManual', ?2) WHERE id = ?1",
+                params![id, level],
+            )
+            .unwrap();
+    }
+
+    fn update(&self, set: &Value, changes: Value) -> Value {
+        self.call("updateSet", json!({"id":set["id"], "changes":changes}))
+    }
+
+    /// Adds tracks named `id`, with a duration where one is given.
+    fn add(&self, tracks: &[(&str, Option<u32>)]) {
+        let tracks = tracks
+            .iter()
+            .map(|&(id, duration)| {
+                json!({"id":id, "path":self.path(&format!("{id}.wav")), "title":id,
+                    "duration":duration})
+            })
+            .collect();
+        self.import(tracks);
+    }
+}
+
+fn curve() -> Value {
+    json!({"shape":"custom", "low":20, "high":80,
+        "points":[{"at":0,"energy":20}, {"at":5000,"energy":80}, {"at":10000,"energy":40}]})
+}
+
+fn rows(timeline: &Value) -> &Vec<Value> {
+    timeline["rows"].as_array().unwrap()
+}
+
+fn column(timeline: &Value, field: &str) -> Vec<Value> {
+    rows(timeline)
+        .iter()
+        .map(|row| row[field].clone())
+        .collect()
+}
+
+fn points(curve: &Value) -> Vec<(u64, u64)> {
+    curve["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|point| {
+            (
+                point["at"].as_u64().unwrap(),
+                point["energy"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_curve_is_saved_named_undone_and_carried_along() {
+    let app = App::new();
+    let set = app.create(&["one", "two"]);
+    assert_eq!(set["curve"], Value::Null);
+    assert_eq!(
+        column(&set["timeline"], "target"),
+        [json!(null), json!(null)]
+    );
+    let stored = |id: &Value| -> String {
+        app.database()
+            .query_row("SELECT data FROM sets WHERE id = ?", [id.as_str()], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    // A set without a curve is stored as it always was.
+    assert!(!stored(&set["id"]).contains("curve"));
+
+    let shaped = app.update(&set, json!({"curve":curve()}));
+    assert_eq!(shaped["curve"], curve());
+    assert_eq!(shaped["undo"], "Set energy curve");
+    let same = app.update(&set, json!({"curve":curve()}));
+    assert_eq!(same["revision"], shaped["revision"]);
+    let cleared = app.update(&set, json!({"curve":null}));
+    assert_eq!(
+        (&cleared["curve"], &cleared["undo"]),
+        (&Value::Null, &json!("Clear energy curve"))
+    );
+    let undone = app.call("undoSet", json!({"id":set["id"]}));
+    assert_eq!(undone["curve"], curve());
+    assert_eq!(undone["redo"], "Clear energy curve");
+    let undone = app.call("undoSet", json!({"id":set["id"]}));
+    assert_eq!(undone["curve"], Value::Null);
+    let redone = app.call("redoSet", json!({"id":set["id"]}));
+    assert_eq!(redone["curve"], curve());
+    let both = app.update(&set, json!({"curve":null, "name":"Late"}));
+    assert_eq!(both["undo"], "Edit set details");
+    let both = app.call("undoSet", json!({"id":set["id"]}));
+
+    // A slot edit leaves the curve alone, and undoing it does too.
+    let edited = app.edit(&set, json!({"op":"insert", "trackIds":["three"]}));
+    assert_eq!(edited["curve"], curve());
+    app.call("undoSet", json!({"id":set["id"]}));
+
+    app.fails(
+        "updateSet",
+        json!({"id":set["id"], "changes":{"curve":null}, "expectedRevision":both["revision"]}),
+        "This set changed since it was opened. Try again on the current set.",
+    );
+    let copy = app.call("duplicateSet", json!({"id":set["id"]}));
+    assert_eq!(copy["curve"], curve());
+    app.call("deleteSet", json!({"id":copy["id"]}));
+    let restored = app.call("restoreDeletedSet", json!({"id":copy["id"]}));
+    assert_eq!(restored["curve"], curve());
+
+    for action in ["createSet", "createSetFromMatches"] {
+        let made = app.call(action, json!({"name":"New", "items":[], "curve":curve()}));
+        assert_eq!(made["curve"], curve(), "{action}");
+        assert_eq!(made["undo"], Value::Null);
+    }
+}
+
+#[test]
+fn rejects_curves_that_do_not_add_up() {
+    let app = App::new();
+    let set = app.create(&["one"]);
+    let wrong = |change: &dyn Fn(&mut Value)| {
+        let mut wrong = curve();
+        change(&mut wrong);
+        wrong
+    };
+    let range = "Energy range values are tenths from 10 to 100.";
+    let count = "A curve needs 2 to 64 points.";
+    let position = "Each point needs a position from 0 to 10000.";
+    let energy = "Each point needs an energy inside the curve's range.";
+    let order = "Curve points must be in order, each at its own position.";
+    let ends = "A curve needs a point at the start and at the end.";
+    for (curve, message) in [
+        (json!(5), "A curve needs a shape, a range and points."),
+        (
+            wrong(&|c| c["shape"] = json!("wavy")),
+            "Choose a curve shape.",
+        ),
+        (wrong(&|c| c["low"] = json!(9)), range),
+        (wrong(&|c| c["high"] = json!(101)), range),
+        (wrong(&|c| c["high"] = json!("80")), range),
+        (
+            wrong(&|c| c["low"] = json!(90)),
+            "The lowest energy cannot be above the highest.",
+        ),
+        (wrong(&|c| c["points"] = json!(null)), count),
+        (
+            wrong(&|c| c["points"] = json!([{"at":0, "energy":20}])),
+            count,
+        ),
+        (
+            wrong(&|c| c["points"] = json!(vec![c["points"][0].clone(); 65])),
+            count,
+        ),
+        (wrong(&|c| c["points"][1]["at"] = json!(10001)), position),
+        (wrong(&|c| c["points"][1]["at"] = json!(1.5)), position),
+        (wrong(&|c| c["points"][1]["energy"] = json!(81)), energy),
+        (wrong(&|c| c["points"][1]["energy"] = json!(19)), energy),
+        (wrong(&|c| c["points"][1]["at"] = json!(0)), order),
+        (wrong(&|c| c["points"][2]["at"] = json!(4000)), order),
+        (wrong(&|c| c["points"][0]["at"] = json!(1)), ends),
+        (wrong(&|c| c["points"][2]["at"] = json!(9999)), ends),
+    ] {
+        app.fails(
+            "updateSet",
+            json!({"id":set["id"], "changes":{"curve":curve}}),
+            message,
+        );
+        if curve.is_object() {
+            app.fails("createSet", json!({"name":"New", "curve":curve}), message);
+        }
+    }
+    assert_eq!(app.get(&set)["revision"], 1);
+}
+
+#[test]
+fn previews_shapes_and_drawings_without_saving() {
+    let app = App::new();
+    let preview = |payload: Value| app.call("previewSetCurve", payload);
+    for shape in [
+        "slowBuild",
+        "peaksAndValleys",
+        "dipAndClimb",
+        "opening",
+        "closing",
+    ] {
+        let curve = preview(json!({"shape":shape, "low":30, "high":90}));
+        assert_eq!(curve["shape"], shape);
+        let energies: Vec<_> = points(&curve).iter().map(|point| point.1).collect();
+        assert_eq!(
+            (energies.iter().min(), energies.iter().max()),
+            (Some(&30), Some(&90))
+        );
+        // What is previewed can be saved as it is.
+        app.call("createSet", json!({"name":shape, "curve":curve}));
+    }
+    let drawn = preview(
+        json!({"raw":[{"at":100.2, "energy":5}, {"at":9000, "energy":200}],
+        "low":30, "high":90}),
+    );
+    assert_eq!(drawn["shape"], "custom");
+    // The held start is within a tenth of the drawn line, so it is all one stretch.
+    assert_eq!(points(&drawn), [(0, 30), (9000, 90), (10000, 90)]);
+    for (payload, message) in [
+        (json!({"low":30, "high":90}), "Choose a curve shape."),
+        (
+            json!({"shape":"custom", "low":30, "high":90}),
+            "Choose a curve shape.",
+        ),
+        (
+            json!({"shape":"closing", "high":90}),
+            "Energy range values are tenths from 10 to 100.",
+        ),
+        (
+            json!({"raw":[], "low":30, "high":90}),
+            "Draw a curve first.",
+        ),
+        (
+            json!({"raw":1, "low":30, "high":90}),
+            "Raw points must be a list.",
+        ),
+    ] {
+        app.fails("previewSetCurve", payload, message);
+    }
+}
+
+#[test]
+fn generates_a_curve_from_anchors() {
+    let app = App::new();
+    app.add(&[
+        ("a", Some(100)),
+        ("b", Some(100)),
+        ("c", Some(100)),
+        ("d", Some(100)),
+        ("e", Some(100)),
+    ]);
+    for (id, level) in [("a", 2), ("b", 9), ("c", 5), ("d", 10), ("e", 4)] {
+        app.energy(id, level);
+    }
+    let set = app.call(
+        "createSet",
+        json!({"name":"Anchored", "overlapSeconds":0, "trackIds":["a","b","c","d","e"]}),
+    );
+    let id = |index: usize| slot(&set, index).clone();
+    let ask = |peaks: &[usize], levels: Value| {
+        let peaks: Vec<_> = peaks.iter().map(|&index| id(index)).collect();
+        json!({"id":set["id"], "low":10, "high":100, "levels":levels,
+            "anchors":{"opener":id(0), "closer":id(4), "peaks":peaks}})
+    };
+    let one = app.call("previewSetCurve", ask(&[2], json!(null)));
+    assert_eq!(one["shape"], "custom");
+    assert_eq!(
+        points(&one),
+        [(0, 20), (1000, 20), (5000, 50), (9000, 40), (10000, 40)]
+    );
+    let three = app.call("previewSetCurve", ask(&[3, 1, 2], json!(null)));
+    assert_eq!(
+        points(&three),
+        [
+            (0, 20),
+            (1000, 20),
+            (3000, 90),
+            (5000, 50),
+            (7000, 100),
+            (9000, 40),
+            (10000, 40)
+        ]
+    );
+    // A given level wins, and the range holds everything.
+    let mut payload = ask(&[1], json!({}));
+    payload["levels"][id(1).as_str().unwrap()] = json!(3);
+    payload["high"] = json!(35);
+    let given = app.call("previewSetCurve", payload);
+    assert_eq!(
+        points(&given),
+        [(0, 20), (1000, 20), (3000, 30), (9000, 35), (10000, 35)]
+    );
+    // Previewing saves nothing, and tracks changing later moves nothing.
+    assert_eq!(app.get(&set)["revision"], 1);
+    app.update(&set, json!({"curve":three}));
+    app.energy("b", 1);
+    assert_eq!(app.get(&set)["curve"], three);
+
+    for (peaks, message) in [
+        (&[][..], "Choose one to three peaks."),
+        (&[1, 2, 3, 1], "Choose one to three peaks."),
+        (&[1, 1], "Choose each peak once."),
+        (
+            &[0],
+            "Each peak must come between the opener and the closer.",
+        ),
+    ] {
+        app.fails("previewSetCurve", ask(peaks, json!(null)), message);
+    }
+    let mut backwards = ask(&[2], json!(null));
+    backwards["anchors"]["opener"] = id(4);
+    backwards["anchors"]["closer"] = id(0);
+    app.fails(
+        "previewSetCurve",
+        backwards,
+        "The opener must come before the closer.",
+    );
+    let mut gone = ask(&[2], json!(null));
+    gone["anchors"]["closer"] = json!("no");
+    app.fails(
+        "previewSetCurve",
+        gone,
+        "That slot is no longer in the set.",
+    );
+    let mut stale = ask(&[2], json!(null));
+    stale["expectedRevision"] = json!(1);
+    app.fails(
+        "previewSetCurve",
+        stale,
+        "This set changed since it was opened. Try again on the current set.",
+    );
+    // Another copy of the app changes the set. Neither request may go by the older one.
+    let opened = app.get(&set);
+    let other = Backend::open(&app.path("catalog.sqlite")).unwrap();
+    let change = json!({"id":set["id"], "changes":{"targetSeconds":900}});
+    let newer = other.run("updateSet", change).unwrap();
+    let message = "This set changed since it was opened. Try again on the current set.";
+    let mut stale = ask(&[2], json!(null));
+    stale["expectedRevision"] = opened["revision"].clone();
+    app.fails("previewSetCurve", stale, message);
+    let mut apply = json!({"id":set["id"], "changes":{"curve":one},
+        "expectedRevision":opened["revision"]});
+    app.fails("updateSet", apply.clone(), message);
+    assert_eq!(app.get(&set), newer);
+    apply["expectedRevision"] = newer["revision"].clone();
+    assert_eq!(app.call("updateSet", apply)["curve"], one);
+    app.update(&set, json!({"targetSeconds":null, "curve":three}));
+    let mut wrong = ask(&[2], json!({}));
+    wrong["levels"][id(2).as_str().unwrap()] = json!(11);
+    app.fails(
+        "previewSetCurve",
+        wrong,
+        "Energy levels are whole numbers from 1 to 10.",
+    );
+    // Both past a target that ends early.
+    app.update(&set, json!({"targetSeconds":100}));
+    app.fails(
+        "previewSetCurve",
+        ask(&[2], json!(null)),
+        "Two anchors fall at the same time, or both after the target length.",
+    );
+}
+
+#[test]
+fn anchors_name_the_tracks_without_a_level() {
+    let app = App::new();
+    let set = app.create(&["one", "two"]);
+    let set = app.edit(&set, json!({"op":"insert", "empty":1, "at":1}));
+    let mut payload = json!({"id":set["id"], "low":10, "high":100,
+        "anchors":{"opener":slot(&set, 0), "closer":slot(&set, 2), "peaks":[slot(&set, 1)]}});
+    app.energy("two", 6);
+    app.fails(
+        "previewSetCurve",
+        payload.clone(),
+        "Give an energy level for: Night Driver, slot 2.",
+    );
+    payload["levels"] = json!({});
+    payload["levels"][slot(&set, 0).as_str().unwrap()] = json!(3);
+    payload["levels"][slot(&set, 1).as_str().unwrap()] = json!(8);
+    let curve = app.call("previewSetCurve", payload);
+    let energies: Vec<_> = points(&curve).iter().map(|point| point.1).collect();
+    assert_eq!(energies, [30, 30, 80, 60, 60]);
+}
+
+#[test]
+fn the_timeline_places_slots_as_the_estimate_counts_them() {
+    let app = App::new();
+    app.add(&[("short", Some(20)), ("untimed", None)]);
+    app.energy("one", 7);
+    let set = app.create(&["one", "untimed", "short", "two", "four"]);
+    let set = app.edit(&set, json!({"op":"insert", "empty":1, "at":1}));
+    app.call("deleteTracks", json!({"ids":["four"]}));
+    let set = app.get(&set);
+    let timeline = &set["timeline"];
+    assert_eq!(set["estimatedSeconds"], 540);
+    assert_eq!(
+        (&timeline["totalSeconds"], &timeline["lengthSeconds"]),
+        (&json!(540.0), &json!(540.0))
+    );
+    assert_eq!(set["unknownDurations"], 2);
+    // one 0–300, then twenty seconds overlapping by ten, then two by ten again.
+    let seconds = |field| {
+        column(timeline, field)
+            .iter()
+            .map(|value| value.as_f64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(seconds("start"), [0., 268., 268., 290., 300., 508.]);
+    assert_eq!(seconds("end"), [300., 268., 268., 310., 540., 508.]);
+    assert_eq!(
+        column(timeline, "timed"),
+        [true, false, false, true, true, false]
+    );
+    assert_eq!(seconds("middle")[0], 150. / 540.);
+    assert_eq!(
+        column(timeline, "slotId"),
+        set["slots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|slot| slot["id"].clone())
+            .collect::<Vec<_>>()
+    );
+    let first = &timeline["rows"][0];
+    assert_eq!(
+        (&first["energyLevel"], &first["energySource"]),
+        (&json!(7), &json!("manual"))
+    );
+    assert_eq!(
+        (&first["bpm"], &first["key"], &first["title"]),
+        (&json!(124.0), &json!("8A"), &json!("Night Driver"))
+    );
+    let gone = &timeline["rows"][5];
+    assert_eq!(
+        (&gone["inLibrary"], &gone["title"], &gone["bpm"]),
+        (&json!(false), &json!("Slow Dance"), &json!(null))
+    );
+    assert_eq!(timeline["rows"][1]["energyLevel"], Value::Null);
+    assert_eq!(
+        app.call("energyTimeline", json!({"setId":set["id"]})),
+        *timeline
+    );
+
+    // A target length is what the curve is stretched over; past it the last value holds.
+    let set = app.update(&set, json!({"curve":curve(), "targetSeconds":300}));
+    let timeline = &set["timeline"];
+    assert_eq!(
+        (&timeline["totalSeconds"], &timeline["lengthSeconds"]),
+        (&json!(540.0), &json!(300.0))
+    );
+    assert_eq!(timeline["rows"][0]["middle"], 0.5);
+    assert_eq!(timeline["rows"][0]["target"], 80.0);
+    assert_eq!(timeline["rows"][4]["target"], 40.0);
+
+    // With no duration known, rows are spaced evenly.
+    let set = app.create(&["untimed"]);
+    let set = app.edit(&set, json!({"op":"insert", "empty":1}));
+    let set = app.update(&set, json!({"curve":curve()}));
+    assert_eq!(column(&set["timeline"], "middle"), [0.25, 0.75]);
+    assert_eq!(column(&set["timeline"], "target"), [50.0, 60.0]);
+    assert_eq!(set["estimatedSeconds"], 0);
+    let empty = app.call("createSet", json!({"name":"Empty"}));
+    assert_eq!(
+        empty["timeline"],
+        json!({"totalSeconds":0.0, "lengthSeconds":0.0, "rows":[]})
+    );
+}
+
+#[test]
+fn playlists_and_track_lists_have_timelines_without_overlap() {
+    let app = App::new();
+    app.energy("two", 4);
+    let playlist = app.call(
+        "createPlaylist",
+        json!({"name":"List", "trackIds":["one", "two"]}),
+    );
+    let timeline = app.call("energyTimeline", json!({"playlistId":playlist["id"]}));
+    assert_eq!(column(&timeline, "start"), [0.0, 300.0]);
+    assert_eq!(column(&timeline, "end"), [300.0, 540.0]);
+    assert_eq!(column(&timeline, "energyLevel"), [json!(null), json!(4)]);
+    assert_eq!(column(&timeline, "slotId"), [json!(null), json!(null)]);
+    assert_eq!(column(&timeline, "target"), [json!(null), json!(null)]);
+
+    let smart = app.call(
+        "createPlaylist",
+        json!({"name":"Smart", "smartRules":[{"field":"bpm", "operator":"gt", "value":125}]}),
+    );
+    let timeline = app.call("energyTimeline", json!({"playlistId":smart["id"]}));
+    assert_eq!(column(&timeline, "trackId"), ["three", "four"]);
+
+    let listed = app.call("energyTimeline", json!({"trackIds":["four", "no", "four"]}));
+    assert_eq!(column(&listed, "trackId"), ["four", "no", "four"]);
+    assert_eq!(column(&listed, "inLibrary"), [true, false, true]);
+    assert_eq!(listed["totalSeconds"], 200.0);
+
+    let one = "Choose one playlist, set, list of tracks or session.";
+    app.fails("energyTimeline", json!({}), one);
+    app.fails("energyTimeline", json!({"setId":"a", "trackIds":[]}), one);
+    app.fails(
+        "energyTimeline",
+        json!({"playlistId":"no"}),
+        "Playlist no longer exists.",
+    );
+    app.fails(
+        "energyTimeline",
+        json!({"setId":"no"}),
+        "Set no longer exists.",
+    );
+}
+
+#[test]
+fn past_sessions_are_cut_from_start_times() {
+    let app = App::new();
+    app.add(&[("untimed", None)]);
+    assert_eq!(app.call("listSessions", json!({})), json!([]));
+    let play = |id: &str, seconds: i64| {
+        app.database()
+            .execute(
+                "INSERT INTO play_events (track_id, started_at) VALUES (?, ?)",
+                params![id, seconds * 1000],
+            )
+            .unwrap();
+    };
+    play("one", 1000);
+    // Skipped on after a minute, then a pause long after the second track ended.
+    play("two", 1060);
+    play("untimed", 1600);
+    play("four", 1700);
+    // More than half an hour later.
+    play("three", 3501);
+    let sessions = app.call("listSessions", json!({}));
+    assert_eq!(
+        sessions,
+        json!([
+            {"sessionId":"5", "startedAt":3501000, "lastStartedAt":3501000, "trackCount":1},
+            {"sessionId":"1", "startedAt":1000000, "lastStartedAt":1700000, "trackCount":4},
+        ])
+    );
+    app.call("deleteTracks", json!({"ids":["four"]}));
+    let timeline = app.call("energyTimeline", json!({"sessionId":"1"}));
+    assert_eq!(column(&timeline, "start"), [0.0, 60.0, 600.0, 700.0]);
+    assert_eq!(column(&timeline, "end"), [60.0, 300.0, 700.0, 700.0]);
+    assert_eq!(column(&timeline, "timed"), [true, true, false, false]);
+    assert_eq!(column(&timeline, "playedAt")[1], 1060000);
+    assert_eq!(column(&timeline, "inLibrary")[3], false);
+    assert_eq!(timeline["totalSeconds"], 700.0);
+    app.fails(
+        "energyTimeline",
+        json!({"sessionId":"2"}),
+        "That session is no longer in the history.",
+    );
+}
+
+#[test]
+fn backups_carry_curves_and_refuse_damaged_ones() {
+    let app = App::new();
+    let plain = app.create(&["one"]);
+    let shaped = app.create(&["two"]);
+    app.update(&shaped, json!({"curve":curve()}));
+    let backup = app.path("backup.sqlite");
+    app.call("backup", json!({"path":backup}));
+    app.update(&shaped, json!({"curve":null}));
+    app.call("restore", json!({"path":backup}));
+    assert_eq!(app.get(&shaped)["curve"], curve());
+    assert_eq!(app.get(&plain)["curve"], Value::Null);
+
+    let damaged = app.path("damaged.sqlite");
+    fs::copy(&backup, &damaged).unwrap();
+    Connection::open(&damaged)
+        .unwrap()
+        .execute(
+            "UPDATE sets SET data = json_set(data, '$.curve.points[0].at', 3) WHERE id = ?",
+            [shaped["id"].as_str()],
+        )
+        .unwrap();
+    app.fails(
+        "restore",
+        json!({"path":damaged}),
+        "The backup contains invalid sets.: A curve needs a point at the start and at the end.",
+    );
+    assert_eq!(app.get(&shaped)["curve"], curve());
+}
+
+#[test]
+fn undo_steps_written_before_curves_still_apply() {
+    let app = App::new();
+    let set = app.create(&["one"]);
+    app.update(&set, json!({"name":"Renamed"}));
+    let old: i64 = app
+        .database()
+        .query_row(
+            "SELECT COUNT(*) FROM set_history
+             WHERE instr(before, 'curve') = 0 AND instr(after, 'curve') = 0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(old, 1);
+    let undone = app.call("undoSet", json!({"id":set["id"]}));
+    assert_eq!(
+        (&undone["name"], &undone["curve"]),
+        (&json!("Friday"), &Value::Null)
+    );
+}
+
+/// Estimates cost more to read than levels the user set: each one looks at its file.
+#[test]
+#[ignore = "timing on a large set"]
+fn times_a_set_of_a_thousand_estimated_tracks() {
+    let app = App::new();
+    let ids: Vec<_> = (0..1000).map(|index| format!("t{index}")).collect();
+    let tracks: Vec<_> = ids.iter().map(|id| (id.as_str(), Some(300))).collect();
+    app.add(&tracks);
+    let mut db = app.database();
+    let write = db.transaction().unwrap();
+    for id in &ids {
+        let path: String = write
+            .query_row("SELECT path FROM tracks WHERE id = ?", [id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        fs::write(&path, id).unwrap();
+        let signature: Vec<u8> = openlib::library::file_signature(std::path::Path::new(&path))
+            .unwrap()
+            .iter()
+            .flat_map(|part| part.to_le_bytes())
+            .collect();
+        write
+            .execute(
+                "INSERT INTO energy_estimates VALUES (?, ?, ?, 1, 0.475, NULL, '{}', 300.0)",
+                (id, &path, signature),
+            )
+            .unwrap();
+    }
+    write.commit().unwrap();
+    let set = app.call("createSet", json!({"name":"Big", "trackIds":ids}));
+    assert_eq!(rows(&set["timeline"])[999]["energySource"], "estimate");
+    let mut times: Vec<_> = (0..21)
+        .map(|index| {
+            let started = std::time::Instant::now();
+            app.update(&set, json!({"name":format!("Name {index}")}));
+            started.elapsed()
+        })
+        .collect();
+    times.sort_unstable();
+    println!("rename: median {:?}, slowest {:?}", times[10], times[20]);
+}
+
+/// `cargo test --release --test sets -- --ignored --nocapture`
+#[test]
+#[ignore = "timing on a large set"]
+fn times_a_set_of_five_hundred_slots() {
+    let app = App::new();
+    let ids: Vec<_> = (0..500).map(|index| format!("t{index}")).collect();
+    let tracks: Vec<_> = ids.iter().map(|id| (id.as_str(), Some(300))).collect();
+    app.add(&tracks);
+    for id in &ids {
+        app.energy(id, 5);
+    }
+    let set = app.call("createSet", json!({"name":"Big", "trackIds":ids}));
+    let raw: Vec<_> = (0..10_000)
+        .map(|at| json!({"at":at, "energy":10 + (at * 37) % 91}))
+        .collect();
+    let timed = |name: &str, action: &str, payload: Value| {
+        let started = std::time::Instant::now();
+        let result = app.call(action, payload);
+        println!("{name}: {:?}", started.elapsed());
+        result
+    };
+    let curve = timed(
+        "freehand",
+        "previewSetCurve",
+        json!({"raw":raw, "low":10, "high":100}),
+    );
+    timed(
+        "updateSet",
+        "updateSet",
+        json!({"id":set["id"], "changes":{"curve":curve}}),
+    );
+    let set = timed("getSet", "getSet", json!({"id":set["id"]}));
+    timed(
+        "anchors",
+        "previewSetCurve",
+        json!({"id":set["id"], "low":10, "high":100, "anchors":{
+            "opener":slot(&set, 0), "closer":slot(&set, 499), "peaks":[slot(&set, 250)]}}),
+    );
+    assert_eq!(rows(&set["timeline"]).len(), 500);
+}

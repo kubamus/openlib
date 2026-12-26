@@ -227,7 +227,7 @@ impl Library {
             let mut conflicts = Vec::new();
             for (path, values) in tracks {
                 let old = by_path(db, &path)?;
-                let track = if let Some(old) = &old {
+                let mut track = if let Some(old) = &old {
                     let (updates, fields) = if import_source.is_some() {
                         interchange_track_changes(old, values, &mut vocab, preserve_conflicts)?
                     } else {
@@ -243,6 +243,12 @@ impl Library {
                 } else {
                     new_track(&path, values, &mut vocab)?
                 };
+                // A reference needs an estimate, which files do not carry.
+                if old.as_ref().is_none_or(|old| old["energyReference"] != true)
+                    && let Some(track) = track.as_object_mut()
+                {
+                    track.remove("energyReference");
+                }
                 let recorded = record(db, &mut changes, Tracks, old.as_ref(), Some(&track))?;
                 inserted += usize::from(old.is_none());
                 updated += usize::from(old.is_some() && recorded);

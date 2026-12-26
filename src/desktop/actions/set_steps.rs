@@ -3,6 +3,8 @@
 
 use std::{
     cell::{Cell, RefCell},
+    rc::Rc,
+    sync::mpsc::{Sender, channel},
     time::{Duration, Instant},
 };
 
@@ -16,25 +18,26 @@ use slint::{
 use super::super::{
     Focus, Sets, Workflows,
     focus::{find, voice},
+    jobs::Jobs,
 };
 use super::{Controller, MainWindow, Workspace, array, keys::send, string};
 
-const COMMAND: &[Key] = &[Key::Control];
-const SHIFT: &[Key] = &[Key::Shift];
-const OPTION: &[Key] = &[Key::Alt];
+pub(super) const COMMAND: &[Key] = &[Key::Control];
+pub(super) const SHIFT: &[Key] = &[Key::Shift];
+pub(super) const OPTION: &[Key] = &[Key::Alt];
 
-type Act = Box<dyn Fn(&Stage) -> Result<()>>;
-type Check = Box<dyn Fn(&Stage) -> bool>;
+pub(super) type Act = Box<dyn Fn(&Stage) -> Result<()>>;
+pub(super) type Check = Box<dyn Fn(&Stage) -> bool>;
 
 /// What the steps work with.
-struct Stage {
-    controller: Controller,
+pub(super) struct Stage {
+    pub(super) controller: Controller,
     ui: slint::Weak<MainWindow>,
-    backend: openlib::Backend,
+    pub(super) backend: openlib::Backend,
     /// The panel lies over the table.
-    narrow: bool,
+    pub(super) narrow: bool,
     /// Something to compare with in a later step.
-    kept: RefCell<Vec<String>>,
+    pub(super) kept: RefCell<Vec<String>>,
 }
 
 pub(super) struct SetSteps {
@@ -45,7 +48,7 @@ pub(super) struct SetSteps {
 }
 
 impl Stage {
-    fn ui(&self) -> MainWindow {
+    pub(super) fn ui(&self) -> MainWindow {
         self.ui.unwrap()
     }
 
@@ -62,7 +65,7 @@ impl Stage {
     }
 
     /// The set with this name as the library has it, open or not.
-    fn saved(&self, name: &str) -> Value {
+    pub(super) fn saved(&self, name: &str) -> Value {
         let list = self.backend.run("listSets", json!({})).unwrap_or_default();
         let set = array(&list).iter().find(|set| set["name"] == name);
         let id = set.map_or(Value::Null, |set| set["id"].clone());
@@ -97,7 +100,7 @@ impl Stage {
     }
 
     /// The panel shows what the library has, and nothing is on its way.
-    fn settled(&self) -> bool {
+    pub(super) fn settled(&self) -> bool {
         self.controller.sets().idle()
             && self
                 .controller
@@ -106,15 +109,15 @@ impl Stage {
                 .is_some_and(|set| set["revision"] == self.set()["revision"])
     }
 
-    fn keep(&self, values: Vec<String>) {
+    pub(super) fn keep(&self, values: Vec<String>) {
         self.kept.replace(values);
     }
 
-    fn notice(&self) -> String {
+    pub(super) fn notice(&self) -> String {
         self.ui().global::<Workspace>().get_notice().into()
     }
 
-    fn command(&self, command: &str) {
+    pub(super) fn command(&self, command: &str) {
         self.ui()
             .global::<Workspace>()
             .invoke_command(command.into());
@@ -142,21 +145,21 @@ impl Stage {
     }
 
     /// What a slot is called, with everything that is read for it.
-    fn slot(&self, index: usize) -> String {
+    pub(super) fn slot(&self, index: usize) -> String {
         let slot = self.ui().global::<Sets>().get_slots().row_data(index);
         slot.unwrap_or_default().spoken.into()
     }
 
-    fn press(&self, modifiers: &[Key], key: Key) -> Result<()> {
+    pub(super) fn press(&self, modifiers: &[Key], key: Key) -> Result<()> {
         send(&self.ui(), modifiers, &key.into())
     }
 
-    fn letter(&self, modifiers: &[Key], letter: &str) -> Result<()> {
+    pub(super) fn letter(&self, modifiers: &[Key], letter: &str) -> Result<()> {
         send(&self.ui(), modifiers, &SharedString::from(letter))
     }
 
     /// A place in the control with this name, as parts of its size.
-    fn at(&self, name: &str, (x, y): (f32, f32)) -> Result<LogicalPosition> {
+    pub(super) fn at(&self, name: &str, (x, y): (f32, f32)) -> Result<LogicalPosition> {
         let (_, [left, top, width, height]) =
             find(&self.ui(), name).with_context(|| format!("Nothing is called “{name}”."))?;
         Ok(LogicalPosition::new(left + width * x, top + height * y))
@@ -167,22 +170,22 @@ impl Stage {
         Ok(())
     }
 
-    fn point(&self, position: LogicalPosition) -> Result<()> {
+    pub(super) fn point(&self, position: LogicalPosition) -> Result<()> {
         self.event(WindowEvent::PointerMoved { position })
     }
 
-    fn click(&self, name: &str) -> Result<()> {
+    pub(super) fn click(&self, name: &str) -> Result<()> {
         self.click_at(self.at(name, (0.5, 0.6))?)
     }
 
-    fn click_at(&self, position: LogicalPosition) -> Result<()> {
+    pub(super) fn click_at(&self, position: LogicalPosition) -> Result<()> {
         let button = PointerEventButton::Left;
         self.point(position)?;
         self.event(WindowEvent::PointerPressed { position, button })?;
         self.event(WindowEvent::PointerReleased { position, button })
     }
 
-    fn grab(&self, position: LogicalPosition) -> Result<()> {
+    pub(super) fn grab(&self, position: LogicalPosition) -> Result<()> {
         self.point(position)?;
         let button = PointerEventButton::Left;
         self.event(WindowEvent::PointerPressed { position, button })?;
@@ -195,7 +198,7 @@ impl Stage {
         Ok(())
     }
 
-    fn release(&self, position: LogicalPosition) -> Result<()> {
+    pub(super) fn release(&self, position: LogicalPosition) -> Result<()> {
         // Twice: what is under the pointer is only known after the first.
         self.point(position)?;
         self.point(LogicalPosition::new(position.x + 1.0, position.y))?;
@@ -205,7 +208,7 @@ impl Stage {
         })
     }
 
-    fn choose(&self, action: &str) -> Result<()> {
+    pub(super) fn choose(&self, action: &str) -> Result<()> {
         let ui = self.ui();
         let view = ui.global::<Workspace>();
         let index = view
@@ -217,7 +220,7 @@ impl Stage {
         Ok(())
     }
 
-    fn picture(&self, variable: &str) -> Result<()> {
+    pub(super) fn picture(&self, variable: &str) -> Result<()> {
         if let Some(path) = std::env::var_os(variable) {
             let pixels = self.ui().window().take_snapshot()?;
             image::save_buffer(
@@ -239,7 +242,28 @@ fn titles(set: &Value) -> Vec<String> {
         .collect()
 }
 
-fn step(
+/// Keeps a worker busy until this is dropped.
+pub(super) fn hold(jobs: &Jobs) -> Result<Sender<()>> {
+    let (gate, held) = channel::<()>();
+    jobs.submit(
+        move |_| {
+            let _ = held.recv_timeout(Duration::from_secs(30));
+            Ok(Value::Null)
+        },
+        |_| {},
+    )?;
+    Ok(gate)
+}
+
+/// Turns true when the worker is through with everything that was asked of it before.
+pub(super) fn through(jobs: &Jobs) -> Result<Rc<Cell<bool>>> {
+    let done = Rc::new(Cell::new(false));
+    let flag = done.clone();
+    jobs.submit(|_| Ok(Value::Null), move |_| flag.set(true))?;
+    Ok(done)
+}
+
+pub(super) fn step(
     name: &'static str,
     act: impl Fn(&Stage) -> Result<()> + 'static,
     check: impl Fn(&Stage) -> bool + 'static,
@@ -265,7 +289,7 @@ impl SetSteps {
                 narrow: asked.unwrap_or(width) < 1100.0,
                 kept: RefCell::default(),
             },
-            steps: steps(),
+            steps: all_steps(),
             at: 0,
             since: Cell::new(None),
         }
@@ -316,6 +340,16 @@ fn on_slot(stage: &Stage, index: i32, words: &str) -> bool {
         && now.role == "list-item"
         && now.path.iter().any(|name| name.starts_with("Slots of"))
         && now.label.contains(words)
+}
+
+/// The last two close the library, so the curves and the columns come before them.
+fn all_steps() -> Vec<(&'static str, Act, Check)> {
+    let mut steps = steps();
+    let quitting = steps.len() - 2;
+    let mut inside = super::curve_steps::steps();
+    inside.extend(super::column_steps::steps());
+    steps.splice(quitting..quitting, inside);
+    steps
 }
 
 fn steps() -> Vec<(&'static str, Act, Check)> {
@@ -1037,7 +1071,7 @@ fn steps() -> Vec<(&'static str, Act, Check)> {
             |stage| {
                 let ui = stage.ui();
                 ui.global::<Workspace>().get_menu_title() == "Friday"
-                    && ui.global::<Workspace>().get_menu_items().row_count() == 5
+                    && ui.global::<Workspace>().get_menu_items().row_count() == 7
             },
         ),
         step(
@@ -1359,7 +1393,11 @@ fn steps() -> Vec<(&'static str, Act, Check)> {
                 stage.controller.add_to_set(vec![id; 30]);
                 Ok(())
             },
-            |stage| stage.settled() && stage.titles().len() > 30,
+            |stage| {
+                let count = stage.titles().len();
+                // The list scrolls to the last one a moment after the library has answered.
+                stage.settled() && count > 30 && find(&stage.ui(), &stage.slot(count - 1)).is_some()
+            },
         ),
         step(
             "its first slot",

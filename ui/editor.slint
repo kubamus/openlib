@@ -4,6 +4,7 @@ import { InspectorTags, FormTags, TagManager } from "tag-grid.slint";
 import { Workspace, EditorField } from "workspace-data.slint";
 import { CommandPalette, ShortcutList } from "command-palette.slint";
 import { Focus, FocusTrap } from "focus.slint";
+import { EnergyControl } from "energy.slint";
 
 component Field inherits VerticalLayout {
     in property <EditorField> field;
@@ -76,11 +77,7 @@ export component Inspector inherits Rectangle {
     property <bool> preparation <=> Workspace.inspector-preparation;
     property <bool> changed-track: Workspace.inspector-id != "";
     private property <string> rating-meaning:
-        Workspace.inspector-rating == 1 ? "1 / 5 · Chill" :
-        Workspace.inspector-rating == 2 ? "2 / 5 · Warmup" :
-        Workspace.inspector-rating == 3 ? "3 / 5 · Groove" :
-        Workspace.inspector-rating == 4 ? "4 / 5 · High Energy" :
-        Workspace.inspector-rating == 5 ? "5 / 5 · Peak" : "Unrated";
+        Workspace.inspector-rating > 0 ? Workspace.inspector-rating + " / 5" : "Unrated";
     width: 280px;
 
     FocusScope {
@@ -224,6 +221,8 @@ export component Inspector inherits Rectangle {
                                     }
                                 }
                             }
+
+                            EnergyControl { }
 
                             InspectorTags { }
 

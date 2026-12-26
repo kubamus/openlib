@@ -92,7 +92,17 @@ pub(super) fn probe(path: &Path, metadata: &mut Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn convert(path: &Path, output: &Path, seconds: u32) -> Result<()> {
+/// Channels and sample rate.
+pub(super) type Format = [&'static str; 2];
+pub(super) const NARROW: Format = ["1", "11025"];
+pub(super) const WIDE: Format = ["2", "22050"];
+
+pub(super) fn convert(
+    path: &Path,
+    output: &Path,
+    seconds: u32,
+    [channels, rate]: Format,
+) -> Result<()> {
     let executable = tool("ffmpeg")
         .context("This audio codec needs FFmpeg for analysis. Install it and try again.")?;
     run(
@@ -101,7 +111,7 @@ pub(super) fn convert(path: &Path, output: &Path, seconds: u32) -> Result<()> {
             .arg(path)
             .args(["-map", "0:a:0", "-vn", "-t"])
             .arg(seconds.to_string())
-            .args(["-ac", "1", "-ar", "11025", "-c:a", "pcm_s16le", "-f", "wav"])
+            .args(["-ac", channels, "-ar", rate, "-c:a", "pcm_s16le", "-f", "wav"])
             .arg(output)
             .stdout(Stdio::null()),
         Duration::from_secs(120),

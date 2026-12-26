@@ -85,6 +85,8 @@ impl Controller {
                     "★★★★★ (5)",
                 ]),
             ));
+            keys.push("energyManual");
+            inputs.push(super::energy::bulk_field());
         }
         let held: Vec<Vec<String>> = targets
             .iter()
@@ -176,6 +178,12 @@ impl Controller {
         for &key in &bulk.fields {
             let value = form.value(index);
             index += 1;
+            if key == "energyManual" {
+                if let Some(change) = super::energy::bulk_change(value) {
+                    fields.insert(key.into(), change);
+                }
+                continue;
+            }
             let clear = if key == "rating" {
                 value == "Clear rating"
             } else if key == "title" {

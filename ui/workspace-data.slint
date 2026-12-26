@@ -30,6 +30,10 @@ export struct TrackRow {
     audio-specs: string,
     cover: image,
     has-cover: bool,
+    // "7", or "~7" when it is an estimate.
+    energy: string,
+    energy-level: int,
+    energy-estimated: bool,
 }
 
 export struct MixRow {
@@ -111,6 +115,9 @@ export struct MenuOption {
     heading: string,
     // Opens `menu-sub-items` beside the menu instead of doing something.
     opens: bool,
+    // One of several choices, and whether it is the current one.
+    checkable: bool,
+    checked: bool,
 }
 
 // A tag as a switch. 0 is off, 1 is on for some of the tracks, 2 is on.
@@ -262,8 +269,8 @@ export global Workspace {
     callback choose-sub-option(int);
     // The next row that can be chosen, from a row and a direction. True for the submenu.
     pure callback menu-step(bool, int, int) -> int;
-    // The row that opens the submenu.
-    pure callback menu-opener() -> int;
+    // Fills the submenu with what the row at this place opens.
+    callback open-sub-menu(int);
     // What was right-clicked: "track" and "queue" use the index, "playlist" and "mix" the id,
     // "pad" the index as its slot.
     callback open-context-menu(string, string, int, length, length);

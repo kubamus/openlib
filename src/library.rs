@@ -1,6 +1,7 @@
 mod backup;
 mod beat_cache;
 mod edits;
+mod energy;
 mod imports;
 mod phrases;
 mod sets;
@@ -81,6 +82,7 @@ PRAGMA user_version = 1;
 pub struct Library {
     pub db_path: PathBuf,
     analysis_generation: Arc<AtomicU64>,
+    energy_cancelled: Arc<AtomicU64>,
 }
 
 #[derive(Clone, Copy)]
@@ -115,6 +117,7 @@ impl Library {
         let library = Self {
             db_path,
             analysis_generation: Arc::default(),
+            energy_cancelled: Arc::default(),
         };
         let db = library.connect()?;
         let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -126,6 +129,7 @@ impl Library {
         library.transaction(true, |db| {
             db.execute_batch(SCHEMA)?;
             db.execute_batch(sets::SCHEMA)?;
+            db.execute_batch(energy::SCHEMA)?;
             migrate_energy(db)?;
             Ok(())
         })?;
@@ -453,6 +457,7 @@ impl Library {
                 phrases::dispatch(self, action, payload, crate::audio::phrases::ALGORITHM)
             }
             action if sets::ACTIONS.contains(&action) => sets::dispatch(self, action, payload),
+            action if energy::ACTIONS.contains(&action) => energy::dispatch(self, action, payload),
             "importFiles" => self.import_files(payload, None),
             "importLibraryData" => self.import_library(payload),
             "importTagsJson" | "previewTagsJson" => {
@@ -522,7 +527,7 @@ impl Library {
             }
             "commitFileMove" => self.transaction(true, |db| edits::commit_file_move(db, payload)),
             "reviewIncoming" => self.transaction(true, |db| edits::review_incoming(db, payload)),
-            "undo" => self.transaction(true, edits::undo),
+            "undo" => self.transaction(true, |db| edits::undo(db, payload)),
             "createPlaylist" | "updatePlaylist" | "updateRegularPlaylist" | "deletePlaylist" => {
                 self.transaction(true, |db| edits::edit_playlist(db, action, payload))
             }
@@ -835,11 +840,7 @@ fn load_tracks(
         }
         result.push(track);
     }
-    if result.len() < 128 {
-        Ok(result.into_iter().map(public_track).collect())
-    } else {
-        Ok(result.into_par_iter().map(public_track).collect())
-    }
+    energy::publish(db, result)
 }
 
 fn track_overviews(db: &Connection, payload: &Value) -> Result<Value> {

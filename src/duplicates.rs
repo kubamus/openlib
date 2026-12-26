@@ -34,6 +34,14 @@ pub(crate) fn merge_metadata(keeper: &Value, discarded: &[Value], copy_timing: b
     {
         result["rating"] = rating.clone();
     }
+    if keeper["energyManual"].is_null()
+        && let Some(level) = discarded
+            .iter()
+            .map(|track| &track["energyManual"])
+            .find(|level| !level.is_null())
+    {
+        result["energyManual"] = level.clone();
+    }
     if copy_timing {
         for field in ["cues", "grid"] {
             if result[field].as_array().is_none_or(Vec::is_empty)

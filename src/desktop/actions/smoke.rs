@@ -1,4 +1,5 @@
 use super::keys::Keys;
+use super::energy_steps::EnergySteps;
 use super::set_steps::SetSteps;
 use super::{Controller, Deck, MainWindow, SpectrogramState, Workflows, Workspace};
 use anyhow::{Context, Result, ensure};
@@ -28,6 +29,7 @@ pub(in crate::desktop) fn run_smoke(
     let pace = Rc::downgrade(&timer);
     let keys = RefCell::new(Keys::new());
     let set_steps = RefCell::new(SetSteps::new(controller.clone(), ui, backend.clone()));
+    let energy_steps = RefCell::new(EnergySteps::new(controller.clone(), ui, backend.clone()));
     let weak = ui.as_weak();
     let phase = Cell::new(0);
     let started = Instant::now();
@@ -627,7 +629,12 @@ pub(in crate::desktop) fn run_smoke(
                         phase.set(25);
                     }
                 }
-                25 => return set_steps.borrow_mut().tick(),
+                25 => {
+                    if energy_steps.borrow_mut().tick()? {
+                        phase.set(26);
+                    }
+                }
+                26 => return set_steps.borrow_mut().tick(),
                 _ => {}
             }
             Ok(false)

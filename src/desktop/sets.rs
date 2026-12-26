@@ -18,6 +18,7 @@ use slint::{ComponentHandle, DataTransfer, Model, VecModel};
 
 use super::{
     MainWindow, SetRow, SetSlot, Sets as SetsView, Workspace,
+    curve::{Curves, Plans},
     drag::{dragged_ids, is_track_drag},
     workspace::{Controller, array, fold, make_row, string},
 };
@@ -66,6 +67,8 @@ pub(super) enum NoticeUndo {
     Step { id: String, revision: Value },
     /// A deleted set, and whether it was open.
     Deleted { id: String, open: bool },
+    /// This step of the library, as long as it is still the last one.
+    Library { step: Value },
 }
 
 #[derive(Default)]
@@ -82,6 +85,7 @@ pub(super) struct Sets {
     rows: Rc<VecModel<SetRow>>,
     slots: Rc<VecModel<SetSlot>>,
     maybe: Rc<VecModel<SetSlot>>,
+    pub curves: Curves,
 }
 
 /// A slot or a track on the Maybe shelf, being dragged.
@@ -568,6 +572,7 @@ impl Controller {
             "add-empty" => self.edit_set(false, |_, _| {
                 Some(Edit::new(json!({"op": "insert", "empty": 1})).then(Then::Inserted))
             }),
+            "curve" | "timeline" => self.open_set_curve(id, action == "timeline"),
             "details" => self.after_set_edits(id, "getSet", false, |this, set| {
                 this.set_details_form(&set);
             }),
@@ -618,6 +623,27 @@ impl Controller {
         self.reload_sets();
     }
 
+    pub(super) fn notice_with_library_undo(&self, message: &str, step: Value) {
+        self.notice_with_undo(message, NoticeUndo::Library { step });
+    }
+
+    /// Takes in a set whose curve was applied. Only a panel that shows it says enough.
+    pub(super) fn set_curve_saved(&self, set: &Value, shown: bool) {
+        let id = string(set, "id").to_owned();
+        if self.sets().open_id().as_ref() == Some(&id) {
+            self.render_set();
+        }
+        self.reload_sets();
+        if !shown {
+            let undo = NoticeUndo::Step {
+                id,
+                revision: set["revision"].clone(),
+            };
+            let message = plan::message(string(set, "undo"), string(set, "name"));
+            self.notice_with_undo(&message, undo);
+        }
+    }
+
     fn notice_with_undo(&self, message: &str, undo: NoticeUndo) {
         self.notice(message, false);
         self.sets().notice_undo.replace(Some(undo));
@@ -660,6 +686,9 @@ impl Controller {
                     }
                     this.notice(&format!("“{name}” is back"), false);
                 });
+            }
+            Some(NoticeUndo::Library { step }) => {
+                self.change("undo", json!({"step": step}), "Library change undone");
             }
             None => {}
         }
@@ -833,51 +862,58 @@ impl Controller {
         }
         let state = self.state().borrow();
         let target = sets.target.borrow();
-        let row = |entry: &Value, index: usize, join: (&str, i32), is_target: bool| {
-            let track = entry["trackId"]
-                .as_str()
-                .and_then(|id| state.catalog.track(id));
-            let shown = track
-                .map(|track| make_row(track, false))
-                .unwrap_or_default();
-            let cover = track.and_then(|track| self.table().cached_cover(track));
-            let text = plan::slot_text(
-                entry,
-                index + 1,
-                (&shown.bpm, &shown.key),
-                shown.missing,
-                join,
-                is_target,
-            );
-            SetSlot {
-                id: string(entry, "id").into(),
-                track_id: string(entry, "trackId").into(),
-                kind: text.kind,
-                title: text.title.into(),
-                detail: text.detail.into(),
-                bpm: shown.bpm,
-                key: shown.key,
-                has_cover: cover.is_some(),
-                cover: cover.unwrap_or_default(),
-                join: join.0.into(),
-                rating: join.1,
-                target: is_target,
-                spoken: text.spoken.into(),
-            }
-        };
+        let plans = Plans::new(set);
+        let row =
+            |entry: &Value, index: usize, energy: &str, join: (&str, i32), is_target: bool| {
+                let track = entry["trackId"]
+                    .as_str()
+                    .and_then(|id| state.catalog.track(id));
+                let shown = track
+                    .map(|track| make_row(track, false))
+                    .unwrap_or_default();
+                let cover = track.and_then(|track| self.table().cached_cover(track));
+                let text = plan::slot_text(
+                    entry,
+                    index + 1,
+                    (&shown.bpm, &shown.key),
+                    shown.missing,
+                    energy,
+                    join,
+                    is_target,
+                );
+                SetSlot {
+                    id: string(entry, "id").into(),
+                    track_id: string(entry, "trackId").into(),
+                    kind: text.kind,
+                    title: text.title.into(),
+                    detail: text.detail.into(),
+                    bpm: shown.bpm,
+                    key: shown.key,
+                    has_cover: cover.is_some(),
+                    cover: cover.unwrap_or_default(),
+                    join: join.0.into(),
+                    rating: join.1,
+                    target: is_target,
+                    spoken: text.spoken.into(),
+                    ..Default::default()
+                }
+            };
         let slot_rows: Vec<_> = slots
             .iter()
             .enumerate()
             .map(|(index, slot)| {
                 let is_target = slot["id"].as_str() == target.as_deref();
-                row(slot, index, plan::join(set, index), is_target)
+                let energy = plans.spoken(index);
+                let mut shown = row(slot, index, &energy, plan::join(set, index), is_target);
+                plans.add_to(index, &mut shown);
+                shown
             })
             .collect();
         let maybe_rows: Vec<_> = array(&set["shelf"])
             .iter()
             .enumerate()
             .map(|(index, entry)| {
-                let mut shown = row(entry, index, ("", 0), false);
+                let mut shown = row(entry, index, "", ("", 0), false);
                 // Its place on the shelf means nothing.
                 shown.spoken = [shown.title.as_str(), shown.detail.as_str()]
                     .into_iter()
@@ -888,6 +924,11 @@ impl Controller {
                 shown
             })
             .collect();
+        let target_index = slots.iter().position(|slot| {
+            slot["id"]
+                .as_str()
+                .is_some_and(|id| target.as_deref() == Some(id))
+        });
         drop((target, state));
         let emptied = slot_rows.is_empty() && sets.slots.row_count() > 0
             || maybe_rows.is_empty() && sets.maybe.row_count() > 0;
@@ -898,6 +939,8 @@ impl Controller {
             on.map_or(cursor, |index| index as i32)
                 .clamp(0, last.max(0)),
         );
+        view.set_target_index(target_index.map_or(-1, |index| index as i32));
+        self.show_strip(set);
         view.set_open_id(string(set, "id").into());
         view.set_name(string(set, "name").into());
         view.set_length(

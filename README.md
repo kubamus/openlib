@@ -47,6 +47,14 @@ Open **Settings → Key analysis** to choose **Fast · Drone-v2** or **KeyMyna**
 
 Use **Track → Analyze Missing Keys** to fill blank keys on existing tracks. To replace a particular key, choose **Track → Analyze Selected Tracks** and select **Musical key**.
 
+## Energy
+
+Give a track an energy from 1 to 10 in **Track Details**, under the rating. For several tracks, right-click them and choose **Energy**. Turn on the column in **View → Track Columns** to see and sort by it, and open **More filters** to find a range or the tracks that have none.
+
+OpenLib can also estimate energy. Choose **Track → Estimate Energy…** for the selected tracks. Estimates come from rhythm, bass and brightness, are made locally, and never run by themselves. They have not been checked against what DJs hear, so listen before you rely on one. An estimate is shown as **~7** and never replaces a value you set. Files that are silent, damaged, or have less than 24 seconds of sound get no estimate.
+
+To fit the estimates to your own scale, set and estimate a few tracks you know well, and switch on **Use as a reference** in Track Details. Then open **Settings → Tune estimates to your library…** to see which tracks would change level, and apply it. **Copy to stars or comment…** in the **Energy** menu puts the value where other DJ apps can show it, as two points per star or a code such as `E07`. This changes the OpenLib catalog. Your files change only when you write tags.
+
 ## Beatgrid analysis
 
 Open **Prepare → Beatgrid → Analyze grid** to detect beats and downbeats with Beat This! **Full** is the default. **Fast** uses a smaller model. OpenLib fits a steady grid when the track supports one and adds tempo sections for sustained changes. Use **Click** while the track plays to hear the grid against the music and review uncertain timing.
@@ -72,6 +80,7 @@ Run `./scripts/package-macos.sh` on macOS to create `dist/OpenLib.app` for the h
 - Drop files from Finder into the workspace or directly onto a manual playlist. Drag tracks to the deck to load them or to **Queue** to add them. Drag rows within an unfiltered manual playlist to reorder them.
 - OpenLib saves track details as you edit and recovers unfinished metadata drafts when you reopen the app. **Save** lets you retry an edit. If another action changed the same value, review the stored value before editing again. Track changes also flush on navigation and regular quit. OpenLib saves a copy of the current catalog before a library restore.
 - Click **Next** in the deck or press **⌘⌥↓** to play the next track. Press **⌘⌥↑** for the previous track. Open **Queue** to reorder upcoming tracks, or right-click a track and choose **Play Next**. Use **Playback → Start Set Session** to collect tracks in first-play order or **Save Playback History** to create a playlist from recent plays.
+- Plan a set under **Sets**. An energy curve is your plan for how a set should rise and fall, from 1, calm, to 10, peak. Give a set one when you create it, or later with **Energy curve…** in the set's menu: pick a shape, drag its points, draw it, or read it off your opener, peaks and closer. OpenLib then shows which tracks fit the plan and how far off the others are. It never changes your tracks or their order. **Energy, BPM and key…** shows a whole set or playlist on one time line. **Playback → Energy, BPM and Key of Past Sessions** does the same for what you played. An energy with a `~` is an estimate.
 - Choose **File → Import Tags and Ratings** to review updates to tracks already in your library. Use entries like `[{"filename":"Artist - Track.flac","tags":["Peak","Singalong"],"rating":4}]`. OpenLib matches the full filename, merges tags, and updates ratings with whole-star values from 1 to 5. Missing or null ratings keep the existing stars. Use **Undo** to revert the track changes in one step.
 - Open **Prepare** in the deck for a zoomable waveform and dedicated tabs. **Cues** contains hot cue pads, loops, beat jumps, and snap. Use **Beatgrid → Set beat 1 here** to align the grid at the playhead. **Timeline** contains exact seeking and millisecond nudges. Right-click a filled hot cue pad to edit or clear that cue.
 - Choose **View → Waveform Look…** to pick a waveform style, its colors, and its shape. The same look applies to the deck, the zoomed-in view, and the table rows. You can also open it from **Settings**, **Prepare → Timeline**, or **⌘K**.

@@ -20,7 +20,7 @@
 | Preparation | Under the stage | Cues, Beatgrid, Phrases and Timeline. Opening it hides nothing: the side panel stays beside it, search and filters stay above the table, and its waveform gets shorter before the stage does. |
 | Filter row | 30 px controls | Search, then filters, then the count, then adding music on the right. |
 | Table | Rows 48 px, compact 29 px | Runs from edge to edge and fades at the right edge when more columns follow. Spare width goes to the waveform and the title. |
-| Side panel | Resizable | A raised card, 8 px from the window edge. Mixes next, Details, Queue and, while a set is open, Set. Docked when it fits, beside the table and the cue editor; over the table when it does not. |
+| Side panel | Resizable | A raised card, 8 px from the window edge. Mixes next, Details, Queue and, while a set is open, Set. Docked when it fits, beside the table and the cue editor; over the table when it does not. The button beside **Add music** opens and closes it, and never moves. |
 | Sets page | In place of the table | Opened from the "Sets" heading in the sidebar. Search, **From a tracklist…**, **New set**, then one row per set: name, date and tracks, and its length against the target. Opening a set goes back to the library with the set in the side panel. |
 
 Everything in the content column starts and ends on `Theme.gutter` (24 px). The window works down to 820 × 620: labels shorten first, then secondary actions move into a menu. A control never disappears without another way to reach it.
@@ -62,11 +62,21 @@ Keys sit on a colour wheel in harmonic order, so keys that mix have neighbouring
 | `CommandPalette` | `ui/command-palette.slint` | Groups until you type, then one ranked list. One line per command |
 | `AnchoredMenu` | `ui/app-menu.slint` | Every menu in the window, built in `src/desktop/actions/menus.rs`. Icons, sections made of space, and rare file commands in a submenu. macOS draws only the menu bar, text-editing menus and the narrow editor's overflow |
 | `TagGrid` | `ui/tag-grid.slint` | Every tag, always in the same place. Switching one changes its colour, never the layout |
+| `EnergyControl` | `ui/energy.slint` | Ten steps under Rating in Track details. The logic is in `src/desktop/actions/energy.rs`, the page that tunes the scale in `src/desktop/workflows/energy.rs` |
 | `Preparation` | `ui/preparation.slint` | |
 | `SidePanel` | `ui/side-panel.slint` | |
 | `SetsPage`, `SetPanel` | `ui/sets.slint` | The list of sets, and the Set tab. The logic is in `src/desktop/sets.rs`, its rules in `src/desktop/sets/plan.rs` |
+| `CurveStrip`, `CurveSheet` | `ui/curve.slint` | The energy curve above the slots, its editor, and the timeline of energy, BPM and key. The logic is in `src/desktop/curve.rs`, the draft and the plot beside it in `src/desktop/curve/` |
 
 Waveforms are drawn in Rust by one painter, [`src/desktop/wave_image.rs`](src/desktop/wave_image.rs), so the overview, the detail view and the table rows always share a look. The styles are Layers (the whole envelope in the key colour, mids lighter, highs near white), Blend (one colour mixed from the bands), Bars and Outline. Each can be mirrored or stand on the bottom edge. The played part is at full strength, the rest is dimmed.
+
+## Energy
+
+- **An estimate never looks like a fact.** A value the DJ set is `7` and fills the steps. An estimate is `~7`, only outlines them, and VoiceOver says "estimated energy 7". Unknown is a dash, never 0 or 1.
+- **What the DJ sets always wins.** Estimating again never changes it, and **Use estimate** goes back in one click.
+- **The line under the steps says where the value is from** and offers the one thing to do about it. It keeps its height, so nothing below moves.
+- **Estimating is always asked for.** It never runs at import or with Analyze. The form says that estimates can be wrong.
+- **The steps are one stop.** Arrows change the value, Return agrees with the estimate, Delete clears. Space still plays.
 
 ## The Set tab
 
@@ -78,7 +88,21 @@ Waveforms are drawn in Rust by one painter, [`src/desktop/wave_image.rs`](src/de
 - **⌘Z has two histories.** It is the set's while the Set tab shows and the set was edited last, or the keyboard is in the panel. Otherwise it is the library's. An edit counts from the moment it is accepted, not when it is saved, and stops counting if it turns out to change nothing. An edit made outside the panel says so in a message with Undo, which only takes back that edit.
 - **An accepted edit is never lost.** Edits wait in a queue that belongs to their set (`src/desktop/sets/queue.rs`), also after the set is closed or another one opened, and on quit. Each is worked out on the set as it is by then and carries its revision. Duplicate, Save as playlist, the details and Delete wait for the edits before them.
 - **When the library refuses an edit,** the edits waiting behind it go too, with a waiting Duplicate or Save as playlist. The set is read again and the message says why.
+- **The energy curve is a strip between the weak line and the slots.** It shows only when the set has a curve and five slots still fit under it. Without a curve nothing takes its place; the set's menu has "Energy curve…". The line is the plan, each dot a track at its middle in time. Below it one sentence says how they go together: "5 of 8 tracks fit your plan." The slot under the pointer or the keyboard is pointed out and named instead: "Slot 5: energy 7, plan 6". A click opens the editor.
 - **The details form sends only what was changed in it,** and nothing when nothing was.
+
+## Energy curves and timelines
+
+- **Both are the same sheet and the same plot.** The editor changes a curve. The timeline shows energy, BPM and key on one axis, to read only, for a set, a playlist or a past session.
+- **A curve is a draft until Apply,** which is one step to undo, "Set energy curve" or "Clear energy curve". When the library refuses it, the sheet stays open with the draft. A click beside the sheet does not close it once something was changed.
+- **Points are square and tracks are round.** An energy the DJ set is a white dot, an estimate a grey one, an unknown one a hollow mark on the bottom edge. The legend names them, and the words always say it: `7`, `~7`, "no energy". Dots never take a colour from the key.
+- **A sentence comes first.** It says what the plan is for while there is none, then how many tracks fit it, which is furthest off, and how many have no energy. A timeline without a plan says its lowest and highest energy and BPM.
+- **The band around the plan is where a track fits:** 1.5 levels either way, because energies are whole levels and many are estimates. From a track outside it a thin line goes to the plan, so how far off it is never depends on colour.
+- **Anywhere over the plot the pointer reads it.** A line stands at the track, the point or the time under it, and the words above that line say the time, the plan and the track. Without the pointer it stands at the chosen point or the cursor, so the keyboard reads the same. The words have a row of their own and never cover the plot.
+- **Shapes are chosen by their picture.** Each brings its usual levels. There is no range to set: drag the points for another one.
+- **What is missing is a gap,** never a zero, and is counted in words. What lies past the target length has its own ground.
+- **A shape keeps its name until a point changes.** Then it is Custom. "From my tracks…" reads a curve off an opener, a closer and one to three peaks. An energy given there is only used for the curve.
+- **Plots are vector paths,** a few for any number of tracks, so 1,000 tracks stay fluid. Rust makes them in `src/desktop/curve/plot.rs` for the size the plot reports.
 
 ## Motion
 
@@ -93,18 +117,19 @@ Only the pointer gets motion: 110 ms for hover and press, 180 ms for menus and b
 - **Typing is never a shortcut.** While the keyboard is in a text field, on any page, keys such as ⌘[ and ⌘Z belong to the field.
 - **⇧F10 or ⌃Return is the right click.**
 - **In a set:** A on a track adds it. In the slots, Return marks the target, ⌥↑ and ⌥↓ move, M moves to Maybe, ⌫ removes. In Maybe, Return or M puts a track back.
+- **In an energy curve:** the plot is one stop. ← and → choose a point, ↑ and ↓ change its energy by 0.5, ⌥← and ⌥→ move it in time, A adds one, ⌫ removes it. Its time and energy can also be typed below. In a timeline the arrows go from track to track. Every change is said.
 - **VoiceOver reads names in plain words.** A row says its title first, then what helps to choose it. State is said as state (checked, selected, expanded), not only shown as a colour. Decoration and repeated text have no role.
 - **Announce only what changes out of sight:** messages, progress, and the command that ⌘K would choose.
 
 ## Notes for contributors
 
 - Side-panel changes go through one function, `show_panel` in `src/desktop/actions.rs`. Do not make two `changed` handlers update each other.
-- Put a `FocusScope` **before** the `TouchArea` in a control. Above it, it swallows the first click.
+- Put a `FocusScope` **before** the `TouchArea` or `DragArea` in a control. Above it, it swallows the first click or drag. Test a drag with a real pointer, as in `src/desktop/actions/column_steps.rs`.
 - Focus rings test `Focus.by-keys`. Put a dialog's content in a `FocusTrap`, call its `enter()` when it opens, and call `return-focus()` when it closes. Both are in [`ui/focus.slint`](ui/focus.slint).
 - Give a list or group with one stop `accessible-delegate-focus`: the index of the current row among the rows that exist. A `ListView` only builds the rows in view, so use `Focus.row-in-view`, which gives -1 when the row is not among them.
 - Before a window-wide shortcut acts, ask `Focus.typing()`. Bindings use `Focus.in-text`. Do not keep flags for single fields.
 - Replacing a model builds its rows anew, and the keyboard goes with the row it was on. Use `refill` in `src/desktop/workspace.rs`.
-- A new shortcut also goes in `SHORTCUTS` in `src/desktop/actions/commands.rs`. The smoke test presses real keys; its steps are in `src/desktop/actions/keys.rs`, and those of the set builder in `src/desktop/actions/set_steps.rs`.
+- A new shortcut also goes in `SHORTCUTS` in `src/desktop/actions/commands.rs`. The smoke test presses real keys; its steps are in `src/desktop/actions/keys.rs`, those of energy in `src/desktop/actions/energy_steps.rs`, and those of the set builder in `src/desktop/actions/set_steps.rs`.
 - Animate `transform-scale-x` and `transform-scale-y`, not `transform-scale`. Otherwise the element disappears.
 - Any "binding loop" message is a bug.
 - Check visual changes in the native renderer. `OPENLIB_DATA_DIR=$(mktemp -d) OPENLIB_SMOKE_SCREENSHOT=/tmp/ui.png cargo run --locked -- --smoke-test` saves a screenshot without touching your library, and `OPENLIB_SMOKE_WIDTH=820` sets the width.

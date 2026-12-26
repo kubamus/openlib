@@ -1,4 +1,5 @@
 mod duplicates;
+mod energy;
 mod files;
 mod interchange;
 mod phrases;
@@ -68,6 +69,7 @@ enum Page {
     SetList,
     Tracklist,
     Key,
+    Energy,
     Api,
 }
 
@@ -95,6 +97,7 @@ impl Page {
             "setlist" => Self::SetList,
             "tracklist" => Self::Tracklist,
             "key" => Self::Key,
+            "energy" => Self::Energy,
             "api" => Self::Api,
             _ => Self::Tools,
         }
@@ -187,6 +190,10 @@ impl Page {
                 "Key analysis",
                 "Choose the model used to detect musical keys. Existing keys are kept until you re-analyze them.",
             ),
+            Self::Energy => (
+                "Tune energy estimates",
+                "Set the energy of tracks you know well and use them as references. The estimates of all other tracks then follow your scale.",
+            ),
             Self::Api => (
                 "Local API",
                 "Allow other apps on this computer to access the OpenLib catalog over loopback HTTP.",
@@ -220,6 +227,7 @@ impl Page {
             Self::Settings => Ok(self.index(&[
                 Self::Watch,
                 Self::Key,
+                Self::Energy,
                 Self::Api,
                 Self::Backup,
                 Self::Restore,
@@ -240,6 +248,7 @@ impl Page {
             Self::Recipes | Self::Cues | Self::Mix | Self::SetList | Self::Tracklist => {
                 prepare::open(self, backend, context)
             }
+            Self::Energy => energy::open(backend),
             Self::Watch | Self::Incoming | Self::Key | Self::Api => settings::open(self, backend),
         }
     }

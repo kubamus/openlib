@@ -52,6 +52,9 @@ pub(super) fn playlist(db: &Connection, value: &Value, old: Option<&Value>) -> R
                         .is_some_and(|op| RULE_OPERATORS.contains(&op)),
                 "Invalid smartlist rule."
             );
+            if rule["field"] == "energyLevel" {
+                energy::check_rule(rule)?;
+            }
         }
         if rules.is_empty() {
             playlist["smartRules"] = Value::Null;
@@ -234,8 +237,12 @@ pub(super) fn edit_tracks(db: &Connection, action: &str, payload: &Value) -> Res
             } else {
                 merge(&old, update.clone())
             };
+            energy::check_reference(db, &old, &update, &updated)?;
             record(db, &mut changes, Tracks, Some(&old), Some(&updated))?;
-            result.push(public_track(updated));
+            result.push(updated);
+        }
+        if action != "deleteTracks" {
+            result = energy::publish(db, result)?;
         }
         if action == "deleteTracks" && !ids.is_empty() {
             let deleted: HashSet<_> = ids.into_iter().collect();
@@ -295,15 +302,17 @@ fn apply_track_previews(
                 "A track changed since this preview. Refresh the preview and try again."
             );
         }
-        let updated = merge(&old, track_changes(&value["changes"], &mut vocab)?);
+        let update = track_changes(&value["changes"], &mut vocab)?;
+        let updated = merge(&old, update.clone());
+        energy::check_reference(db, &old, &update, &updated)?;
         if record(db, changes, Tracks, Some(&old), Some(&updated))? {
-            result.push(public_track(updated));
+            result.push(updated);
         }
     }
     if vocab.len() != initial_size {
         save_vocabulary(db, &vocab)?;
     }
-    Ok(json!(result))
+    Ok(json!(energy::publish(db, result)?))
 }
 
 pub(super) fn edit_tags(db: &Connection, action: &str, payload: &Value) -> Result<Value> {
@@ -357,8 +366,9 @@ pub(super) fn edit_tags(db: &Connection, action: &str, payload: &Value) -> Resul
         let mut updated = old.clone();
         updated["tags"] = json!(tags(&json!(merged), &mut vocab)?);
         record(db, &mut changes, Tracks, Some(&old), Some(&updated))?;
-        updated_tracks.push(public_track(updated));
+        updated_tracks.push(updated);
     }
+    let updated_tracks = energy::publish(db, updated_tracks)?;
     history(db, &changes)?;
     Ok(json!({"tag": added[0], "added": added, "tags": ordered, "tracks": updated_tracks}))
 }
@@ -518,7 +528,8 @@ pub(super) fn review_incoming(db: &Connection, payload: &Value) -> Result<Value>
     Ok(json!({"reviewed": changes.len()}))
 }
 
-pub(super) fn undo(db: &Connection) -> Result<Value> {
+/// Takes back the last step. With a `step`, only if that is still the last one.
+pub(super) fn undo(db: &Connection, payload: &Value) -> Result<Value> {
     let latest: Option<(i64, String)> = db
         .query_row(
             "SELECT id, changes FROM history ORDER BY id DESC LIMIT 1",
@@ -526,6 +537,11 @@ pub(super) fn undo(db: &Connection) -> Result<Value> {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
+    ensure!(
+        payload["step"].is_null()
+            || payload["step"].as_i64() == latest.as_ref().map(|(step, _)| *step),
+        "The library has changed since. Undo in the library goes back step by step."
+    );
     let Some((entry_id, encoded)) = latest else {
         return Ok(json!({"undone": false}));
     };
@@ -570,6 +586,7 @@ pub(super) fn commit_file_move(db: &Connection, payload: &Value) -> Result<Value
     let mut updated = track.clone();
     updated["path"] = json!(target);
     save(db, Tracks, &updated)?;
+    energy::moved(db, id(&track["id"])?, &source, &target)?;
     let mut statement = db.prepare("SELECT id, changes FROM history")?;
     let changes = statement
         .query_map([], |row| {
@@ -592,7 +609,9 @@ pub(super) fn commit_file_move(db: &Connection, payload: &Value) -> Result<Value
             )?;
         }
     }
-    Ok(public_track(updated))
+    energy::publish(db, vec![updated])?
+        .pop()
+        .context("Track no longer exists.")
 }
 
 impl Library {

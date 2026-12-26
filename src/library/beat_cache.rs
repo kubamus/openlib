@@ -124,7 +124,7 @@ impl Library {
     }
 }
 
-fn signature_bytes(signature: FileSignature) -> [u8; size_of::<FileSignature>()] {
+pub(super) fn signature_bytes(signature: FileSignature) -> [u8; size_of::<FileSignature>()] {
     let mut bytes = [0; size_of::<FileSignature>()];
     for (field, value) in bytes.chunks_exact_mut(size_of::<i64>()).zip(signature) {
         field.copy_from_slice(&value.to_le_bytes());

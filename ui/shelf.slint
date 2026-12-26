@@ -191,6 +191,12 @@ export component Shelf inherits Rectangle {
                 ];
             }
             if root.page == "settings" : ToolGroup {
+                title: "Energy";
+                tools: [
+                    { icon: "energy", title: "Tune estimates to your library…", detail: "Fit the estimates to tracks whose energy you set yourself", action: "workflow:energy" },
+                ];
+            }
+            if root.page == "settings" : ToolGroup {
                 title: "App";
                 tools: [
                     { icon: "keyboard", title: "Keyboard shortcuts", detail: "Every shortcut in one list", action: "shortcuts" },

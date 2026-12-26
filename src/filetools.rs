@@ -364,7 +364,8 @@ fn preview(lib: &Library, payload: &Value, options: Option<(&Path, &[&str])>) ->
     Ok(json!({"entries": entries, "skipped": skipped}))
 }
 
-fn write_tags(entry: &Value) -> Result<Value> {
+/// Also returns what identifies the file it wrote.
+fn write_tags(entry: &Value) -> Result<(Value, Option<crate::library::FileSignature>)> {
     let path = Path::new(
         entry["path"]
             .as_str()
@@ -483,8 +484,9 @@ fn write_tags(entry: &Value) -> Result<Value> {
         "The audio file changed during tag preparation. Backup kept at {}.",
         backup.display()
     );
+    let written = file_signature(staged.path());
     staged.persist(path)?;
-    Ok(json!({"path": path, "backup": backup}))
+    Ok((json!({"path": path, "backup": backup}), written))
 }
 
 fn numeric_tag(value: &str, key: ItemKey) -> String {
@@ -601,7 +603,16 @@ fn apply(lib: &Library, payload: &Value, options: Option<(&Path, &[&str])>) -> R
     for entry in chosen {
         let result = match options {
             Some((root, _)) => move_file(lib, entry, root),
-            None => write_tags(entry),
+            None => write_tags(entry).map(|(result, written)| {
+                // The sound is the same. If this fails the estimate only counts as old.
+                if let (Some(id), Some(path), Some(written)) =
+                    (entry["id"].as_str(), entry["path"].as_str(), written)
+                {
+                    let _ =
+                        lib.keep_energy_estimate(id, Path::new(path), &entry["stamp"], written);
+                }
+                result
+            }),
         };
         match result {
             Ok(mut result) => {
@@ -1025,6 +1036,16 @@ mod tests {
                 "bpm": 126, "key": "8A", "year": 2024, "trackNumber": 12,
                 "tags": ["Party Rap", "Singalong"], "rating": 4}),
             )?;
+            // Writing tags leaves the sound, and so the energy estimate, as it was.
+            let signature: Vec<u8> = file_signature(&source)
+                .context("no signature")?
+                .iter()
+                .flat_map(|part| part.to_le_bytes())
+                .collect();
+            lib.connect()?.execute(
+                "INSERT INTO energy_estimates VALUES (?, ?, ?, 1, 0.475, NULL, '{}', 300.0)",
+                (track["id"].as_str(), track["path"].as_str(), signature),
+            )?;
             let preview = dispatch(&lib, "previewTagWrite", &json!({"ids": [track["id"]]}))?;
             let result = dispatch(
                 &lib,
@@ -1065,6 +1086,8 @@ mod tests {
             let tag = reread.primary_tag().context("missing file tags")?;
             assert_eq!(tag.comment().as_deref(), Some(comment), "{extension}");
             assert_eq!(tag.title().as_deref(), Some("Edited É"), "{extension}");
+            let kept = lib.dispatch("getTrack", &json!({"id": track["id"]}))?;
+            assert_eq!(kept["energySource"], "estimate", "{extension}: {kept}");
             let repeated = dispatch(&lib, "previewTagWrite", &payload)?;
             assert_eq!(repeated["entries"], json!([]), "{extension}");
         }

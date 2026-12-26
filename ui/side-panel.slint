@@ -327,7 +327,6 @@ component QueuePanel inherits Rectangle {
 export component SidePanel inherits Rectangle {
     in property <int> tab;
     callback show(string);
-    callback hide();
     background: Theme.panel;
     border-radius: Theme.radius-sheet;
     clip: true;
@@ -379,14 +378,6 @@ export component SidePanel inherits Rectangle {
             count: Sets.open-id != "" ? 4 : 3;
             current: root.tab;
             chosen(index) => { root.show(index == 0 ? "mixes" : index == 1 ? "details" : index == 2 ? "queue" : "set"); }
-        }
-        IconButton {
-            x: parent.width - 38px; y: 3px; width: 26px; height: 26px;
-            horizontal-padding: 0px;
-            icon: "inspector"; icon-size: 15px; icon-tint: self.hovered ? Theme.fg : Theme.faint;
-            quiet: true;
-            description: "Hide panel"; tooltip: "Hide panel";
-            clicked => { root.hide(); }
         }
     }
     Rectangle {

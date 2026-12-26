@@ -30,6 +30,8 @@ component MenuRow inherits Rectangle {
         opacity: root.option.disabled ? 0.38 : 1;
         background: !root.lit || root.option.disabled ? transparent : root.option.danger ? #ff6e6426 : Theme.press;
         accessible-role: button;
+        accessible-checkable: root.option.checkable;
+        accessible-checked: root.option.checked;
         accessible-label: root.option.label + (root.option.shortcut == "" ? "" : ", " + root.option.shortcut);
         accessible-enabled: !root.option.disabled;
         accessible-expandable: root.option.opens;
@@ -71,7 +73,8 @@ component MenuCard inherits Rectangle {
     in property <[MenuOption]> options;
     in property <string> title;
     in property <int> active;
-    in property <bool> expanded;
+    // The row whose submenu is open.
+    in property <int> expanded: -1;
     callback hovered(int, length);
     callback chosen(int, length);
     height: min(rows.preferred-height, root.room);
@@ -106,7 +109,7 @@ component MenuCard inherits Rectangle {
                 option: option;
                 first: index == 0;
                 lit: index == root.active;
-                expanded: root.expanded;
+                expanded: index == root.expanded;
                 hovered(top) => { root.hovered(index, top); }
                 chosen(top) => { root.chosen(index, top); }
                 changed lit => { if (self.lit) { root.hovered(-1, self.top); } }
@@ -122,10 +125,11 @@ export component AppMenu inherits Rectangle {
     private property <int> active: -1;
     private property <int> sub-active: -1;
     private property <bool> sub-open;
+    private property <int> opener: -1;
     private property <bool> in-sub;
     private property <length> active-top;
     private property <length> sub-top;
-    private property <length> sub-width: 220px;
+    private property <length> sub-width: 236px;
 
     width: root.viewport-width;
     height: root.viewport-height;
@@ -142,7 +146,9 @@ export component AppMenu inherits Rectangle {
         keys.focus();
     }
 
-    function open-sub(top: length) {
+    function open-sub(index: int, top: length) {
+        if (!root.sub-open || root.opener != index) { Workspace.open-sub-menu(index); }
+        root.opener = index;
         root.sub-top = top;
         root.sub-open = true;
         leaving.running = false;
@@ -155,7 +161,7 @@ export component AppMenu inherits Rectangle {
     }
     function pick(index: int, top: length) {
         if (index < 0 || Workspace.menu-items[index].disabled) { return; }
-        if (Workspace.menu-items[index].opens) { root.open-sub(top); }
+        if (Workspace.menu-items[index].opens) { root.open-sub(index, top); }
         else { Workspace.choose-menu-option(index); }
     }
 
@@ -194,7 +200,7 @@ export component AppMenu inherits Rectangle {
             if (event.text == Key.LeftArrow) { root.close-sub(); return accept; }
             if (!root.in-sub && root.active >= 0 && Workspace.menu-items[root.active].opens
                 && (event.text == Key.RightArrow || event.text == Key.Return || event.text == " ")) {
-                root.open-sub(root.active-top);
+                root.open-sub(root.active, root.active-top);
                 root.in-sub = true;
                 root.sub-active = Workspace.menu-step(true, -1, 1);
                 return accept;
@@ -218,14 +224,14 @@ export component AppMenu inherits Rectangle {
             // Under a button, the button already says what the menu is for.
             title: Workspace.menu-at-pointer ? Workspace.menu-title : "";
             active: root.active;
-            expanded: root.sub-open;
+            expanded: root.sub-open ? root.opener : -1;
             hovered(index, top) => {
                 root.active-top = top;
                 if (index < 0) { return; }
                 root.active = index;
                 root.in-sub = false;
                 root.sub-active = -1;
-                if (Workspace.menu-items[index].opens) { root.open-sub(top); }
+                if (Workspace.menu-items[index].opens) { root.open-sub(index, top); }
                 else if (root.sub-open) { leaving.running = false; leaving.running = true; }
             }
             chosen(index, top) => { root.pick(index, top); }
@@ -241,7 +247,7 @@ export component AppMenu inherits Rectangle {
             hovered(index, top) => {
                 if (index < 0) { return; }
                 leaving.running = false;
-                root.active = Workspace.menu-opener();
+                root.active = root.opener;
                 root.in-sub = true;
                 root.sub-active = index;
             }

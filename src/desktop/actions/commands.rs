@@ -103,6 +103,8 @@ impl Controller {
         add("New set from a tracklist…", "Paste a tracklist or choose a file, and match it to your library", "Sets", "import match paste m3u csv txt setlist", "workflow:tracklist");
         if self.sets().open_id().is_some() {
             add("Show the open set", "Back to the set in the side panel", "Sets", "panel plan", "panel:set");
+            add("Energy curve…", "Plan how the energy of the open set rises and falls", "Sets", "shape target draw build peak", "set-curve");
+            add("Energy, BPM and key of the open set…", "The whole set on one time line", "Sets", "timeline chart graph", "set-timeline");
         }
         if !state.selected.is_empty() {
             add("Create set from the selected tracks…", "Start a set with the selection", "Sets", "selection new", "create-set");
@@ -115,6 +117,7 @@ impl Controller {
         }
         if !state.catalog.history.is_empty() {
             add("Create set from play history…", "Start a set with what you played, in order", "Sets", "history played new", "set-from-history");
+            add("Energy, BPM and key of past sessions…", "What you played on one time line", "Library", "timeline chart graph history session", "session-timeline");
         }
         for set in self.sets().list() {
             add(string(&set, "name"), "Open set", "Sets", "set open", &format!("set:{}", string(&set, "id")));
@@ -140,6 +143,7 @@ impl Controller {
         add("Settings…", "Configure Watch folder, Key analysis, Local API, and Backups (⌘,)", "Settings & help", "preferences settings config", "workflow:settings");
         add("Waveform look…", "Style, shape, and colors of every waveform", "Settings & help", "waveform style colors theme bars outline appearance", "waveform-look");
         add("Key analysis settings…", "Switch between Drone-v2 and KeyMyna key detection engines", "Settings & help", "drone keymyna key engine", "workflow:key");
+        add("Tune energy estimates…", "Fit the estimates to tracks you know", "Settings & help", "energy scale reference calibrate", "workflow:energy");
         add("Local API settings…", "Enable and inspect the local HTTP API and bearer token", "Settings & help", "http api token curl automation", "workflow:api");
         add("Keyboard shortcuts", "View all keyboard shortcuts", "Settings & help", "hotkeys keybindings help", "shortcuts");
 
@@ -183,6 +187,16 @@ impl Controller {
             }
         }
 
+        // On the selection, or else on the track at the cursor.
+        if !state.selected.is_empty() || state.cursor.is_some() {
+            add("Estimate energy…", "From rhythm, bass and brightness. Your own values are kept", "Selected tracks", "energy analyze level", "energy-estimate");
+            add("Copy energy to stars or comment…", "So other DJ apps can show it", "Selected tracks", "energy rating export E07", "energy-copy");
+            for level in 1..=10 {
+                add(&format!("Set energy to {level}"), "", "Selected tracks", "energy level", &format!("energy:{level}"));
+            }
+            add("Clear energy", "Removes the energy you set", "Selected tracks", "energy level remove", "energy:clear");
+        }
+
         if let Some(id) = state.cursor.as_deref()
             && let Some(track) = state.catalog.track(id)
         {
@@ -200,6 +214,7 @@ impl Controller {
             add("Edit current playlist…", "Rename, change folder, or edit smart playlist rules", "Current playlist", "rename settings rules", "edit-playlist");
             if playlist["isFolder"] != true {
                 add("Toggle current playlist favorite", "Pin or unpin this playlist in Favorites", "Current playlist", "favorite pin star", "favorite-playlist");
+                add("Energy, BPM and key of this playlist…", "The whole playlist on one time line", "Current playlist", "timeline chart graph", "playlist-timeline");
                 add("Compare or merge playlists…", "Find shared, unique, or combined tracks across playlists", "Current playlist", "compare merge diff union intersection", "compare");
             }
             if manual(playlist) {
@@ -300,6 +315,9 @@ fn listed_commands<'a>(entries: &'a [CommandEntry], query: &str) -> Vec<&'a Comm
                     &mut playlists
                 } else if entry.action.starts_with("set:") {
                     &mut sets
+                } else if entry.action.starts_with("energy:") {
+                    // Eleven more rows. Typing "energy" finds them.
+                    return false;
                 } else {
                     return true;
                 };
@@ -417,11 +435,23 @@ const SHORTCUTS: &[ShortcutGroup] = &[
         ("⌥↑  ⌥↓", "Move tracks in a playlist or queue"),
         ("←  →", "Column width, on a heading"),
     ]),
+    ("Energy in Track details", 0, &[
+        ("←  →", "Lower or higher"),
+        ("Return", "Agree with the estimate"),
+        ("⌫", "Clear"),
+    ]),
     ("Set", 0, &[
         ("Return", "Add the next track at this slot"),
         ("⌥↑  ⌥↓", "Move the slot"),
         ("M", "Move to Maybe, or put back"),
         ("⌫", "Remove"),
+    ]),
+    ("Energy curve", 0, &[
+        ("←  →", "Choose a point, or a track in a timeline"),
+        ("↑  ↓", "Energy up or down by 0.5"),
+        ("⌥←  ⌥→", "Move the point in time"),
+        ("A", "Add a point"),
+        ("⌫", "Remove the point"),
     ]),
     ("Deck and cues", 1, &[
         ("⌘⌥↑  ⌘⌥↓", "Previous and next track"),

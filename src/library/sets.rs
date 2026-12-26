@@ -2,6 +2,7 @@
 //! beside them. A set only refers to tracks, so library edits never change it.
 
 use super::*;
+use crate::set_curve::{self, Curve};
 use crate::set_mix;
 use crate::tools::wheel_position;
 use chrono::{NaiveDate, SecondsFormat, Utc};
@@ -21,6 +22,9 @@ pub(super) const ACTIONS: &[&str] = &[
     "redoSet",
     "saveSetAsPlaylist",
     "libraryStep",
+    "previewSetCurve",
+    "energyTimeline",
+    "listSessions",
 ];
 
 pub(super) const SCHEMA: &str = "
@@ -41,6 +45,9 @@ const UNDO_STEPS: i64 = 100;
 const DELETED_KEPT: usize = 20;
 /// Far more edits than anyone makes, and exact in every JSON reader.
 const MAX_REVISION: u64 = 1 << 53;
+/// History stores only when plays started. A longer wait than this between two starts
+/// begins another session.
+const SESSION_GAP_MS: i64 = 30 * 60 * 1000;
 
 /// The part of a set that edits change and undo puts back.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -52,6 +59,8 @@ struct Contents {
     overlap_seconds: u32,
     slots: Vec<Slot>,
     shelf: Vec<Shelved>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    curve: Option<Curve>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -91,6 +100,8 @@ struct Track {
     title: String,
     artist: String,
     side: set_mix::Side,
+    /// The key as the library writes it.
+    key: String,
     duration: Option<f64>,
 }
 
@@ -164,6 +175,7 @@ fn load<'a>(
                     bpm: positive(&data["bpm"]),
                     key: data["key"].as_str().and_then(wheel_position),
                 },
+                key: text(&data["key"]),
                 duration: positive(&data["duration"]),
             },
         );
@@ -237,6 +249,9 @@ impl Set {
         set_date(&json!(contents.date))?;
         set_target(&json!(contents.target_seconds))?;
         set_overlap(&json!(contents.overlap_seconds))?;
+        if let Some(curve) = &contents.curve {
+            curve.check()?;
+        }
         let mut slots = HashSet::new();
         ensure!(
             contents
@@ -325,6 +340,111 @@ fn set_overlap(value: &Value) -> Result<u32> {
     seconds(value, 0..=MAX_OVERLAP).context("Enter an overlap from 0 to 300 seconds.")
 }
 
+fn set_curve(value: &Value) -> Result<Option<Curve>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    Curve::parse(value).map(Some)
+}
+
+/// One row of a timeline, before it is placed in time.
+struct Item<'a> {
+    slot_id: Option<&'a str>,
+    track_id: Option<&'a str>,
+    title: &'a str,
+    artist: &'a str,
+}
+
+struct Timeline {
+    spans: Vec<set_mix::Span>,
+    /// The end of the last track whose duration is known.
+    total: f64,
+    /// What a curve is stretched over.
+    length: f64,
+}
+
+impl Timeline {
+    /// Tracks mixed in order, as `estimated_seconds` counts them.
+    fn mixed(durations: &[Option<f64>], overlap: f64, target: Option<u32>) -> Self {
+        let total = set_mix::estimated_seconds(durations, overlap);
+        Self {
+            spans: set_mix::spans(durations, overlap).collect(),
+            total,
+            length: target.map_or(total, f64::from),
+        }
+    }
+
+    /// The middle of a row as a fraction of the length. With no duration known at all,
+    /// rows are spaced evenly.
+    fn middle(&self, index: usize) -> f64 {
+        if self.total > 0. {
+            let span = self.spans[index];
+            (span.start + span.end) / 2. / self.length
+        } else {
+            (index as f64 + 0.5) / self.spans.len() as f64
+        }
+    }
+
+    fn show(
+        &self,
+        items: &[Item],
+        tracks: &HashMap<String, Track>,
+        levels: &HashMap<String, energy::Level>,
+        curve: Option<&Curve>,
+    ) -> Value {
+        let rows: Vec<_> = items
+            .iter()
+            .zip(&self.spans)
+            .enumerate()
+            .map(|(index, (item, span))| {
+                let track = item.track_id.and_then(|id| tracks.get(id));
+                let level = item.track_id.and_then(|id| levels.get(id));
+                let middle = self.middle(index);
+                json!({
+                    "slotId": item.slot_id, "trackId": item.track_id,
+                    "title": track.map_or(item.title, |track| &track.title),
+                    "artist": track.map_or(item.artist, |track| &track.artist),
+                    "inLibrary": track.is_some(),
+                    "start": span.start, "end": span.end, "timed": span.timed,
+                    "middle": middle,
+                    "energyLevel": level.map(|level| level.value),
+                    "energySource": level.map(|level| level.source),
+                    "target": curve.map(|curve| set_curve::target_at(curve, middle)),
+                    "bpm": track.and_then(|track| track.side.bpm),
+                    "key": track.map(|track| &track.key).filter(|key| !key.is_empty()),
+                })
+            })
+            .collect();
+        json!({"totalSeconds": self.total, "lengthSeconds": self.length, "rows": rows})
+    }
+}
+
+fn set_items(contents: &Contents) -> Vec<Item<'_>> {
+    contents
+        .slots
+        .iter()
+        .map(|slot| Item {
+            slot_id: Some(&slot.id),
+            track_id: slot.track_id.as_deref(),
+            title: &slot.title,
+            artist: &slot.artist,
+        })
+        .collect()
+}
+
+fn set_timeline(contents: &Contents, tracks: &HashMap<String, Track>) -> Timeline {
+    let durations: Vec<_> = contents
+        .slots
+        .iter()
+        .map(|slot| tracks.get(slot.track_id.as_ref()?)?.duration)
+        .collect();
+    Timeline::mixed(
+        &durations,
+        contents.overlap_seconds.into(),
+        contents.target_seconds,
+    )
+}
+
 /// The full set with what the library currently says about its tracks.
 fn view(db: &Connection, set: &Set) -> Result<Value> {
     let contents = &set.contents;
@@ -342,16 +462,12 @@ fn view(db: &Connection, set: &Set) -> Result<Value> {
         (Some(_), None) => set_mix::Slot::Missing,
         (Some(_), Some(track)) => set_mix::Slot::Track(track.side),
     };
-    let durations: Vec<_> = contents
-        .slots
-        .iter()
-        .map(|slot| find(slot).and_then(|track| track.duration))
-        .collect();
+    let timeline = set_timeline(contents, &tracks);
     let unknown = contents
         .slots
         .iter()
-        .zip(&durations)
-        .filter(|(slot, duration)| slot.track_id.is_some() && duration.is_none())
+        .zip(&timeline.spans)
+        .filter(|(slot, span)| slot.track_id.is_some() && !span.timed)
         .count();
     let transitions: Vec<_> = contents
         .slots
@@ -389,9 +505,21 @@ fn view(db: &Connection, set: &Set) -> Result<Value> {
             .query_row(query, [&set.id], |row| row.get(0))
             .optional()?)
     };
-    result["estimatedSeconds"] = json!(
-        set_mix::estimated_seconds(&durations, contents.overlap_seconds.into()).round() as u64
+    let levels = energy::levels(
+        db,
+        contents
+            .slots
+            .iter()
+            .filter_map(|slot| slot.track_id.as_deref()),
+    )?;
+    result["curve"] = json!(contents.curve);
+    result["timeline"] = timeline.show(
+        &set_items(contents),
+        &tracks,
+        &levels,
+        contents.curve.as_ref(),
     );
+    result["estimatedSeconds"] = json!(timeline.total.round() as u64);
     result["unknownDurations"] = json!(unknown);
     result["transitions"] = json!(transitions);
     result["undo"] = json!(step(
@@ -454,6 +582,7 @@ fn blank(payload: &Value) -> Result<Set> {
             },
             slots: Vec::new(),
             shelf: Vec::new(),
+            curve: set_curve(&payload["curve"])?,
         },
         created_at: time.clone(),
         updated_at: time,
@@ -545,6 +674,7 @@ fn update(db: &Connection, payload: &Value) -> Result<Value> {
             "date" => contents.date = set_date(value)?,
             "targetSeconds" => contents.target_seconds = set_target(value)?,
             "overlapSeconds" => contents.overlap_seconds = set_overlap(value)?,
+            "curve" => contents.curve = set_curve(value)?,
             _ => bail!("Unknown set field: {field}."),
         }
     }
@@ -558,6 +688,14 @@ fn update(db: &Connection, payload: &Value) -> Result<Value> {
         (
             contents.overlap_seconds != set.contents.overlap_seconds,
             "Change overlap",
+        ),
+        (
+            contents.curve != set.contents.curve,
+            if contents.curve.is_some() {
+                "Set energy curve"
+            } else {
+                "Clear energy curve"
+            },
         ),
     ]
     .into_iter()
@@ -980,6 +1118,251 @@ fn save_as_playlist(db: &Connection, payload: &Value) -> Result<Value> {
     }))
 }
 
+/// A curve from anchor slots and the levels of their tracks. A level given in the request
+/// wins over the track's, and is needed where there is none.
+fn anchor_curve(db: &Connection, payload: &Value) -> Result<Curve> {
+    let set = require_set(db, &payload["id"])?;
+    check_revision(&set, payload)?;
+    let contents = &set.contents;
+    let (low, high) = set_curve::range(payload)?;
+    let anchors = &payload["anchors"];
+    let opener = position(contents, &anchors["opener"])?;
+    let closer = position(contents, &anchors["closer"])?;
+    let mut peaks = id_list(&anchors["peaks"], "Peaks")?
+        .into_iter()
+        .map(|peak| position(contents, &json!(peak)))
+        .collect::<Result<Vec<_>>>()?;
+    ensure!((1..=3).contains(&peaks.len()), "Choose one to three peaks.");
+    ensure!(opener < closer, "The opener must come before the closer.");
+    peaks.sort_unstable();
+    ensure!(
+        peaks.iter().all(|&peak| peak > opener && peak < closer),
+        "Each peak must come between the opener and the closer."
+    );
+    ensure!(
+        peaks.windows(2).all(|pair| pair[0] != pair[1]),
+        "Choose each peak once."
+    );
+
+    let ids = contents
+        .slots
+        .iter()
+        .filter_map(|slot| slot.track_id.as_deref());
+    let tracks = load(db, ids)?;
+    let timeline = set_timeline(contents, &tracks);
+    let anchors: Vec<_> = std::iter::once(opener)
+        .chain(peaks)
+        .chain([closer])
+        .collect();
+    let known = energy::levels(
+        db,
+        anchors
+            .iter()
+            .filter_map(|&index| contents.slots[index].track_id.as_deref()),
+    )?;
+    let (mut points, mut unknown) = (Vec::new(), Vec::new());
+    for index in anchors {
+        let slot = &contents.slots[index];
+        let level = match &payload["levels"][&slot.id] {
+            Value::Null => slot
+                .track_id
+                .as_ref()
+                .and_then(|id| known.get(id))
+                .map(|level| level.value),
+            given => Some(
+                given
+                    .as_f64()
+                    .filter(|level| level.fract() == 0. && (1. ..=10.).contains(level))
+                    .context("Energy levels are whole numbers from 1 to 10.")?
+                    as u8,
+            ),
+        };
+        match level {
+            Some(level) => points.push((timeline.middle(index), level)),
+            None => {
+                let title = slot
+                    .track_id
+                    .as_ref()
+                    .and_then(|id| tracks.get(id))
+                    .map_or(&slot.title, |track| &track.title);
+                unknown.push(match title.as_str() {
+                    "" => format!("slot {}", index + 1),
+                    title => title.to_owned(),
+                });
+            }
+        }
+    }
+    ensure!(
+        unknown.is_empty(),
+        "Give an energy level for: {}.",
+        unknown.join(", ")
+    );
+    set_curve::anchored(&points, low, high)
+}
+
+/// A curve to look at before saving it.
+fn preview_curve(db: &Connection, payload: &Value) -> Result<Value> {
+    let curve = if !payload["anchors"].is_null() {
+        anchor_curve(db, payload)?
+    } else {
+        let (low, high) = set_curve::range(payload)?;
+        if payload["raw"].is_null() {
+            let shape = set_curve::Shape::deserialize(&payload["shape"])
+                .ok()
+                .context("Choose a curve shape.")?;
+            set_curve::template(shape, low, high)?
+        } else {
+            set_curve::freehand(list(&payload["raw"], "Raw points")?, low, high)?
+        }
+    };
+    Ok(serde_json::to_value(curve)?)
+}
+
+/// Tracks played one after another, without overlap or curve.
+fn track_timeline(db: &Connection, ids: &[&str]) -> Result<Value> {
+    let tracks = load(db, ids.iter().copied())?;
+    let levels = energy::levels(db, ids.iter().copied())?;
+    let items: Vec<_> = ids
+        .iter()
+        .map(|&id| Item {
+            slot_id: None,
+            track_id: Some(id),
+            title: "",
+            artist: "",
+        })
+        .collect();
+    let durations: Vec<_> = ids.iter().map(|&id| tracks.get(id)?.duration).collect();
+    Ok(Timeline::mixed(&durations, 0., None).show(&items, &tracks, &levels, None))
+}
+
+struct Play {
+    id: i64,
+    track_id: String,
+    started_at: i64,
+}
+
+/// The history cut into sessions, oldest first.
+fn sessions(db: &Connection) -> Result<Vec<Vec<Play>>> {
+    let mut query = db.prepare("SELECT id, track_id, started_at FROM play_events ORDER BY id")?;
+    let plays = query.query_map([], |row| {
+        Ok(Play {
+            id: row.get(0)?,
+            track_id: row.get(1)?,
+            started_at: row.get(2)?,
+        })
+    })?;
+    let mut sessions: Vec<Vec<Play>> = Vec::new();
+    for play in plays {
+        let play = play?;
+        match sessions.last_mut() {
+            Some(session)
+                if session.last().is_some_and(|last| {
+                    play.started_at.saturating_sub(last.started_at) <= SESSION_GAP_MS
+                }) =>
+            {
+                session.push(play)
+            }
+            _ => sessions.push(vec![play]),
+        }
+    }
+    Ok(sessions)
+}
+
+/// Past sessions, newest first. A session is named after its first play.
+fn session_list(db: &Connection) -> Result<Value> {
+    Ok(sessions(db)?
+        .iter()
+        .rev()
+        .map(|plays| {
+            json!({
+                "sessionId": plays[0].id.to_string(), "startedAt": plays[0].started_at,
+                "lastStartedAt": plays[plays.len() - 1].started_at, "trackCount": plays.len(),
+            })
+        })
+        .collect())
+}
+
+/// A session at its recorded start times. History has no end times, so a play ends after
+/// its duration or when the next one starts, whichever is first.
+fn session_timeline(db: &Connection, session_id: &str) -> Result<Value> {
+    let plays = sessions(db)?
+        .into_iter()
+        .find(|plays| plays[0].id.to_string() == session_id)
+        .context("That session is no longer in the history.")?;
+    let ids = plays.iter().map(|play| play.track_id.as_str());
+    let tracks = load(db, ids.clone())?;
+    let levels = energy::levels(db, ids)?;
+    let first = plays[0].started_at;
+    // A clock set back must not put a play before the one it followed.
+    let mut latest = 0.0_f64;
+    let starts: Vec<_> = plays
+        .iter()
+        .map(|play| {
+            latest = latest.max(play.started_at.saturating_sub(first) as f64 / 1000.);
+            latest
+        })
+        .collect();
+    let spans: Vec<_> = plays
+        .iter()
+        .enumerate()
+        .map(|(index, play)| {
+            let start = starts[index];
+            let next = starts.get(index + 1).copied();
+            let duration = tracks.get(&play.track_id).and_then(|track| track.duration);
+            let end = match duration {
+                Some(duration) => next.map_or(start + duration, |next| next.min(start + duration)),
+                None => next.unwrap_or(start),
+            };
+            set_mix::Span {
+                start,
+                end,
+                timed: duration.is_some(),
+            }
+        })
+        .collect();
+    let total = spans.iter().map(|span| span.end).fold(0., f64::max);
+    let timeline = Timeline {
+        spans,
+        total,
+        length: total,
+    };
+    let items: Vec<_> = plays
+        .iter()
+        .map(|play| Item {
+            slot_id: None,
+            track_id: Some(&play.track_id),
+            title: "",
+            artist: "",
+        })
+        .collect();
+    let mut result = timeline.show(&items, &tracks, &levels, None);
+    for (index, play) in plays.iter().enumerate() {
+        result["rows"][index]["playedAt"] = json!(play.started_at);
+    }
+    Ok(result)
+}
+
+fn energy_timeline(db: &Connection, payload: &Value) -> Result<Value> {
+    let given: Vec<_> = ["playlistId", "setId", "trackIds", "sessionId"]
+        .into_iter()
+        .filter(|&field| !payload[field].is_null())
+        .collect();
+    match given[..] {
+        ["setId"] => {
+            let mut set = view(db, &require_set(db, &payload["setId"])?)?;
+            Ok(set["timeline"].take())
+        }
+        ["playlistId"] => {
+            let mut playlist = require(db, Playlists, id(&payload["playlistId"])?)?;
+            resolve_playlist_members(db, std::slice::from_mut(&mut playlist))?;
+            track_timeline(db, &id_list(&playlist["trackIds"], "Track IDs")?)
+        }
+        ["trackIds"] => track_timeline(db, &id_list(&payload["trackIds"], "Track IDs")?),
+        ["sessionId"] => session_timeline(db, id(&payload["sessionId"])?),
+        _ => bail!("Choose one playlist, set, list of tracks or session."),
+    }
+}
+
 /// The sets in a backup, leaving out deleted ones. Older backups have none.
 pub(super) fn read_backup(db: &Connection) -> Result<Vec<Set>> {
     let present: bool = db.query_row(
@@ -1023,7 +1406,15 @@ pub(super) fn replace(db: &Connection, sets: &[Set]) -> Result<()> {
 }
 
 pub(super) fn dispatch(library: &Library, action: &str, payload: &Value) -> Result<Value> {
-    let writes = !matches!(action, "listSets" | "getSet" | "libraryStep");
+    let writes = !matches!(
+        action,
+        "listSets"
+            | "getSet"
+            | "libraryStep"
+            | "previewSetCurve"
+            | "energyTimeline"
+            | "listSessions"
+    );
     library.transaction(writes, |db| match action {
         "listSets" => summaries(db),
         "getSet" => view(db, &require_set(db, &payload["id"])?),
@@ -1039,6 +1430,9 @@ pub(super) fn dispatch(library: &Library, action: &str, payload: &Value) -> Resu
         "saveSetAsPlaylist" => save_as_playlist(db, payload),
         // Tells a caller which library edits came before now.
         "libraryStep" => Ok(json!(undo_step(db)?)),
+        "previewSetCurve" => preview_curve(db, payload),
+        "energyTimeline" => energy_timeline(db, payload),
+        "listSessions" => session_list(db),
         _ => bail!("Unknown set action: {action}"),
     })
 }

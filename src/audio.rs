@@ -4,6 +4,7 @@ mod beat_refine;
 mod compatibility;
 mod detail;
 mod drone_key;
+pub(crate) mod energy;
 mod key_analysis;
 mod myna_key;
 pub(crate) mod phrases;
@@ -312,12 +313,13 @@ enum DecodePurpose {
     Key,
     Analyze { sample_seconds: u32 },
     Detail,
+    Energy,
 }
 
 impl DecodePurpose {
     fn sample_seconds(self) -> u32 {
         match self {
-            Self::Verify | Self::Detail => 0,
+            Self::Verify | Self::Detail | Self::Energy => 0,
             Self::Fingerprint => KEY_SAMPLE_SECONDS,
             Self::Phrase => 15 * 60,
             Self::Key => FAST_KEY_SAMPLE_SECONDS,
@@ -332,6 +334,7 @@ struct DecodedAudio {
     samples: Vec<f32>,
     waveform: Option<Waveform>,
     detail: Option<detail::DetailBuilder>,
+    energy: Option<energy::EnergyBuilder>,
 }
 
 pub(crate) fn decode_first_audio(path: &Path) -> Result<()> {
@@ -367,7 +370,12 @@ fn decode_while(
                 DecodePurpose::Key => purpose.sample_seconds(),
                 _ => MAX_ANALYSIS_SECONDS,
             };
-            compatibility::convert(path, &wave, seconds).with_context(|| {
+            // Energy needs both channels and the treble that the other analyses do without.
+            let format = match purpose {
+                DecodePurpose::Energy => compatibility::WIDE,
+                _ => compatibility::NARROW,
+            };
+            compatibility::convert(path, &wave, seconds, format).with_context(|| {
                 format!("The native decoder does not support this audio format ({error})")
             })?;
             decode_native(&wave, purpose, wanted)
@@ -477,6 +485,11 @@ fn decode_native(
             rate > 0 && (source_rate == 0 || source_rate == rate),
             "The audio sample rate changed during decoding."
         );
+        // The analysis buffers grow with the rate, and a damaged header can claim any.
+        ensure!(
+            !matches!(purpose, DecodePurpose::Energy) || rate <= energy::MAX_RATE,
+            "The audio file claims an impossible sample rate."
+        );
         let channels = audio.spec().channels().count();
         ensure!(channels > 0, "The audio track contains no channels.");
         let result = decoded.get_or_insert_with(|| {
@@ -496,6 +509,8 @@ fn decode_native(
                     .then(|| Waveform::new(rate, RESOLUTION)),
                 detail: matches!(purpose, DecodePurpose::Detail)
                     .then(|| detail::DetailBuilder::new(f64::from(source_rate), step)),
+                energy: matches!(purpose, DecodePurpose::Energy)
+                    .then(|| energy::EnergyBuilder::new(f64::from(source_rate), channels)),
             }
         });
         if matches!(purpose, DecodePurpose::Verify) {
@@ -503,7 +518,10 @@ fn decode_native(
         }
         let frames = audio.frames().min(frame_limit - frame_count);
         let start = (step - frame_count % step) % step;
-        if let Some(detail) = result.detail.as_mut() {
+        if let Some(energy) = result.energy.as_mut() {
+            audio.copy_to_vec_interleaved(&mut interleaved);
+            energy.push(&interleaved[..frames * channels], channels)?;
+        } else if let Some(detail) = result.detail.as_mut() {
             audio.copy_to_vec_interleaved(&mut interleaved);
             for frame in interleaved[..frames * channels].chunks_exact(channels) {
                 detail.push(mono(frame));

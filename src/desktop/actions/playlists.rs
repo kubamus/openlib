@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
+use slint::Model;
 
 use super::{
     Controller, Filters, Form, FormKind, array, choice_field, fold, manual, number, options, shown,
@@ -616,6 +617,7 @@ const RULE_FIELDS: &[(&str, &str)] = &[
     ("Musical key", "key"),
     ("BPM", "bpm"),
     ("Rating", "rating"),
+    ("Energy", "energyLevel"),
     ("Track search", "trackSearch"),
     ("Preparation", "prepStatus"),
     ("Collection", "collection"),
@@ -636,6 +638,32 @@ const RULE_OPERATORS: &[(&str, &str)] = &[
     ("Is empty", "empty"),
     ("Has a value", "notEmpty"),
 ];
+
+/// Energy is compared as a number only.
+fn operators(field: &str) -> Vec<String> {
+    RULE_OPERATORS
+        .iter()
+        .filter(|(_, id)| {
+            field != "Energy"
+                || !matches!(*id, "contains" | "exact" | "startsWith" | "endsWith")
+        })
+        .map(|(name, _)| (*name).to_owned())
+        .collect()
+}
+
+/// After another field is chosen for a rule, offers what it can be compared with.
+pub(super) fn offer_operators(form: &mut Form, index: usize) -> Option<usize> {
+    let chosen = index.checked_sub(5).filter(|rule| rule % 3 == 0)?;
+    let choices = operators(form.value(chosen + 5));
+    let old = form.fields.get(index + 1)?;
+    if old.options.row_count() == choices.len() {
+        return None;
+    }
+    let kept = choices.iter().find(|choice| old.value == **choice);
+    let choice = kept.map_or("At least", String::as_str).to_owned();
+    form.fields[index + 1] = choice_field("Operator", &choice, choices);
+    Some(index + 1)
+}
 
 pub(super) fn append_rule(form: &mut Form, rule: &Value) {
     let field = RULE_FIELDS
@@ -671,10 +699,7 @@ pub(super) fn append_rule(form: &mut Form, rule: &Value) {
         choice_field(
             "Operator",
             operator,
-            RULE_OPERATORS
-                .iter()
-                .map(|(name, _)| (*name).to_owned())
-                .collect(),
+            operators(field),
         ),
         text_field(
             "Value",
@@ -729,6 +754,12 @@ fn rules_from_filters(filters: &Filters, query: &str, view: &str) -> Vec<Value> 
     if let Some(rating) = filters.rating {
         rules.push(json!({"field":"rating", "operator":"gte", "value":rating}));
     }
+    if let Some(min) = filters.energy_min {
+        rules.push(json!({"field":"energyLevel", "operator":"gte", "value":min}));
+    }
+    if let Some(max) = filters.energy_max {
+        rules.push(json!({"field":"energyLevel", "operator":"lte", "value":max}));
+    }
     if !filters.key.is_empty() {
         rules.push(json!({"field":"key", "operator":"is", "value":filters.key}));
     }
@@ -759,4 +790,33 @@ fn rules_from_filters(filters: &Filters, query: &str, view: &str) -> Vec<Value> 
         rules.push(json!({"field":"prepStatus", "operator":"is", "value":status}));
     }
     rules
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_energy_filter_becomes_rules() {
+        let filters = Filters {
+            energy_min: Some(4),
+            energy_max: Some(6),
+            ..Default::default()
+        };
+        assert_eq!(
+            rules_from_filters(&filters, "", "library"),
+            [
+                json!({"field": "energyLevel", "operator": "gte", "value": 4}),
+                json!({"field": "energyLevel", "operator": "lte", "value": 6}),
+            ]
+        );
+        let missing = Filters {
+            missing: "energyLevel".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            rules_from_filters(&missing, "", "library"),
+            [json!({"field": "energyLevel", "operator": "empty", "value": ""})]
+        );
+    }
 }

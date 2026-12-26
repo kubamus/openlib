@@ -1,0 +1,783 @@
+import { Theme, Sheet, ActionButton, IconButton, Subtle, VectorIcon, TextField, Select, KeyBadge } from "theme.slint";
+import { Workspace } from "workspace-data.slint";
+import { TableLayout } from "table-layout.slint";
+import { Deck } from "deck.slint";
+import { Focus, FocusTrap, ChoiceKeys, Announcer } from "focus.slint";
+
+// A point of the curve that can be moved.
+export struct CurvePoint {
+    x: length,
+    y: length,
+    spoken: string,
+}
+
+// A shape to choose, with a picture of it.
+export struct CurveShape {
+    name: string,
+    line: string,
+}
+
+export struct CurveTick {
+    x: length,
+    label: string,
+}
+
+export struct CurveKey {
+    x: length,
+    key: string,
+    // "+3" when more tracks follow before the next badge fits.
+    more: string,
+}
+
+// One choice under "From my tracks…".
+export struct CurveAnchor {
+    label: string,
+    options: [string],
+    index: int,
+    // The energy the library knows, as it is shown. Without one it is asked for.
+    level: string,
+    spoken: string,
+    asks: bool,
+    given: int,
+    title: string,
+}
+
+// Energy curves and timelines. The logic is in src/desktop/curve.rs. Paths are in logical pixels
+// of the plot, whose size comes from `resized`.
+export global Curves {
+    in property <bool> open;
+    // Energy, BPM and key, to read only.
+    in property <bool> timeline;
+    in property <string> name;
+
+    // What it comes to in one sentence, and what helps to go on.
+    in property <string> headline;
+    in property <string> detail;
+
+    // The plot.
+    in property <string> line;
+    // Around the plan, where a track fits. And from each track that does not, to the plan.
+    in property <string> corridor;
+    in property <string> stems;
+    // Under the line that joins the tracks where there is no plan.
+    in property <string> ground;
+    in property <string> dots-set;
+    in property <string> dots-estimated;
+    in property <string> dots-unknown;
+    in property <[CurveTick]> ticks;
+    // Where the target length ends, or -1 when nothing lies past it.
+    in property <length> past: -1px;
+    // What is at the line that stands in the plot: the chosen point, the cursor or the pointer.
+    // Then where it crosses the energy of the track and the plan. -1 for what is not there.
+    in property <string> words;
+    in property <string> words-more;
+    in property <string> words-spoken;
+    in property <length> mark-x: -1px;
+    in property <length> mark-energy: -1px;
+    in property <length> mark-plan: -1px;
+    // It follows the pointer.
+    in property <bool> scrubbing;
+    callback resized(length, length, length);
+
+    // The editor.
+    in property <[CurveShape]> shapes;
+    // From 1. 0 without a curve, and past the last for one of your own.
+    in property <int> shape;
+    in property <bool> has-curve;
+    in property <bool> changed-curve;
+    // Apply is on its way, so nothing here can be edited.
+    out property <bool> saving: Workspace.busy && !self.timeline;
+    in property <[CurvePoint]> points;
+    in property <int> chosen;
+    in-out property <bool> drawing;
+    in property <string> stroke;
+    // 0 nothing under the pointer, 1 a point, 2 the line.
+    in property <int> under;
+    in property <string> time-unit;
+    // What the two fields show, and what is typed into them.
+    in-out property <string> point-time;
+    in-out property <string> point-energy;
+    in property <bool> time-fixed;
+    // Said after a change.
+    in property <string> note;
+    in property <string> error;
+    callback choose-shape(int);
+    callback press(length, length);
+    callback drag(length, length);
+    callback release();
+    callback point-at(length, length);
+    callback leave();
+    // "previous", "next", "first", "last", "up", "down", "earlier", "later", "add", "remove", "clear".
+    callback key(string);
+    callback choose(int);
+    // Takes in what was typed.
+    callback commit();
+    callback apply();
+    callback cancel();
+
+    // From my tracks.
+    in-out property <bool> from-tracks;
+    in property <bool> can-use-tracks;
+    in property <[CurveAnchor]> anchors;
+    callback open-tracks();
+    callback choose-anchor(int, int);
+    callback give-level(int, int);
+    callback preview();
+
+    // The timeline.
+    in property <string> bpm-line;
+    in property <string> bpm-dots;
+    in property <string> bpm-high;
+    in property <string> bpm-low;
+    in property <[CurveKey]> keys;
+    in property <string> basis;
+    in property <string> missing;
+    in property <[string]> sessions;
+    in property <int> session;
+    callback choose-session(int);
+    // The track at the cursor: its stretch of time, and -1 for what is not known.
+    in property <length> band-x;
+    in property <length> band-width;
+    in property <length> bpm-y;
+    in property <int> rows;
+    in property <int> cursor;
+    // The words of the track at the cursor are in one of two elements by turns. VoiceOver reads
+    // what it moves to, and there is no element for each of a thousand tracks.
+    in property <[string]> voices;
+    in property <int> voice;
+
+    // The strip in the Set tab.
+    in property <bool> has-strip;
+    in property <string> strip-headline;
+    in property <string> strip-line;
+    in property <string> strip-corridor;
+    in property <string> strip-stems;
+    in property <string> strip-set;
+    in property <string> strip-estimated;
+    in property <string> strip-unknown;
+    in property <length> strip-past: -1px;
+    callback strip-resized(length, length);
+    // The slot nearest to a place in the strip.
+    pure callback strip-at(length) -> int;
+}
+
+// The marks shared by the strip, the editor and the timeline.
+component EnergyMarks inherits Rectangle {
+    in property <string> line;
+    in property <string> corridor;
+    in property <string> stems;
+    in property <string> ground;
+    in property <string> set;
+    in property <string> estimated;
+    in property <string> unknown;
+    in property <length> past;
+    in property <length> dot: 7px;
+    in property <brush> line-tint: Theme.stage-text;
+    // Past the target length.
+    if root.past >= 0px : Rectangle {
+        x: root.past; y: 0px; width: max(0px, root.width - root.past); height: parent.height;
+        background: Theme.surface;
+    }
+    if root.ground != "" : Path {
+        fit: preserve; x: 0px; y: 0px; width: 100%; height: 100%; commands: root.ground;
+        fill: @linear-gradient(180deg, #ffffff1f 0%, #ffffff00 100%);
+    }
+    if root.corridor != "" : Rectangle {
+        // The band can reach over the edges.
+        clip: true;
+        Path { fit: preserve; x: 0px; y: 0px; width: 100%; height: 100%; commands: root.corridor; fill: Theme.surface-hi; }
+    }
+    Path { fit: preserve; x: 0px; y: 0px; width: 100%; height: 100%; commands: root.stems; stroke: Theme.mark-soft; stroke-width: 1px; }
+    Path { fit: preserve; x: 0px; y: 0px; width: 100%; height: 100%; commands: root.line; stroke: root.line-tint; stroke-width: 2px; stroke-line-join: round; stroke-line-cap: round; }
+    Path { fit: preserve; x: 0px; y: 0px; width: 100%; height: 100%; commands: root.unknown; stroke: Theme.muted; stroke-width: 1.25px; }
+    Path { fit: preserve; x: 0px; y: 0px; width: 100%; height: 100%; commands: root.estimated; stroke: Theme.faint; stroke-width: root.dot; stroke-line-cap: round; }
+    Path { fit: preserve; x: 0px; y: 0px; width: 100%; height: 100%; commands: root.set; stroke: Theme.fg; stroke-width: root.dot; stroke-line-cap: round; }
+}
+
+// The line that stands in a plot, and where it crosses the plan and the track.
+component Crossing inherits Rectangle {
+    in property <length> top: -6px;
+    if Curves.mark-x >= 0px : Rectangle {
+        x: Curves.mark-x - 0.5px; width: 1px; y: root.top; height: parent.height - self.y;
+        background: Curves.scrubbing ? Theme.mark-soft : Theme.line-hi;
+    }
+    if Curves.mark-plan >= 0px : Rectangle {
+        x: Curves.mark-x - 4px; y: Curves.mark-plan - 4px; width: 8px; height: 8px; border-radius: 4px;
+        background: Theme.panel; border-width: 2px; border-color: Theme.stage-text;
+    }
+    if Curves.mark-energy >= 0px : Rectangle {
+        x: Curves.mark-x - 6px; y: Curves.mark-energy - 6px; width: 12px; height: 12px; border-radius: 6px;
+        background: Theme.accent;
+    }
+}
+
+// What is at that line, just above it. It has its own row, so it never covers the plot.
+component Readout inherits Rectangle {
+    height: 20px;
+    accessible-role: text;
+    accessible-label: Curves.words-spoken;
+    HorizontalLayout {
+        x: clamp(Curves.mark-x - self.width / 2, 0px, parent.width - self.width);
+        width: min(self.preferred-width, parent.width);
+        spacing: 8px;
+        Text { text: Curves.words; color: Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 0; accessible-role: none; }
+        if Curves.words-more != "" : Text { text: Curves.words-more; color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; min-width: 0px; accessible-role: none; }
+    }
+}
+
+// The plan and the tracks above the slots. It says how they go together, and for one slot when
+// the pointer or the keyboard is on it. All of it opens the editor.
+export component CurveStrip inherits Rectangle {
+    // The slot to point out, or -1.
+    in property <int> index: -1;
+    in property <float> across;
+    // From the top, or -1 when nothing is known.
+    in property <float> level: -1;
+    in property <string> plan;
+    in property <string> plan-spoken;
+    // The slot under the pointer, or -1.
+    out property <int> pointed: hit.has-hover ? Curves.strip-at(hit.mouse-x - plot.x) : -1;
+    callback opened();
+    height: 60px;
+    accessible-role: button;
+    accessible-label: "Energy curve, " + (root.index < 0 ? Curves.strip-headline : "slot \{root.index + 1}, " + root.plan-spoken);
+    accessible-description: "Opens the curve to edit";
+    accessible-action-default => { root.opened(); }
+
+    Rectangle {
+        x: 10px; width: parent.width - 20px; height: parent.height - 2px; y: 0px;
+        border-radius: Theme.radius;
+        background: hit.pressed ? Theme.press : hit.has-hover ? Theme.hover : transparent;
+        border-width: keys.has-focus && Focus.by-keys ? 2px : 0px;
+        border-color: Theme.focus;
+    }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) { return reject; }
+            if (event.text == Key.Return) { if (!event.repeat) { root.opened(); } return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.opened(); } }
+    plot := EnergyMarks {
+        x: 22px; y: 6px; width: parent.width - 44px; height: 32px;
+        private property <length> wide: self.width;
+        init => { Curves.strip-resized(self.width, self.height); }
+        changed wide => { Curves.strip-resized(self.width, self.height); }
+        line: Curves.strip-line; corridor: Curves.strip-corridor; stems: Curves.strip-stems;
+        set: Curves.strip-set; estimated: Curves.strip-estimated; unknown: Curves.strip-unknown;
+        past: Curves.strip-past;
+        dot: 5px;
+        if root.index >= 0 : Rectangle {
+            x: clamp(root.across * parent.width - 0.5px, 0px, parent.width - 1px); y: -2px; width: 1px; height: parent.height + 4px;
+            background: Theme.mark-soft;
+        }
+        if root.index >= 0 && root.level >= 0 : Rectangle {
+            x: root.across * parent.width - 5px; y: root.level * parent.height - 5px;
+            width: 10px; height: 10px; border-radius: 5px;
+            background: Theme.accent;
+        }
+    }
+    Text {
+        x: 18px; y: 41px; width: parent.width - 36px; height: 16px;
+        accessible-role: none;
+        text: root.index < 0 ? Curves.strip-headline : "Slot \{root.index + 1}: " + root.plan;
+        color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
+    }
+}
+
+component LegendEntry inherits HorizontalLayout {
+    in property <string> label;
+    in property <brush> fill;
+    in property <bool> hollow;
+    spacing: 5px;
+    Rectangle {
+        width: 7px;
+        Rectangle {
+            width: 7px; height: 7px; border-radius: 3.5px;
+            background: root.fill;
+            border-width: root.hollow ? 1.25px : 0px; border-color: Theme.muted;
+        }
+    }
+    Text { text: root.label; color: Theme.muted; font-size: 12px; vertical-alignment: center; accessible-role: none; }
+    Rectangle { width: 8px; }
+}
+
+component Legend inherits HorizontalLayout {
+    spacing: 5px;
+    horizontal-stretch: 0;
+    alignment: end;
+    if Curves.corridor != "" : HorizontalLayout {
+        spacing: 5px;
+        Rectangle {
+            width: 16px;
+            Rectangle { height: 12px; border-radius: 3px; background: Theme.surface-hi; Rectangle { height: 2px; background: Theme.stage-text; } }
+        }
+        Text { text: "Fits the plan"; color: Theme.muted; font-size: 12px; vertical-alignment: center; accessible-role: none; }
+        Rectangle { width: 8px; }
+    }
+    if Curves.dots-set != "" : LegendEntry { label: "Set by you"; fill: Theme.fg; }
+    if Curves.dots-estimated != "" : LegendEntry { label: "Estimated"; fill: Theme.faint; }
+    if Curves.dots-unknown != "" : LegendEntry { label: "No energy"; fill: transparent; hollow: true; }
+}
+
+// Levels at the left of a plot, 10 at the top.
+component Levels inherits Rectangle {
+    in property <length> gutter;
+    // Between a number and the plot.
+    in property <length> away: 8px;
+    // What the ends mean.
+    in property <bool> named;
+    for level in [10, 7, 4, 1] : Rectangle {
+        x: 0px; y: (10 - level) / 9 * parent.height; height: 1px;
+        background: Theme.line;
+        Text {
+            x: -root.gutter; y: -8px; width: root.gutter - root.away; height: 16px;
+            accessible-role: none; text: level; color: Theme.faint; font-size: 12px;
+            horizontal-alignment: right; vertical-alignment: center;
+        }
+        if root.named && (level == 10 || level == 1) : Text {
+            x: -root.gutter; y: level == 10 ? 7px : -21px; width: root.gutter - root.away; height: 14px;
+            accessible-role: none; text: level == 10 ? "peak" : "calm"; color: Theme.faint; font-size: 11px;
+            horizontal-alignment: right; vertical-alignment: center;
+        }
+    }
+}
+
+// One shape: its picture and its name.
+component ShapeTile inherits Rectangle {
+    in property <CurveShape> shape;
+    in property <bool> active;
+    in property <bool> ring;
+    callback chosen();
+    border-radius: Theme.radius;
+    background: root.active ? Theme.press : hit.has-hover && hit.enabled ? Theme.surface-hi : Theme.surface;
+    border-width: root.active && root.ring ? 2px : 0px; border-color: Theme.focus;
+    accessible-role: radio-button;
+    accessible-label: root.shape.name;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    accessible-enabled: hit.enabled;
+    accessible-action-default => { if (hit.enabled) { root.chosen(); } }
+    Path {
+        x: (parent.width - self.width) / 2; y: 8px; width: 56px; height: 20px;
+        fit: preserve; commands: root.shape.line;
+        stroke: root.active || hit.has-hover ? Theme.fg : Theme.muted; stroke-width: 2px; stroke-line-join: round; stroke-line-cap: round;
+    }
+    Text {
+        x: 4px; y: 31px; width: parent.width - 8px; height: 16px;
+        text: root.shape.name; color: root.active || hit.has-hover ? Theme.fg : Theme.muted;
+        font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+        accessible-role: none;
+    }
+    hit := TouchArea { enabled: !Curves.saving; clicked => { root.chosen(); } }
+}
+
+component ShapeRow inherits Rectangle {
+    height: 52px;
+    private property <int> current: Curves.shape >= 1 && Curves.shape <= Curves.shapes.length ? Curves.shape - 1 : -1;
+    accessible-role: radio-group;
+    accessible-label: "Shape";
+    accessible-delegate-focus: root.current;
+    HorizontalLayout {
+        spacing: 8px;
+        for shape[index] in Curves.shapes : ShapeTile {
+            horizontal-stretch: 1; preferred-width: 0px;
+            shape: shape; active: root.current == index; ring: keys.ring;
+            chosen => { Curves.choose-shape(index + 1); }
+        }
+    }
+    keys := ChoiceKeys {
+        count: Curves.shapes.length;
+        current: root.current;
+        chosen(index) => { Curves.choose-shape(index + 1); }
+    }
+    // Otherwise the chosen one has it.
+    if keys.ring && root.current < 0 : Rectangle {
+        x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
+        border-radius: Theme.radius-card; border-width: 2px; border-color: Theme.focus;
+    }
+}
+
+component Ticks inherits Rectangle {
+    height: 18px;
+    for tick in Curves.ticks : Text {
+        x: tick.x - (tick.x < 1px ? 0px : self.width / 2); width: self.preferred-width; height: 100%;
+        accessible-role: none; text: tick.label; color: Theme.faint; font-size: 12px; vertical-alignment: center;
+    }
+}
+
+component Editor inherits Rectangle {
+    keys := FocusScope {
+        accessible-role: AccessibleRole.list;
+        accessible-label: "Energy curve";
+        accessible-description: Curves.has-curve ? "Left and right choose a point, up and down change its energy" : "No curve yet";
+        accessible-item-count: Curves.points.length;
+        accessible-delegate-focus: Curves.has-curve ? Curves.chosen : -1;
+        key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.meta) { return reject; }
+            if (event.text == Key.LeftArrow) { Curves.key(event.modifiers.alt ? "earlier" : "previous"); return accept; }
+            if (event.text == Key.RightArrow) { Curves.key(event.modifiers.alt ? "later" : "next"); return accept; }
+            if (event.modifiers.alt) { return reject; }
+            if (event.text == Key.UpArrow) { Curves.key("up"); return accept; }
+            if (event.text == Key.DownArrow) { Curves.key("down"); return accept; }
+            if (event.text == Key.Home) { Curves.key("first"); return accept; }
+            if (event.text == Key.End) { Curves.key("last"); return accept; }
+            if (event.text == Key.Backspace || event.text == Key.Delete) { if (!event.repeat) { Curves.key("remove"); } return accept; }
+            if (event.text == "a" || event.text == "A") { if (!event.repeat) { Curves.key("add"); } return accept; }
+            if (event.text == " ") { if (!event.repeat) { Deck.toggle(); } return accept; }
+            return reject;
+        }
+        plot := EnergyMarks {
+            x: 44px; width: parent.width - 54px;
+            y: 30px; height: max(40px, parent.height - 56px);
+            private property <length> wide: self.width;
+            private property <length> tall: self.height;
+            init => { Curves.resized(self.width, self.height, 0px); }
+            changed wide => { Curves.resized(self.width, self.height, 0px); }
+            changed tall => { Curves.resized(self.width, self.height, 0px); }
+            line: Curves.stroke == "" ? Curves.line : ""; corridor: Curves.stroke == "" ? Curves.corridor : ""; stems: Curves.stroke == "" ? Curves.stems : "";
+            set: Curves.dots-set; estimated: Curves.dots-estimated; unknown: Curves.dots-unknown;
+            past: Curves.past;
+            Levels { x: 0px; y: 0px; width: 100%; height: 100%; gutter: 44px; away: 15px; named: true; }
+            Crossing { visible: Curves.stroke == ""; }
+            if Curves.stroke != "" : Path {
+                fit: preserve; x: 0px; y: 0px; width: 100%; height: 100%;
+                commands: Curves.line; stroke: Theme.faint; stroke-width: 1px;
+            }
+            if Curves.stroke != "" : Path {
+                fit: preserve; x: 0px; y: 0px; width: 100%; height: 100%;
+                commands: Curves.stroke; stroke: Theme.accent; stroke-width: 2.5px; stroke-line-cap: round; stroke-line-join: round;
+            }
+            if Curves.past >= 0px && self.width - Curves.past > 142px : Text {
+                x: Curves.past + 8px; y: 4px; width: parent.width - self.x; height: 16px;
+                accessible-role: none; text: "Past the target length"; color: Theme.faint; font-size: 12px;
+            }
+            hit := TouchArea {
+                // Wider than the plot, for the points at its edges.
+                x: -8px; y: -8px; width: parent.width + 16px; height: parent.height + 16px;
+                mouse-cursor: Curves.saving ? default : Curves.drawing ? crosshair : Curves.under == 1 ? move : Curves.under == 2 ? pointer : default;
+                private property <length> mx: self.mouse-x;
+                private property <length> my: self.mouse-y;
+                function hover() { if (self.has-hover && !self.pressed) { Curves.point-at(self.mouse-x - 8px, self.mouse-y - 8px); } }
+                changed mx => { self.hover(); }
+                changed my => { self.hover(); }
+                changed has-hover => { if (!self.has-hover) { Curves.leave(); } }
+                pointer-event(event) => {
+                    if (event.button != PointerEventButton.left) { return; }
+                    if (event.kind == PointerEventKind.down) { keys.focus(); Curves.press(self.mouse-x - 8px, self.mouse-y - 8px); }
+                    else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) { Curves.release(); }
+                }
+                moved => { if (self.pressed) { Curves.drag(self.mouse-x - 8px, self.mouse-y - 8px); } }
+            }
+            for point[index] in Curves.points : Rectangle {
+                private property <bool> chosen: index == Curves.chosen;
+                private property <length> size: self.chosen ? 14px : 10px;
+                x: point.x - self.size / 2; y: point.y - self.size / 2; width: self.size; height: self.size;
+                // Square, so a point is not taken for a track.
+                border-radius: 3px;
+                background: self.chosen ? Theme.accent : Theme.panel;
+                border-width: 2px; border-color: self.chosen ? Theme.accent : Theme.muted;
+                accessible-role: list-item;
+                accessible-label: point.spoken;
+                accessible-item-index: index;
+                accessible-item-selectable: true;
+                accessible-item-selected: self.chosen;
+                accessible-action-default => { Curves.choose(index); keys.focus(); }
+                if self.chosen && keys.has-focus && Focus.by-keys : Rectangle {
+                    x: -5px; y: -5px; width: parent.width + 10px; height: parent.height + 10px;
+                    border-radius: 7px; border-width: 2px; border-color: Theme.focus;
+                }
+            }
+        }
+        if Curves.has-curve || Curves.scrubbing : Readout { x: plot.x - 8px; y: 0px; width: plot.width + 16px; }
+        Ticks { x: plot.x; y: parent.height - 18px; width: plot.width; }
+        // Otherwise the chosen point has it.
+        if keys.has-focus && Focus.by-keys && !Curves.has-curve : Rectangle {
+            border-radius: Theme.radius; border-width: 2px; border-color: Theme.focus;
+        }
+    }
+}
+
+component PointRow inherits HorizontalLayout {
+    spacing: 8px;
+    height: 30px;
+    Text { text: Curves.has-curve ? "Point \{Curves.chosen + 1} of \{Curves.points.length}" : "No points"; min-width: 88px; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; accessible-role: none; }
+    Text { text: Curves.time-unit; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; accessible-role: none; }
+    TextField {
+        width: 66px; horizontal-stretch: 0;
+        accessible-label: "Time of the point, " + Curves.time-unit;
+        enabled: Curves.has-curve && !Curves.time-fixed && !Curves.saving;
+        text <=> Curves.point-time;
+        accepted => { Curves.commit(); }
+        changed has-focus => { if (!self.has-focus) { Curves.commit(); } }
+    }
+    Text { text: "Energy"; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; accessible-role: none; }
+    TextField {
+        width: 60px; horizontal-stretch: 0;
+        accessible-label: "Energy of the point, 1 to 10";
+        enabled: Curves.has-curve && !Curves.saving;
+        text <=> Curves.point-energy;
+        accepted => { Curves.commit(); }
+        changed has-focus => { if (!self.has-focus) { Curves.commit(); } }
+    }
+    Rectangle { horizontal-stretch: 1; }
+    ActionButton { icon: "plus"; label: "Add point"; enabled: !Curves.saving; clicked => { Curves.key("add"); } }
+    ActionButton { label: "Remove point"; enabled: Curves.has-curve && !Curves.time-fixed && !Curves.saving; clicked => { Curves.key("remove"); } }
+}
+
+// Reads a curve off tracks of the set.
+component FromTracks inherits Rectangle {
+    border-radius: Theme.radius-card;
+    background: Theme.surface;
+    accessible-role: groupbox;
+    accessible-label: "Curve from my tracks";
+    VerticalLayout {
+        padding: 12px; spacing: 8px;
+        alignment: start;
+        HorizontalLayout {
+            height: 24px;
+            Text { horizontal-stretch: 1; text: "From my tracks"; color: Theme.fg; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+            IconButton {
+                icon: "close"; icon-size: 11px; width: 24px; horizontal-padding: 0px; quiet: true;
+                min-height: 24px; max-height: 24px;
+                description: "Close From my tracks";
+                clicked => { Curves.from-tracks = false; Focus.settle(); }
+            }
+        }
+        for anchor[index] in Curves.anchors : HorizontalLayout {
+            height: 30px; spacing: 6px;
+            Text { width: 46px; text: anchor.label; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; accessible-role: none; }
+            Select {
+                accessible-label: anchor.label; enabled: !Curves.saving;
+                model: anchor.options; current-index: anchor.index;
+                min-width: 60px;
+                chosen(choice, _) => { Curves.choose-anchor(index, choice); }
+            }
+            Rectangle {
+                width: 76px;
+                if !anchor.asks : Text {
+                    x: 6px; width: parent.width - 6px; height: 100%;
+                    text: anchor.level;
+                    accessible-label: anchor.spoken;
+                    color: Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center;
+                }
+                if anchor.asks : Select {
+                    width: 100%; min-width: 0px;
+                    accessible-label: "Energy of " + anchor.title + " for this curve"; enabled: !Curves.saving;
+                    model: ["1–10", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
+                    current-index: anchor.given;
+                    chosen(level, _) => { Curves.give-level(index, level); }
+                }
+            }
+        }
+        ActionButton { label: "Preview"; description: "Preview the curve from these tracks"; enabled: !Workspace.busy; clicked => { Curves.preview(); } }
+        Text {
+            text: "An energy you give here is only used for this curve.";
+            color: Theme.faint; font-size: 12px; wrap: word-wrap;
+        }
+    }
+}
+
+component LaneName inherits Text {
+    x: 0px; width: 60px; height: 16px;
+    color: Theme.muted; font-size: 12.5px; font-weight: 600; vertical-alignment: center;
+    accessible-role: none;
+}
+
+component Timeline inherits Rectangle {
+    private property <length> lanes: max(100px, root.height - 26px - 40px - 38px - root.top);
+    // The row of the readout.
+    private property <length> top: 26px;
+    private property <length> energy-height: root.lanes * 0.6;
+    private property <length> bpm-height: root.lanes * 0.4;
+    private property <length> bpm-top: 8px + root.energy-height + 24px;
+    private property <length> keys-top: root.bpm-top + root.bpm-height + 16px;
+    keys := FocusScope {
+        enabled: Curves.rows > 0;
+        accessible-role: AccessibleRole.list;
+        accessible-label: "Energy, BPM and key of " + Curves.name;
+        accessible-item-count: Curves.rows;
+        accessible-delegate-focus: Curves.voice;
+        key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) { return reject; }
+            if (event.text == Key.LeftArrow || event.text == Key.UpArrow) { Curves.key("previous"); return accept; }
+            if (event.text == Key.RightArrow || event.text == Key.DownArrow) { Curves.key("next"); return accept; }
+            if (event.text == Key.PageUp) { Curves.key("page-back"); return accept; }
+            if (event.text == Key.PageDown) { Curves.key("page-on"); return accept; }
+            if (event.text == Key.Home) { Curves.key("first"); return accept; }
+            if (event.text == Key.End) { Curves.key("last"); return accept; }
+            if (event.text == " ") { if (!event.repeat) { Deck.toggle(); } return accept; }
+            return reject;
+        }
+        for words[index] in Curves.voices : Rectangle {
+            x: plot.x; y: plot.y; width: plot.width; height: plot.height;
+            accessible-role: list-item;
+            accessible-label: words;
+            accessible-item-index: Curves.cursor;
+        }
+        LaneName { y: root.top; text: "Energy"; }
+        LaneName { y: root.top + root.bpm-top - 8px; text: "BPM"; }
+        LaneName { y: root.top + root.keys-top + 3px; text: "Key"; }
+        for label[index] in [Curves.bpm-high, Curves.bpm-low] : Text {
+            x: 0px; y: root.top + root.bpm-top - 8px + (index == 0 ? 0px : root.bpm-height); width: 76px; height: 16px;
+            visible: label != "";
+            accessible-role: none; text: label; color: Theme.faint; font-size: 12px;
+            horizontal-alignment: right; vertical-alignment: center;
+        }
+        plot := Rectangle {
+            x: 84px; y: root.top; width: parent.width - 94px; height: root.keys-top + 38px;
+            private property <length> wide: self.width;
+            private property <length> tall: root.lanes;
+            init => { Curves.resized(self.width, root.energy-height, root.bpm-height); }
+            changed wide => { Curves.resized(self.width, root.energy-height, root.bpm-height); }
+            changed tall => { Curves.resized(self.width, root.energy-height, root.bpm-height); }
+            if Curves.rows > 0 : Rectangle {
+                x: Curves.band-x; width: Curves.band-width;
+                background: Theme.surface;
+            }
+            Levels { x: 0px; y: 8px; width: 100%; height: root.energy-height; gutter: 30px; }
+            EnergyMarks {
+                x: 0px; y: 8px; width: 100%; height: root.energy-height;
+                line: Curves.line; corridor: Curves.corridor; stems: Curves.stems; ground: Curves.ground;
+                set: Curves.dots-set; estimated: Curves.dots-estimated; unknown: Curves.dots-unknown;
+                past: Curves.past;
+            }
+            EnergyMarks {
+                x: 0px; y: root.bpm-top; width: 100%; height: root.bpm-height;
+                line: Curves.bpm-line; line-tint: Theme.faint;
+                set: Curves.bpm-dots;
+                past: Curves.past; dot: 5px;
+            }
+            // The line goes through all three.
+            if Curves.rows > 0 : Rectangle {
+                x: Curves.mark-x - 0.5px; y: 8px + root.energy-height; width: 1px; height: root.keys-top - self.y;
+                background: Curves.scrubbing ? Theme.mark-soft : Theme.line-hi;
+            }
+            if Curves.rows > 0 : Crossing { x: 0px; y: 8px; width: 100%; height: root.energy-height; }
+            if Curves.rows > 0 && Curves.bpm-y >= 0px : Rectangle {
+                x: Curves.mark-x - 5px; y: root.bpm-top + Curves.bpm-y - 5px; width: 10px; height: 10px; border-radius: 5px;
+                background: Theme.accent;
+            }
+            for mark in Curves.keys : KeyBadge {
+                x: mark.x - self.width / 2; y: root.keys-top; width: 34px;
+                key: mark.key; tint: TableLayout.key-color(mark.key);
+                if mark.more != "" : Text {
+                    y: 23px; width: 100%; height: 14px;
+                    accessible-role: none; text: mark.more; color: Theme.faint; font-size: 11px;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+            hit := TouchArea {
+                private property <length> mx: self.mouse-x;
+                changed mx => { if (self.has-hover) { Curves.point-at(self.mouse-x, self.mouse-y); } }
+                changed has-hover => { if (!self.has-hover) { Curves.leave(); } }
+                clicked => { keys.focus(); Curves.press(self.mouse-x, self.mouse-y); }
+            }
+        }
+        Readout { x: plot.x; y: 0px; width: plot.width; accessible-role: none; }
+        Ticks { x: plot.x; y: parent.height - 18px; width: plot.width; }
+        if keys.has-focus && Focus.by-keys : Rectangle {
+            x: -6px; y: -6px; width: parent.width + 12px; height: parent.height + 12px;
+            border-radius: Theme.radius; border-width: 2px; border-color: Theme.focus;
+        }
+    }
+}
+
+export component CurveSheet inherits Rectangle {
+    background: Theme.scrim;
+    accessible-role: groupbox;
+    accessible-label: (Curves.timeline ? "Energy, BPM and key, " : "Energy curve, ") + Curves.name;
+    init => { trap.enter(); }
+    TouchArea {
+        // A click beside the sheet must not cost a drawn curve.
+        clicked => { if (!Curves.changed-curve) { Curves.cancel(); } }
+        scroll-event(event) => { return accept; }
+    }
+    trap := FocusTrap {
+        Sheet {
+            width: min(parent.width - 48px, 1100px);
+            height: min(parent.height - 48px, 660px);
+            TouchArea {}
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                HorizontalLayout {
+                    height: 22px; spacing: 16px;
+                    Text {
+                        horizontal-stretch: 1; min-width: 0px;
+                        accessible-role: none;
+                        text: (Curves.timeline ? "Energy, BPM and key · " : "Energy curve · ") + Curves.name;
+                        color: Theme.fg; font-size: 16px; font-weight: 650; vertical-alignment: center; overflow: elide;
+                    }
+                    Legend {}
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        horizontal-stretch: 1; spacing: 2px; alignment: center;
+                        Text { text: Curves.headline; color: Theme.fg; font-size: 14px; font-weight: 600; wrap: word-wrap; }
+                        Text {
+                            text: Curves.timeline ? Curves.basis + (Curves.missing == "" ? "" : " " + Curves.missing) : Curves.detail;
+                            color: Theme.muted; font-size: 12.5px; wrap: word-wrap;
+                        }
+                    }
+                    if !Curves.timeline : VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            height: 30px; spacing: 8px;
+                            ActionButton {
+                                label: "From my tracks…"; enabled: Curves.can-use-tracks && !Curves.saving; selected: Curves.from-tracks;
+                                tooltip: Curves.can-use-tracks ? "Make the plan from your opener, peaks and closer" : "Needs a set with three tracks";
+                                clicked => { if (Curves.from-tracks) { Curves.from-tracks = false; } else { Curves.open-tracks(); } }
+                            }
+                            ActionButton {
+                                icon: "edit"; label: "Draw"; checkable: true; enabled: !Curves.saving; selected: Curves.drawing;
+                                description: "Draw the curve freely";
+                                clicked => { Curves.drawing = !Curves.drawing; }
+                            }
+                        }
+                    }
+                }
+                // In a low window it makes room for the list of tracks.
+                if !Curves.timeline && !(Curves.from-tracks && root.height < 700px) : ShapeRow {}
+                if Curves.timeline && Curves.sessions.length > 0 : HorizontalLayout {
+                    height: 30px; alignment: start;
+                    Select {
+                        width: 300px;
+                        accessible-label: "Session";
+                        model: Curves.sessions; current-index: Curves.session;
+                        chosen(index, _) => { Curves.choose-session(index); }
+                    }
+                }
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: 12px;
+                    if !Curves.timeline : Editor { horizontal-stretch: 1; min-height: 140px; }
+                    if Curves.timeline : Timeline { horizontal-stretch: 1; min-height: 210px; }
+                    if !Curves.timeline && Curves.from-tracks : FromTracks { width: 290px; horizontal-stretch: 0; }
+                }
+                if !Curves.timeline : PointRow {}
+                HorizontalLayout {
+                    height: 30px; spacing: 8px;
+                    if !Curves.timeline : ActionButton {
+                        label: "Clear curve"; quiet: true; enabled: Curves.has-curve && !Workspace.busy;
+                        clicked => { Curves.key("clear"); }
+                    }
+                    if Curves.note != "" : Announcer { text: Curves.note; }
+                    Text {
+                        horizontal-stretch: 1; min-width: 0px;
+                        text: Curves.error;
+                        accessible-live-region: assertive;
+                        color: Theme.danger; font-size: 12.5px; vertical-alignment: center; wrap: word-wrap; overflow: elide;
+                    }
+                    ActionButton { label: Curves.timeline ? "Done" : "Cancel"; enabled: !Workspace.busy; clicked => { Curves.cancel(); } }
+                    if !Curves.timeline : ActionButton {
+                        label: "Apply"; primary: true; enabled: !Workspace.busy;
+                        clicked => { Curves.apply(); }
+                    }
+                }
+            }
+        }
+    }
+}

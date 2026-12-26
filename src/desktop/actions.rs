@@ -1,6 +1,13 @@
 mod analyze;
 mod bulk;
 mod commands;
+#[cfg(debug_assertions)]
+mod column_steps;
+#[cfg(debug_assertions)]
+mod curve_steps;
+mod energy;
+#[cfg(debug_assertions)]
+mod energy_steps;
 mod icons;
 #[cfg(debug_assertions)]
 mod keys;
@@ -19,6 +26,7 @@ mod smoke;
 
 pub(super) use analyze::fields_for as analysis_fields;
 use commands::CommandEntry;
+pub(super) use energy::{Energy, cell as energy_cell, progress as estimate_progress};
 pub(super) use menus::MenuTarget;
 use playlists::append_rule;
 #[cfg(debug_assertions)]
@@ -82,6 +90,8 @@ enum FormKind {
     NewSet(Option<Vec<String>>),
     /// The set's id, and its details when the form opened.
     SetDetails(String, Value),
+    EstimateEnergy(energy::Targets),
+    CopyEnergy(energy::Copy),
 }
 
 #[derive(Clone)]
@@ -326,6 +336,12 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
                 }
                 true
             }
+            "playlist-timeline" => {
+                if let Some(list) = playlist {
+                    this.open_playlist_timeline(string(&list, "id"), string(&list, "name"));
+                }
+                true
+            }
             "delete-playlist" => {
                 if let Some(list) = playlist {
                     let is_folder = list["isFolder"] == true;
@@ -412,6 +428,7 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
                 set_choice(field, value.as_str());
             }
         }
+        this.form_choice_changed(index as usize);
     });
     let this = controller.clone();
     workspace.on_toggle_form_tag(move |name| this.toggle_form_tag(name.as_str()));
@@ -448,6 +465,7 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
     let this = controller.clone();
     workspace.on_quick_rate(move |index, stars| this.apply_quick_rate(index, stars));
     menus::bind(&workspace, controller);
+    energy::bind(ui, controller);
     let this = controller.clone();
     workspace.on_close_quick_rate(move || {
         if let Some(ui) = this.ui() {
@@ -665,7 +683,9 @@ impl Controller {
         {
             ui.global::<Workspace>().set_shelf("".into());
         }
-        if self.set_builder_command(command, &ids, playlist.as_ref())? {
+        if self.set_builder_command(command, &ids, playlist.as_ref())?
+            || self.energy_command(command, &ids, cursor.as_deref())?
+        {
             return Ok(());
         }
         match command {
@@ -1237,6 +1257,8 @@ impl Controller {
                 &filters.rating.map(|n| n.to_string()).unwrap_or_default(),
                 "Any",
             ),
+            text_field("Energy from", &shown(&json!(filters.energy_min)), "Any, 1 to 10"),
+            text_field("Energy to", &shown(&json!(filters.energy_max)), "Any, 1 to 10"),
             choice_field(
                 "Preparation",
                 &filters.prep,
@@ -1250,6 +1272,7 @@ impl Controller {
             "key" => "Musical key",
             "bpm" => "BPM",
             "rating" => "Rating",
+            "energyLevel" => "Energy",
             "tags" => "Tags",
             _ => "Any",
         };
@@ -1264,6 +1287,7 @@ impl Controller {
                 "Musical key",
                 "BPM",
                 "Rating",
+                "Energy",
                 "Tags",
             ]),
         ));
@@ -1422,6 +1446,8 @@ impl Controller {
             FormKind::Change(action, payload, success) => {
                 self.change(action, payload.clone(), success)
             }
+            FormKind::EstimateEnergy(targets) => self.submit_estimate(&form, targets)?,
+            FormKind::CopyEnergy(copy) => self.submit_energy_copy(&form, copy)?,
             FormKind::Analyze(ids) => self.submit_analysis(&form, ids),
             FormKind::Compare(choices) => self.submit_comparison(&form, choices)?,
             FormKind::NewSet(_) | FormKind::SetDetails(..) => self.submit_set_form(&form)?,
@@ -1545,23 +1571,31 @@ fn read_filters(form: &Form) -> Result<Filters> {
         !matches!((bpm_min, bpm_max), (Some(min), Some(max)) if min > max),
         "Minimum BPM must be at most maximum BPM."
     );
+    let (energy_min, energy_max) = (energy::level(form.value(6))?, energy::level(form.value(7))?);
+    ensure!(
+        !matches!((energy_min, energy_max), (Some(min), Some(max)) if min > max),
+        "Energy from must be at most Energy to."
+    );
     Ok(Filters {
         bpm_min,
         bpm_max,
+        energy_min,
+        energy_max,
         key: form.value(2).into(),
         genre: form.value(3).into(),
         tag: form.value(4).into(),
         rating: metadata_change("rating", form.value(5))?.as_i64(),
         mix: None,
-        missing: match form.value(7) {
+        missing: match form.value(9) {
             "Musical key" => "key".into(),
+            "Energy" => "energyLevel".into(),
             "Any" | "" => "".into(),
             value => value.to_ascii_lowercase(),
         },
-        prep: if form.value(6) == "Any" {
+        prep: if form.value(8) == "Any" {
             String::new()
         } else {
-            form.value(6).into()
+            form.value(8).into()
         },
     })
 }

@@ -51,6 +51,7 @@ const COLUMNS: &[Column] = &[
     numeric("rating", "Rating", 92),
     column("genre", "Genre", 110),
     numeric("duration", "Time", 72),
+    numeric("energyLevel", "Energy", 76),
     column("artist", "Artist", 114),
     column("tags", "Tags", 76),
     column("cueCount", "Cues", 58),
@@ -68,8 +69,8 @@ const COLUMNS: &[Column] = &[
     column("audioSpecs", "Audio specs", 230),
 ];
 
-// The selection column (24px) and the trailing gutter (14px).
-const ROW_CHROME: f32 = 38.0;
+// The selection column (40px) and the trailing gutter (14px).
+const ROW_CHROME: f32 = 54.0;
 const BATCH_SIZE: usize = 16;
 const COVER_BATCH_SIZE: usize = 12;
 /// Beyond this many tracks (about 40 MB), covers outside the view are forgotten.
@@ -236,6 +237,7 @@ impl Table {
     }
 
     pub fn update_row(&self, row: &mut TrackRow, track: &Value) {
+        (row.energy, row.energy_level, row.energy_estimated) = super::actions::energy_cell(track);
         row.tags = tags(track).into();
         row.album = string(track, "album").into();
         row.album_artist = string(track, "albumArtist").into();

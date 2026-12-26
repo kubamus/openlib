@@ -17,6 +17,7 @@ import { Workflows, WorkflowPanel } from "workflows.slint";
 import { Focus, FocusTrap, FocusEntry } from "focus.slint";
 import { Sets, SetsPage } from "sets.slint";
 import { SpectrogramState, SpectrogramOverlay, SpectrogramTick } from "spectrogram.slint";
+import { Curves, CurveSheet } from "curve.slint";
 
 export { Theme } from "tokens.slint";
 export { Focus } from "focus.slint";
@@ -24,9 +25,11 @@ export { Sets, SetRow, SetSlot } from "sets.slint";
 export { Workspace, TrackRow, MixRow, NavigationRow, EditorField, MarkerRow, CommandItem, ShortcutSection, ShortcutRow, MenuOption, TagOption } from "workspace-data.slint";
 export { TableLayout, TrackColumn, ColumnOption } from "table-layout.slint";
 export { Deck, WavePalette, CueMark, CuePad, DeckPhrase, DeckSection, QueueTrack, WaveBin, BeatSegment, GridLabel, RulerTick } from "deck.slint";
+export { Energy } from "energy.slint";
 export { Workflows, WorkflowField, WorkflowMarker, WorkflowRow, WorkflowAction } from "workflows.slint";
 export { WorkflowPhraseMark } from "phrase-timeline.slint";
 export { SpectrogramState, SpectrogramTick } from "spectrogram.slint";
+export { Curves, CurvePoint, CurveShape, CurveTick, CurveKey, CurveAnchor } from "curve.slint";
 
 component BrandMark inherits Rectangle {
     width: 23px;
@@ -255,7 +258,7 @@ export component MainWindow inherits Window {
     private property <length> notice-area: root.tools-open ? root.content-width : workspace.width;
     private property <bool> editor-open: Workspace.form-title != "";
     private property <bool> about-open;
-    private property <bool> modal-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Workspace.menu-open;
+    private property <bool> modal-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Curves.open || Workspace.menu-open;
     private property <bool> can-run-menu: !root.modal-open && !Workspace.busy;
     private property <bool> multi-bar-open: !root.tools-open && (Workspace.selection-count > 1 || Workspace.hidden-selection-count > 0);
     private property <bool> own-filters: Workspace.active-filter-count > (Workspace.mix-filter-label != "" ? 1 : 0);
@@ -273,7 +276,7 @@ export component MainWindow inherits Window {
     }
 
     // A dialog that keeps the keyboard to itself.
-    private property <bool> dialog-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open;
+    private property <bool> dialog-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Curves.open;
     private property <bool> has-rows: Workspace.tracks.length > 0;
     // The table takes over from an empty view, and hands over to one.
     changed has-rows => {
@@ -324,7 +327,7 @@ export component MainWindow inherits Window {
     }
     public function reveal-cursor() { table.reveal-cursor(); }
     public function file-drop-enabled() -> bool {
-        return !Workflows.open && !root.editor-open && !root.about-open && !TableLayout.editor-open && !SpectrogramState.open && !Workspace.menu-open && !Workspace.busy;
+        return !Workflows.open && !root.editor-open && !root.about-open && !TableLayout.editor-open && !SpectrogramState.open && !Curves.open && !Workspace.menu-open && !Workspace.busy;
     }
     public function file-drop-destination(x: float, y: float) -> string {
         if (!root.file-drop-enabled()) { return ""; }
@@ -400,6 +403,7 @@ export component MainWindow inherits Window {
             MenuItem { title: "Bulk Edit…"; enabled: root.can-run-menu && Workspace.selection-count > 0; activated => { Workspace.command("bulk-edit"); } }
             MenuSeparator {}
             MenuItem { title: "Analyze Selected Tracks…"; enabled: root.can-run-menu; activated => { Workspace.command("analyze"); } }
+            MenuItem { title: "Estimate Energy…"; enabled: root.can-run-menu && (Workspace.selection-count > 0 || Workspace.cursor-index >= 0); activated => { Workspace.command("energy-estimate"); } }
             MenuItem { title: "Toggle Phrase Analysis for New Imports"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("toggle-phrase-background"); } }
             MenuItem { title: "Analyze Missing Keys"; enabled: root.can-run-menu; activated => { Workspace.command("missing-keys"); } }
             MenuItem { title: "Find Mixable Tracks…"; enabled: root.can-run-menu; activated => { Workspace.command("workflow:mix"); } }
@@ -425,7 +429,7 @@ export component MainWindow inherits Window {
             MenuItem { title: "Forward"; enabled: root.can-run-menu && Workspace.can-go-forward && !root.tools-open; activated => { Workspace.go-forward(); } }
             MenuSeparator {}
             MenuItem { title: "Search Library"; shortcut: @keys(Control + F); enabled: root.can-run-menu && !root.tools-open; activated => { root.find(); } }
-            MenuItem { title: "Commands…"; shortcut: @keys(Control + K); enabled: !TableLayout.editor-open && !root.about-open && !SpectrogramState.open && (!root.editor-open || Workspace.command-mode) && !Workspace.busy; activated => { Workspace.close-menu(); Workspace.command("commands"); } }
+            MenuItem { title: "Commands…"; shortcut: @keys(Control + K); enabled: !TableLayout.editor-open && !root.about-open && !SpectrogramState.open && !Curves.open && (!root.editor-open || Workspace.command-mode) && !Workspace.busy; activated => { Workspace.close-menu(); Workspace.command("commands"); } }
             MenuItem { title: "Waveform Look…"; enabled: root.can-run-menu; activated => { Workspace.command("waveform-look"); } }
             MenuItem { title: "Track Columns…"; enabled: root.can-run-menu; activated => { Workspace.command("track-columns"); } }
             MenuItem { title: root.panel-shown && root.panel-tab == 0 ? "Hide Mixes Next" : "Show Mixes Next"; enabled: root.can-run-menu && !Workflows.busy; activated => { if (root.panel-shown && root.panel-tab == 0) { root.toggle-panel(); } else { Workspace.command("panel:mixes"); } } }
@@ -454,6 +458,7 @@ export component MainWindow inherits Window {
             MenuItem { title: Workspace.session-count < 0 ? "Start Set Session" : "Save Set Session…"; enabled: root.can-run-menu; activated => { Workspace.command("set-session"); } }
             MenuItem { title: "Save Playback History…"; enabled: root.can-run-menu; activated => { Workspace.command("save-history"); } }
             MenuItem { title: "Create Set from Playback History…"; enabled: root.can-run-menu; activated => { Workspace.command("set-from-history"); } }
+            MenuItem { title: "Energy, BPM and Key of Past Sessions…"; enabled: root.can-run-menu; activated => { Workspace.command("session-timeline"); } }
         }
         Menu {
             title: "Help";
@@ -473,6 +478,7 @@ export component MainWindow inherits Window {
             }
             if (event.text == Key.Escape && Workspace.menu-open) { Workspace.close-menu(); return accept; }
             if (event.text == Key.Escape && SpectrogramState.open) { SpectrogramState.close(); return accept; }
+            if (event.text == Key.Escape && Curves.open) { Curves.cancel(); return accept; }
             if (event.text == Key.Escape && TableLayout.editor-open) { TableLayout.cancel-editor(); return accept; }
             if (event.text == Key.Escape && root.about-open) { root.close-about(); return accept; }
             if (event.text == Key.Escape && root.editor-open) {
@@ -826,11 +832,14 @@ export component MainWindow inherits Window {
                                 tooltip: "Track columns and row height";
                                 clicked => { Workspace.command("track-columns"); }
                             }
-                            if !root.panel-shown && !filters.tight : IconButton {
+                            // Always here, so the panel closes where it opened.
+                            IconButton {
                                 icon: "inspector"; icon-size: 15px; width: 30px; horizontal-padding: 0px;
                                 quiet: true;
-                                description: "Show panel";
-                                tooltip: "Show mixes, details, and queue";
+                                checkable: true;
+                                selected: root.panel-shown;
+                                description: "Side panel";
+                                tooltip: root.panel-shown ? "Hide mixes, details, and queue" : "Show mixes, details, and queue";
                                 clicked => { root.toggle-panel(); }
                             }
                             if filters.tight : more-button := IconButton {
@@ -888,6 +897,11 @@ export component MainWindow inherits Window {
                                     label: "Create set…";
                                     description: "Create a set from what you played";
                                     clicked => { Workspace.command("set-from-history"); }
+                                }
+                                if Workspace.view == "history" && Workspace.tracks.length > 0 : IconButton {
+                                    icon: "activity"; icon-size: 15px;
+                                    description: "Energy, BPM and key of past sessions"; tooltip: "Energy, BPM and key";
+                                    clicked => { Workspace.command("session-timeline"); }
                                 }
                                 if Workspace.view == "history" : ActionButton {
                                     icon: "record";
@@ -1016,7 +1030,6 @@ export component MainWindow inherits Window {
                         height: parent.height - self.y - 8px;
                         tab: root.panel-tab;
                         show(which) => { Workspace.command("panel:" + which); }
-                        hide => { root.toggle-panel(); }
                         TouchArea { z: -1; }
                     }
                     if root.panel-docked : PaneHandle {
@@ -1216,6 +1229,7 @@ export component MainWindow inherits Window {
         if TableLayout.editor-open : TrackColumnEditor {}
         overlay := EditOverlay { visible: root.editor-open; }
         if SpectrogramState.open : SpectrogramOverlay {}
+        if Curves.open : CurveSheet {}
         Rectangle {
             visible: root.about-open;
             background: Theme.scrim;

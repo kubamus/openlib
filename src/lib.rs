@@ -9,6 +9,7 @@ mod localapi;
 mod mix_phrase;
 #[cfg(target_os = "macos")]
 mod rekordbox;
+pub mod set_curve;
 mod set_mix;
 mod tools;
 

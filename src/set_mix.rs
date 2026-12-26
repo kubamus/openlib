@@ -131,21 +131,51 @@ pub fn transition(from: Slot, to: Slot) -> Transition {
     }
 }
 
-/// The running time of tracks played in order, each mix overlapping by `overlap` seconds
-/// but never by more than half of the shorter track. Unknown durations are left out.
+/// Where a track, or a place for one, falls in the running order, in seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Span {
+    pub start: f64,
+    pub end: f64,
+    /// False when the duration is unknown: the span is only a place in the order.
+    pub timed: bool,
+}
+
+/// One span per entry, each mix overlapping by `overlap` seconds but never by more than
+/// half of the shorter track. An unknown duration takes no time: it is placed where the
+/// next mix would begin, and the known tracks around it mix with each other.
+pub fn spans(durations: &[Option<f64>], overlap: f64) -> impl Iterator<Item = Span> + '_ {
+    let overlap = overlap.max(0.);
+    // The end and length of the last track with a known duration.
+    let mut last: Option<(f64, f64)> = None;
+    durations.iter().map(move |duration| {
+        let known = duration.filter(|duration| duration.is_finite() && *duration > 0.);
+        let (end, length) = last.unwrap_or_default();
+        let shortest = known.map_or(length, |next| length.min(next));
+        let start = end - overlap.min(shortest / 2.);
+        match known {
+            Some(duration) => {
+                last = Some((start + duration, duration));
+                Span {
+                    start,
+                    end: start + duration,
+                    timed: true,
+                }
+            }
+            None => Span {
+                start,
+                end: start,
+                timed: false,
+            },
+        }
+    })
+}
+
+/// The running time of tracks played in order: where the last of `spans` ends.
 pub fn estimated_seconds(durations: &[Option<f64>], overlap: f64) -> f64 {
-    let known: Vec<f64> = durations
-        .iter()
-        .flatten()
-        .copied()
-        .filter(|duration| duration.is_finite() && *duration > 0.)
-        .collect();
-    let total: f64 = known.iter().sum();
-    let overlaps: f64 = known
-        .windows(2)
-        .map(|pair| overlap.max(0.).min(pair[0].min(pair[1]) / 2.))
-        .sum();
-    (total - overlaps).max(0.)
+    spans(durations, overlap)
+        .filter(|span| span.timed)
+        .last()
+        .map_or(0., |span| span.end)
 }
 
 #[cfg(test)]
@@ -230,5 +260,25 @@ mod tests {
             estimated_seconds(&[Some(100.), None, Some(-5.), Some(100.)], 10.),
             190.
         );
+    }
+
+    #[test]
+    fn places_every_entry_in_order() {
+        let durations = [None, Some(300.), None, Some(20.), Some(200.), None];
+        let spans: Vec<_> = spans(&durations, 32.)
+            .map(|span| (span.start, span.end, span.timed))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                (0., 0., false),
+                (0., 300., true),
+                (268., 268., false),
+                (290., 310., true),
+                (300., 500., true),
+                (468., 468., false),
+            ]
+        );
+        assert_eq!(estimated_seconds(&durations, 32.), 500.);
     }
 }

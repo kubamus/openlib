@@ -3,6 +3,7 @@ import { ActionButton, IconButton, Theme, VectorIcon, KeyBadge, CoverArt, TextFi
 import { Workspace } from "workspace-data.slint";
 import { TableLayout } from "table-layout.slint";
 import { Focus, FocusEntry, Announcer } from "focus.slint";
+import { Curves, CurveStrip } from "curve.slint";
 
 export struct SetRow {
     id: string,
@@ -29,6 +30,12 @@ export struct SetSlot {
     target: bool,
     // The whole row in words, with its number and the way into it.
     spoken: string,
+    // With a curve: its middle in time and its energy from the top, as parts of the strip, and
+    // both in words, "energy 7, plan 6". -1 when the energy is not known.
+    across: float,
+    level: float,
+    plan: string,
+    plan-spoken: string,
 }
 
 // The set builder. The logic is in src/desktop/sets.rs.
@@ -55,6 +62,8 @@ export global Sets {
     in property <string> undo;
     in property <string> redo;
     in-out property <int> cursor;
+    // The target's index, or -1.
+    in property <int> target-index: -1;
     in-out property <int> maybe-cursor;
     in-out property <bool> maybe-open;
     callback command(string);
@@ -229,6 +238,7 @@ component SlotRow inherits Rectangle {
 }
 
 component SlotList inherits Rectangle {
+    out property <bool> by-keys: keys.has-focus && Focus.by-keys;
     background: end.has-drag ? Theme.hover : transparent;
     forward-focus: keys;
     // Under and around the slots: after the last one.
@@ -540,7 +550,19 @@ export component SetPanel inherits Rectangle {
         clicked => { Sets.next-weak(); }
     }
     if Sets.weak-note != "" : Announcer { text: Sets.weak-note; }
-    SlotList { y: 82px; height: parent.height - self.y - shelf.height; }
+    // Five slots stay in view under the strip.
+    private property <length> below: root.height - 82px - shelf.height;
+    private property <bool> has-strip: Curves.has-strip && Sets.slots.length > 0 && root.below >= 60px + 5 * 66px;
+    if root.has-strip : CurveStrip {
+        y: 82px;
+        index: self.pointed >= 0 ? self.pointed : list.by-keys ? clamp(Sets.cursor, 0, max(0, Sets.slots.length - 1)) : -1;
+        across: Sets.slots[self.index].across;
+        level: Sets.slots[self.index].level;
+        plan: Sets.slots[self.index].plan;
+        plan-spoken: Sets.slots[self.index].plan-spoken;
+        opened => { Sets.command("curve"); }
+    }
+    list := SlotList { y: root.has-strip ? 142px : 82px; height: parent.height - self.y - shelf.height; }
     shelf := MaybeShelf { y: parent.height - self.height; room: root.height * 0.4; }
 }
 

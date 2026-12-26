@@ -58,7 +58,7 @@ pub(super) fn detect(path: &Path, mode: Mode) -> Result<BeatEvents> {
         {
             let temporary = tempfile::tempdir()?;
             let wave = temporary.path().join("converted.wav");
-            compatibility::convert(path, &wave, MAX_ANALYSIS_SECONDS + 1)
+            compatibility::convert(path, &wave, MAX_ANALYSIS_SECONDS + 1, compatibility::NARROW)
                 .context("Could not decode audio for Beat This! analysis.")?;
             analyze_file(tracker, &wave)?
         }

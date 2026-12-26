@@ -1,4 +1,5 @@
 mod actions;
+mod curve;
 mod drag;
 mod focus;
 mod jobs;
