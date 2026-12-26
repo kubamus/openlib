@@ -11,11 +11,13 @@ mod mix_phrase;
 mod rekordbox;
 pub mod set_curve;
 mod set_mix;
+mod suggest;
 mod tools;
 
 pub use audio::{DetailWave, grid_is_protected};
 pub use envelope::envelope;
-pub use tools::{KeyRelation, MIX_TOLERANCE, key_relation, matches_words, tempo_match, same_key, wheel_code, wheel_position};
+pub use suggest::PlaylistGone;
+pub use tools::{KeyRelation, KeyRule, MIX_TOLERANCE, key_relation, matches_words, tempo_match, same_key, wheel_code, wheel_position};
 mod watch;
 
 use std::{

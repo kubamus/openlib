@@ -274,15 +274,45 @@ pub fn key_relation(reference: (i32, bool), candidate: (i32, bool)) -> KeyRelati
     }
 }
 
-/// The candidate's tempo at half, same or double time, whichever is closest to the
-/// reference, and how far off that is in percent. `None` outside the tolerance.
-pub fn tempo_match(reference: f64, bpm: f64, tolerance: f64) -> Option<(f64, f64)> {
+/// How close two keys must be. The one definition for sets, suggestions and previews.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyRule {
+    /// The same wheel number: the same key or its relative.
+    Strict,
+    /// Strict, or one step up or down in the same mode: anything but a key clash.
+    Loose,
+    /// The key plays no part.
+    Off,
+}
+
+impl KeyRule {
+    pub fn accepts(self, relation: KeyRelation) -> bool {
+        match self {
+            Self::Strict => matches!(relation, KeyRelation::Same | KeyRelation::Relative),
+            Self::Loose => relation != KeyRelation::Other,
+            Self::Off => true,
+        }
+    }
+}
+
+/// The candidate's tempo as it is or, with `half_double`, at double or half time if that is
+/// closer to the reference.
+pub fn fold_tempo(reference: f64, bpm: f64, half_double: bool) -> Option<f64> {
     if !(reference.is_finite() && reference > 0. && bpm.is_finite() && bpm > 0.) {
         return None;
     }
-    let effective = [bpm, bpm * 2., bpm / 2.]
+    if !half_double {
+        return Some(bpm);
+    }
+    [bpm, bpm * 2., bpm / 2.]
         .into_iter()
-        .min_by(|a, b| (a - reference).abs().total_cmp(&(b - reference).abs()))?;
+        .min_by(|a, b| (a - reference).abs().total_cmp(&(b - reference).abs()))
+}
+
+/// The candidate's tempo at half, same or double time, whichever is closest to the
+/// reference, and how far off that is in percent. `None` outside the tolerance.
+pub fn tempo_match(reference: f64, bpm: f64, tolerance: f64) -> Option<(f64, f64)> {
+    let effective = fold_tempo(reference, bpm, true)?;
     let offset = (effective - reference).abs() / reference * 100.;
     (offset <= tolerance).then_some((effective, offset))
 }

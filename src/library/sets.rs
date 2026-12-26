@@ -4,8 +4,9 @@
 use super::*;
 use crate::set_curve::{self, Curve};
 use crate::set_mix;
+use crate::suggest::{self, Rules};
 use crate::tools::wheel_position;
-use chrono::{NaiveDate, SecondsFormat, Utc};
+use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 
 pub(super) const ACTIONS: &[&str] = &[
@@ -36,7 +37,7 @@ CREATE TABLE IF NOT EXISTS set_history (
 CREATE INDEX IF NOT EXISTS set_history_by_set ON set_history (set_id, id);
 ";
 
-const MAX_SLOTS: usize = 1000;
+pub const MAX_SLOTS: usize = 1000;
 const DEFAULT_OVERLAP: u32 = 32;
 const MAX_OVERLAP: u32 = 300;
 const MAX_TARGET: u32 = 7 * 24 * 60 * 60;
@@ -47,51 +48,57 @@ const DELETED_KEPT: usize = 20;
 const MAX_REVISION: u64 = 1 << 53;
 /// History stores only when plays started. A longer wait than this between two starts
 /// begins another session.
-const SESSION_GAP_MS: i64 = 30 * 60 * 1000;
+pub(super) const SESSION_GAP_MS: i64 = 30 * 60 * 1000;
 
 /// The part of a set that edits change and undo puts back.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Contents {
+pub(super) struct Contents {
     name: String,
     date: Option<String>,
-    target_seconds: Option<u32>,
-    overlap_seconds: u32,
-    slots: Vec<Slot>,
-    shelf: Vec<Shelved>,
+    pub(super) target_seconds: Option<u32>,
+    pub(super) overlap_seconds: u32,
+    pub(super) slots: Vec<Slot>,
+    pub(super) shelf: Vec<Shelved>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    curve: Option<Curve>,
+    pub(super) curve: Option<Curve>,
+    /// What suggestions must keep to anywhere in this set.
+    #[serde(default, skip_serializing_if = "Rules::is_default")]
+    pub(super) rules: Rules,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Set {
-    id: String,
+    pub(super) id: String,
     #[serde(flatten)]
-    contents: Contents,
-    created_at: String,
+    pub(super) contents: Contents,
+    pub(super) created_at: String,
     updated_at: String,
-    revision: u64,
+    pub(super) revision: u64,
     /// Set while the set waits to be restored; later deletions count higher.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    deleted: Option<u64>,
+    pub(super) deleted: Option<u64>,
 }
 
 /// `title` and `artist` are what the track was called when it was added, so a slot stays
 /// readable after the track leaves the library.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Slot {
-    id: String,
-    track_id: Option<String>,
-    title: String,
-    artist: String,
+pub(super) struct Slot {
+    pub(super) id: String,
+    pub(super) track_id: Option<String>,
+    pub(super) title: String,
+    pub(super) artist: String,
+    /// Keeps the slot out of automatic changes. Belongs to the track: it goes with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) pinned: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Shelved {
-    track_id: String,
+pub(super) struct Shelved {
+    pub(super) track_id: String,
     title: String,
     artist: String,
 }
@@ -114,16 +121,18 @@ fn now() -> String {
 }
 
 impl Slot {
-    fn empty(title: &str) -> Self {
+    pub(super) fn empty(title: &str) -> Self {
         Self {
             id: new_id(),
             track_id: None,
             title: title.into(),
             artist: String::new(),
+            pinned: false,
         }
     }
 
     fn fill(&mut self, entry: Shelved) {
+        self.pinned = false;
         self.track_id = Some(entry.track_id);
         self.title = entry.title;
         self.artist = entry.artist;
@@ -134,6 +143,14 @@ impl Slot {
         slot.fill(entry);
         slot
     }
+}
+
+/// A number above zero, also one written as text.
+pub(super) fn positive(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+        .filter(|number| number.is_finite() && *number > 0.0)
 }
 
 /// Reads only the fields sets need, for just the tracks asked about.
@@ -160,12 +177,6 @@ fn load<'a>(
             continue;
         };
         let data: Value = serde_json::from_str(&data)?;
-        let positive = |value: &Value| {
-            value
-                .as_f64()
-                .or_else(|| value.as_str()?.trim().parse().ok())
-                .filter(|number| number.is_finite() && *number > 0.0)
-        };
         tracks.insert(
             id.to_owned(),
             Track {
@@ -212,13 +223,13 @@ fn stored(db: &Connection, set_id: &str) -> Result<Option<Set>> {
         .transpose()
 }
 
-fn require_set(db: &Connection, value: &Value) -> Result<Set> {
+pub(super) fn require_set(db: &Connection, value: &Value) -> Result<Set> {
     stored(db, id(value)?)?
         .filter(|set| set.deleted.is_none())
         .context("Set no longer exists.")
 }
 
-fn all_sets(db: &Connection) -> Result<Vec<Set>> {
+pub(super) fn all_sets(db: &Connection) -> Result<Vec<Set>> {
     let mut query = db.prepare("SELECT data FROM sets ORDER BY rowid")?;
     let rows = query.query_map([], |row| row.get::<_, String>(0))?;
     rows.map(|data| serde_json::from_str(&data?).context("A set could not be read."))
@@ -252,6 +263,14 @@ impl Set {
         if let Some(curve) = &contents.curve {
             curve.check()?;
         }
+        contents.rules.check()?;
+        ensure!(
+            contents
+                .slots
+                .iter()
+                .all(|slot| slot.track_id.is_some() || !slot.pinned),
+            "An empty slot of a set is pinned."
+        );
         let mut slots = HashSet::new();
         ensure!(
             contents
@@ -272,7 +291,7 @@ impl Set {
     }
 }
 
-fn check_revision(set: &Set, payload: &Value) -> Result<()> {
+pub(super) fn check_revision(set: &Set, payload: &Value) -> Result<()> {
     let Some(expected) = payload
         .get("expectedRevision")
         .filter(|value| !value.is_null())
@@ -311,15 +330,7 @@ fn set_date(value: &Value) -> Result<Option<String>> {
     if value.is_null() {
         return Ok(None);
     }
-    let date = value
-        .as_str()
-        .filter(|date| {
-            date.len() == 10
-                && NaiveDate::parse_from_str(date, "%Y-%m-%d")
-                    .is_ok_and(|parsed| parsed.format("%Y-%m-%d").to_string() == *date)
-        })
-        .context("Enter the date as YYYY-MM-DD.")?;
-    Ok(Some(date.to_owned()))
+    Ok(Some(suggest::day(value)?.to_string()))
 }
 
 fn seconds(value: &Value, range: std::ops::RangeInclusive<u32>) -> Option<u32> {
@@ -377,12 +388,7 @@ impl Timeline {
     /// The middle of a row as a fraction of the length. With no duration known at all,
     /// rows are spaced evenly.
     fn middle(&self, index: usize) -> f64 {
-        if self.total > 0. {
-            let span = self.spans[index];
-            (span.start + span.end) / 2. / self.length
-        } else {
-            (index as f64 + 0.5) / self.spans.len() as f64
-        }
+        set_mix::middle(&self.spans, index, self.total, self.length)
     }
 
     fn show(
@@ -474,11 +480,10 @@ fn view(db: &Connection, set: &Set) -> Result<Value> {
         .windows(2)
         .map(|pair| {
             let mix = set_mix::transition(mix_slot(&pair[0]), mix_slot(&pair[1]));
-            json!({
-                "from": pair[0].id, "to": pair[1].id, "rating": mix.rating,
-                "tempoDelta": mix.tempo_delta, "tempoPercent": mix.tempo_percent,
-                "tempoMode": mix.tempo_mode, "key": mix.key, "reason": mix.reason,
-            })
+            let mut shown = mix.show();
+            shown["from"] = json!(pair[0].id);
+            shown["to"] = json!(pair[1].id);
+            shown
         })
         .collect();
 
@@ -486,6 +491,7 @@ fn view(db: &Connection, set: &Set) -> Result<Value> {
     for (index, slot) in contents.slots.iter().enumerate() {
         let shown = &mut result["slots"][index];
         shown["inLibrary"] = json!(find(slot).is_some());
+        shown["pinned"] = json!(slot.pinned);
         if let Some(track) = find(slot) {
             shown["title"] = json!(track.title);
             shown["artist"] = json!(track.artist);
@@ -513,6 +519,7 @@ fn view(db: &Connection, set: &Set) -> Result<Value> {
             .filter_map(|slot| slot.track_id.as_deref()),
     )?;
     result["curve"] = json!(contents.curve);
+    result["rules"] = json!(contents.rules);
     result["timeline"] = timeline.show(
         &set_items(contents),
         &tracks,
@@ -583,6 +590,7 @@ fn blank(payload: &Value) -> Result<Set> {
             slots: Vec::new(),
             shelf: Vec::new(),
             curve: set_curve(&payload["curve"])?,
+            rules: Rules::default(),
         },
         created_at: time.clone(),
         updated_at: time,
@@ -675,6 +683,7 @@ fn update(db: &Connection, payload: &Value) -> Result<Value> {
             "targetSeconds" => contents.target_seconds = set_target(value)?,
             "overlapSeconds" => contents.overlap_seconds = set_overlap(value)?,
             "curve" => contents.curve = set_curve(value)?,
+            "rules" => contents.rules = contents.rules.changed(value)?,
             _ => bail!("Unknown set field: {field}."),
         }
     }
@@ -697,6 +706,7 @@ fn update(db: &Connection, payload: &Value) -> Result<Value> {
                 "Clear energy curve"
             },
         ),
+        (contents.rules != set.contents.rules, "Change set rules"),
     ]
     .into_iter()
     .filter_map(|(changed, name)| changed.then_some(name))
@@ -739,7 +749,7 @@ fn titles(db: &Connection, contents: &Contents) -> Result<HashMap<String, String
 }
 
 /// Indexes of the named slots in set order.
-fn positions(contents: &Contents, value: &Value) -> Result<Vec<usize>> {
+pub(super) fn positions(contents: &Contents, value: &Value) -> Result<Vec<usize>> {
     let mut wanted: HashSet<&str> = id_list(value, "Slot IDs")?.into_iter().collect();
     let found = contents
         .slots
@@ -751,7 +761,7 @@ fn positions(contents: &Contents, value: &Value) -> Result<Vec<usize>> {
     Ok(found)
 }
 
-fn position(contents: &Contents, value: &Value) -> Result<usize> {
+pub(super) fn position(contents: &Contents, value: &Value) -> Result<usize> {
     let slot_id = id(value)?;
     contents
         .slots
@@ -760,7 +770,7 @@ fn position(contents: &Contents, value: &Value) -> Result<usize> {
         .context("That slot is no longer in the set.")
 }
 
-fn insert_at(contents: &Contents, value: &Value) -> Result<usize> {
+pub(super) fn insert_at(contents: &Contents, value: &Value) -> Result<usize> {
     if value.is_null() {
         return Ok(contents.slots.len());
     }
@@ -883,6 +893,7 @@ fn edit(db: &Connection, payload: &Value) -> Result<Value> {
             slot.track_id = None;
             slot.title.clear();
             slot.artist.clear();
+            slot.pinned = false;
             if title.is_empty() {
                 "Clear a slot".to_owned()
             } else {
@@ -945,6 +956,101 @@ fn edit(db: &Connection, payload: &Value) -> Result<Value> {
                 "Move {}",
                 describe(names.iter().map(String::as_str), "slot")
             )
+        }
+        "pin" => {
+            let pinned = payload["pinned"]
+                .as_bool()
+                .context("Choose whether to pin or unpin.")?;
+            let indexes = positions(&contents, &payload["slotIds"])?;
+            ensure!(
+                indexes
+                    .iter()
+                    .all(|&index| contents.slots[index].track_id.is_some()),
+                "Only a slot with a track can be pinned."
+            );
+            let names: Vec<_> = indexes
+                .iter()
+                .map(|&index| title_of(&contents.slots[index], &titles))
+                .collect();
+            for index in indexes {
+                contents.slots[index].pinned = pinned;
+            }
+            format!(
+                "{} {}",
+                if pinned { "Pin" } else { "Unpin" },
+                describe(names.iter().map(String::as_str), "slot")
+            )
+        }
+        // Exactly what a preview showed: nothing is planned again here.
+        "fillEmpty" => {
+            let assignments = list(&payload["assignments"], "Assignments")?;
+            ensure!(
+                assignments.len() <= contents.slots.len(),
+                "Fill each slot once."
+            );
+            let mut track_ids = Vec::new();
+            let mut indexes = Vec::new();
+            let places: HashMap<_, _> = contents
+                .slots
+                .iter()
+                .enumerate()
+                .map(|(index, slot)| (slot.id.as_str(), index))
+                .collect();
+            let mut taken = HashSet::new();
+            for assignment in assignments {
+                let index = *places
+                    .get(id(&assignment["slotId"])?)
+                    .context("That slot is no longer in the set.")?;
+                ensure!(
+                    contents.slots[index].track_id.is_none(),
+                    "That slot already has a track."
+                );
+                ensure!(taken.insert(index), "Fill each slot once.");
+                indexes.push(index);
+                track_ids.push(id(&assignment["trackId"])?);
+            }
+            for (index, entry) in indexes.into_iter().zip(entries(db, &track_ids)?) {
+                contents.slots[index].fill(entry);
+            }
+            match track_ids.len() {
+                1 => "Fill an empty slot".to_owned(),
+                count => format!("Fill {count} empty slots"),
+            }
+        }
+        "reorder" => {
+            let order = id_list(&payload["order"], "The new order")?;
+            let mut slots: HashMap<_, _> = contents
+                .slots
+                .iter()
+                .map(|slot| (slot.id.as_str(), slot))
+                .collect();
+            let reordered: Vec<_> = order.iter().filter_map(|&id| slots.remove(id)).collect();
+            ensure!(
+                order.len() == contents.slots.len() && reordered.len() == order.len(),
+                "The new order must name every slot of the set once."
+            );
+            let present = load(
+                db,
+                contents
+                    .slots
+                    .iter()
+                    .filter_map(|slot| slot.track_id.as_deref()),
+            )?;
+            ensure!(
+                contents.slots.iter().zip(&reordered).all(|(old, new)| {
+                    let free = |slot: &Slot| {
+                        !slot.pinned
+                            && slot
+                                .track_id
+                                .as_ref()
+                                .is_some_and(|id| present.contains_key(id))
+                    };
+                    old.id == new.id || free(old)
+                }),
+                "Pinned, empty and missing slots must keep their place."
+            );
+            contents.slots = reordered.into_iter().cloned().collect();
+            "Reorder set".to_owned()
         }
         "shelfAdd" => {
             let ids = unique_ids(list(&payload["trackIds"], "Track IDs")?)?;
@@ -1235,14 +1341,14 @@ fn track_timeline(db: &Connection, ids: &[&str]) -> Result<Value> {
     Ok(Timeline::mixed(&durations, 0., None).show(&items, &tracks, &levels, None))
 }
 
-struct Play {
+pub(super) struct Play {
     id: i64,
-    track_id: String,
-    started_at: i64,
+    pub(super) track_id: String,
+    pub(super) started_at: i64,
 }
 
 /// The history cut into sessions, oldest first.
-fn sessions(db: &Connection) -> Result<Vec<Vec<Play>>> {
+pub(super) fn sessions(db: &Connection) -> Result<Vec<Vec<Play>>> {
     let mut query = db.prepare("SELECT id, track_id, started_at FROM play_events ORDER BY id")?;
     let plays = query.query_map([], |row| {
         Ok(Play {

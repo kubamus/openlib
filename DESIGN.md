@@ -67,6 +67,8 @@ Keys sit on a colour wheel in harmonic order, so keys that mix have neighbouring
 | `SidePanel` | `ui/side-panel.slint` | |
 | `SetsPage`, `SetPanel` | `ui/sets.slint` | The list of sets, and the Set tab. The logic is in `src/desktop/sets.rs`, its rules in `src/desktop/sets/plan.rs` |
 | `CurveStrip`, `CurveSheet` | `ui/curve.slint` | The energy curve above the slots, its editor, and the timeline of energy, BPM and key. The logic is in `src/desktop/curve.rs`, the draft and the plot beside it in `src/desktop/curve/` |
+| `SetPlanSheet` | `ui/set-plan.slint` | The preview of filling empty slots and of a new order. The logic is in `src/desktop/set_plan.rs`, its words in `src/desktop/set_plan/words.rs` |
+| `SuggestSheet` | `ui/suggest.slint` | Tracks that fit a slot, with the rules beside them. The logic is in `src/desktop/suggest.rs`, its words in `src/desktop/suggest/words.rs`, the rules in `src/desktop/suggest_options.rs` |
 
 Waveforms are drawn in Rust by one painter, [`src/desktop/wave_image.rs`](src/desktop/wave_image.rs), so the overview, the detail view and the table rows always share a look. The styles are Layers (the whole envelope in the key colour, mids lighter, highs near white), Blend (one colour mixed from the bands), Bars and Outline. Each can be mirrored or stand on the bottom edge. The played part is at full strength, the rest is dimmed.
 
@@ -90,6 +92,13 @@ Waveforms are drawn in Rust by one painter, [`src/desktop/wave_image.rs`](src/de
 - **When the library refuses an edit,** the edits waiting behind it go too, with a waiting Duplicate or Save as playlist. The set is read again and the message says why.
 - **The energy curve is a strip between the weak line and the slots.** It shows only when the set has a curve and five slots still fit under it. Without a curve nothing takes its place; the set's menu has "Energy curve…". The line is the plan, each dot a track at its middle in time. Below it one sentence says how they go together: "5 of 8 tracks fit your plan." The slot under the pointer or the keyboard is pointed out and named instead: "Slot 5: energy 7, plan 6". A click opens the editor.
 - **The details form sends only what was changed in it,** and nothing when nothing was.
+- **A pin is a small mark under the number,** so nothing shifts, and VoiceOver says "pinned". It only stops automatic changes: by hand a pinned track still moves, changes and goes.
+- **The set's rules are in its details:** the same track twice, tracks between two by one artist, and tracks from the last sessions. They count for suggestions and filling, never for what is added by hand, and the form says so.
+- **Fill and Reorder show the whole set first.** They share one sheet. What would change is clear, the rest is quiet, and the way in stands above each row as in the slots. A sentence says before and after, and what gets worse as plainly as what gets better. Nothing changes until the one white button, which counts what it does: "Fill 5 slots".
+- **A proposed track has a checkbox.** Without it the slot stays empty and the others are planned again. A slot nothing fits says why, and what to loosen.
+- **A new order says "from 7" beside each moved number.** Now and New order swap in the same place. When there is nothing better the sheet says none was found, never that there is none.
+- **A plan is for the set it was made from.** If the set changed in the meantime the library refuses it, and the sheet stays open with a new plan and says so. After 300 ms a plan says it is being worked on, and one that comes late is dropped.
+- **Each is one step to undo,** "Fill 5 empty slots" or "Reorder set", and the first changed slot comes into view.
 
 ## Energy curves and timelines
 
@@ -104,6 +113,18 @@ Waveforms are drawn in Rust by one painter, [`src/desktop/wave_image.rs`](src/de
 - **A shape keeps its name until a point changes.** Then it is Custom. "From my tracks…" reads a curve off an opener, a closer and one to three peaks. An energy given there is only used for the curve.
 - **Plots are vector paths,** a few for any number of tracks, so 1,000 tracks stay fluid. Rust makes them in `src/desktop/curve/plot.rs` for the size the plot reports.
 
+## Suggestions
+
+- **One sheet answers one question: what fits this slot?** It opens from the slot's quiet "Suggest" button, S, the slot's menu, the set's menu and ⌘K. "Mixes next" stays what it is, for the track that plays.
+- **What must match is on the left, above what is only preferred.** Filters are under "Only from", closed until one is set. A changed rule asks again after a short pause. The old rows stay until the new ones come, and dim only when that takes longer than 0.3 s.
+- **Every row says why it is there,** in words: the way in, the way out, the energy beside the plan. It never shows a score or promises a perfect track. A weak mix has a sign and words.
+- **What is left out is counted.** Tracks without a BPM or a key are named above the list, not hidden.
+- **When five tracks or fewer fit, up to three buttons loosen a rule** and say how many tracks each adds. The rule then changes on the left, where it can be seen. A rule of the set says "in the whole set" and is one step to undo.
+- **Nothing goes into the set by itself.** A click chooses, Space plays, "Surprise me" only chooses. Return, a double click or the one primary button puts the track in. Then the sheet goes to the next empty slot and says so. A replaced track keeps the sheet where it is.
+- **What shows is what is used.** Title, neighbours and button all belong to the answer on screen. When the set has changed since, nothing is put in: the sheet asks again and says why. A question the library refuses leaves no rows behind, only the reason.
+- **A full set has no new slot.** At 1,000 slots › rests after the last one, and the note says that there is no room.
+- **Learning is off until it is switched on,** under Settings → Suggestions. The page says what it looks at and what it knows, in numbers.
+
 ## Motion
 
 Only the pointer gets motion: 110 ms for hover and press, 180 ms for menus and bars. ⌘K, selection, tabs and shortcuts change at once. Dragging follows the pointer with no easing. Reduced motion is not supported yet.
@@ -116,8 +137,10 @@ Only the pointer gets motion: 110 ms for hover and press, 180 ms for menus and b
 - **Scrolling never moves the cursor.** The row at the cursor comes back into view when the list takes the keyboard, or when a key acts on it.
 - **Typing is never a shortcut.** While the keyboard is in a text field, on any page, keys such as ⌘[ and ⌘Z belong to the field.
 - **⇧F10 or ⌃Return is the right click.**
-- **In a set:** A on a track adds it. In the slots, Return marks the target, ⌥↑ and ⌥↓ move, M moves to Maybe, ⌫ removes. In Maybe, Return or M puts a track back.
+- **In a set:** A on a track adds it. In the slots, Return marks the target, ⌥↑ and ⌥↓ move, M moves to Maybe, P pins or unpins, ⌫ removes. In Maybe, Return or M puts a track back.
+- **In the preview of a fill or a new order:** the list is one stop and has the keyboard first. ↑ and ↓ go from slot to slot, Space plays, Return ticks a proposed track. Escape leaves the set as it is.
 - **In an energy curve:** the plot is one stop. ← and → choose a point, ↑ and ↓ change its energy by 0.5, ⌥← and ⌥→ move it in time, A adds one, ⌫ removes it. Its time and energy can also be typed below. In a timeline the arrows go from track to track. Every change is said.
+- **In Suggestions:** S on a slot opens them. The tracks are one stop: Space plays, Return puts in, ⇧F10 opens the track's menu. ⌘[ and ⌘] go to the slot before and after, ⌘Z takes out what was put in last.
 - **VoiceOver reads names in plain words.** A row says its title first, then what helps to choose it. State is said as state (checked, selected, expanded), not only shown as a colour. Decoration and repeated text have no role.
 - **Announce only what changes out of sight:** messages, progress, and the command that ⌘K would choose.
 
@@ -129,7 +152,7 @@ Only the pointer gets motion: 110 ms for hover and press, 180 ms for menus and b
 - Give a list or group with one stop `accessible-delegate-focus`: the index of the current row among the rows that exist. A `ListView` only builds the rows in view, so use `Focus.row-in-view`, which gives -1 when the row is not among them.
 - Before a window-wide shortcut acts, ask `Focus.typing()`. Bindings use `Focus.in-text`. Do not keep flags for single fields.
 - Replacing a model builds its rows anew, and the keyboard goes with the row it was on. Use `refill` in `src/desktop/workspace.rs`.
-- A new shortcut also goes in `SHORTCUTS` in `src/desktop/actions/commands.rs`. The smoke test presses real keys; its steps are in `src/desktop/actions/keys.rs`, those of energy in `src/desktop/actions/energy_steps.rs`, and those of the set builder in `src/desktop/actions/set_steps.rs`.
+- A new shortcut also goes in `SHORTCUTS` in `src/desktop/actions/commands.rs`. The smoke test presses real keys; its steps are in `src/desktop/actions/keys.rs`, those of energy in `src/desktop/actions/energy_steps.rs`, those of the set builder in `src/desktop/actions/set_steps.rs`, with pins, filling and reordering in `set_plan_steps.rs` beside it, and those of suggestions in `src/desktop/actions/suggest_steps.rs`.
 - Animate `transform-scale-x` and `transform-scale-y`, not `transform-scale`. Otherwise the element disappears.
 - Any "binding loop" message is a bug.
 - Check visual changes in the native renderer. `OPENLIB_DATA_DIR=$(mktemp -d) OPENLIB_SMOKE_SCREENSHOT=/tmp/ui.png cargo run --locked -- --smoke-test` saves a screenshot without touching your library, and `OPENLIB_SMOKE_WIDTH=820` sets the width.

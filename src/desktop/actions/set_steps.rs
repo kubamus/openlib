@@ -348,6 +348,8 @@ fn all_steps() -> Vec<(&'static str, Act, Check)> {
     let quitting = steps.len() - 2;
     let mut inside = super::curve_steps::steps();
     inside.extend(super::column_steps::steps());
+    inside.extend(super::set_plan_steps::steps());
+    inside.extend(super::suggest_steps::steps());
     steps.splice(quitting..quitting, inside);
     steps
 }
@@ -831,6 +833,19 @@ fn steps() -> Vec<(&'static str, Act, Check)> {
             },
         ),
         step(
+            "and stays there when the library refreshes",
+            |stage| {
+                let marked = stage.ui().global::<Sets>().get_marked();
+                stage.keep(vec![marked.to_string()]);
+                stage.controller.render_set();
+                Ok(())
+            },
+            |stage| {
+                let marked = stage.ui().global::<Sets>().get_marked();
+                stage.settled() && stage.kept.borrow()[0] == marked.to_string()
+            },
+        ),
+        step(
             "the Set tab",
             |stage| stage.picture("OPENLIB_SMOKE_SET_SCREENSHOT"),
             |_| true,
@@ -1071,7 +1086,7 @@ fn steps() -> Vec<(&'static str, Act, Check)> {
             |stage| {
                 let ui = stage.ui();
                 ui.global::<Workspace>().get_menu_title() == "Friday"
-                    && ui.global::<Workspace>().get_menu_items().row_count() == 7
+                    && ui.global::<Workspace>().get_menu_items().row_count() == 9
             },
         ),
         step(

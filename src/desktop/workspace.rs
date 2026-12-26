@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -47,6 +48,34 @@ pub(super) struct Catalog {
 }
 
 impl Catalog {
+    /// Tells one state of everything suggestions go by from another. Waveforms, cues and the
+    /// like are not part of it.
+    pub fn mixing_facts(&self) -> u64 {
+        const FIELDS: [&str; 15] = [
+            "id", "title", "artist", "genre", "tags", "bpm", "key", "energyLevel", "energySource",
+            "rating", "duration", "addedAt", "archived", "incoming", "missing",
+        ];
+        let mut hasher = DefaultHasher::new();
+        for track in &self.tracks {
+            for field in FIELDS {
+                track[field].hash(&mut hasher);
+            }
+        }
+        hasher.finish()
+    }
+
+    /// The same for a playlist to choose from. The ids of a smart one are those it has now.
+    pub fn playlist_facts(&self, id: &str) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        let playlist = self.playlist(id);
+        playlist.is_some().hash(&mut hasher);
+        if let Some(playlist) = playlist {
+            playlist["name"].hash(&mut hasher);
+            playlist["trackIds"].hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
     fn new(snapshot: &Value) -> Self {
         let tracks = array(&snapshot["tracks"]).to_vec();
         let index = tracks
@@ -578,6 +607,8 @@ impl Controller {
         super::drag::bind(ui, &controller);
         super::sets::bind(ui, &controller);
         super::curve::bind(ui, &controller);
+        super::set_plan::bind(ui, &controller);
+        super::suggest::bind(ui, &controller);
         let weak = Rc::downgrade(&controller.0);
         controller
             .0
@@ -3152,6 +3183,67 @@ fn clock(seconds: Option<f64>, detailed: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_suggestions_go_by_is_noticed() {
+        let track = json!({"id": "a", "energyLevel": 7, "energySource": "estimate",
+            "addedAt": "2026-06-01T12:00:00Z", "cues": []});
+        let list = json!({"id": "p", "name": "Peak", "trackIds": ["a"], "smartRules": null});
+        let catalog = |field: &str, value: Value| {
+            let mut track = track.clone();
+            track[field] = value;
+            Catalog::new(&json!({"tracks": [track]})).mixing_facts()
+        };
+        let before = catalog("id", json!("a"));
+        assert_eq!(before, catalog("cues", json!([1])));
+        assert_ne!(before, catalog("energySource", json!("manual")));
+        assert_ne!(before, catalog("addedAt", json!("2026-06-02T12:00:00Z")));
+
+        let playlist = |field: &str, value: Value| {
+            let mut list = list.clone();
+            list[field] = value;
+            Catalog::new(&json!({"playlists": [list]})).playlist_facts("p")
+        };
+        let before = playlist("id", json!("p"));
+        assert_eq!(before, playlist("favorite", json!(true)));
+        assert_ne!(before, playlist("trackIds", json!([])));
+        assert_ne!(before, playlist("name", json!("Late")));
+        assert_ne!(before, playlist("id", json!("other")), "it is gone");
+    }
+
+    /// `cargo test --release --bin openlib -- --ignored --nocapture facts_of_ten_thousand`
+    #[test]
+    #[ignore = "timing on a large library"]
+    fn facts_of_ten_thousand_tracks() {
+        let id = |index: usize| format!("{index:032x}");
+        let tracks: Vec<_> = (0..10_000)
+            .map(|index| {
+                json!({"id": id(index), "title": format!("Some title {index}"),
+                    "artist": format!("Artist {}", index % 3000), "album": "Album", "genre": "House",
+                    "tags": ["Peak", "Vocal"], "bpm": 124.5, "key": "8A", "energyLevel": 7,
+                    "energySource": "estimate", "rating": 4, "duration": 301.5, "comment": "",
+                    "addedAt": "2026-06-01T12:00:00Z", "archived": false, "incoming": false,
+                    "missing": false, "cues": [], "hasPeaks": true, "path": "/Music/track.wav",
+                    "beatgrid": null, "waveformVersion": 3, "size": 1, "playCount": 0})
+            })
+            .collect();
+        let members: Vec<_> = (0..10_000).map(id).collect();
+        let list = json!({"id": "p", "name": "All", "trackIds": members});
+        let catalog = Catalog::new(&json!({"tracks": tracks, "playlists": [list]}));
+        let timed = |name: &str, run: &dyn Fn() -> u64| {
+            let mut times: Vec<_> = (0..51)
+                .map(|_| {
+                    let start = Instant::now();
+                    std::hint::black_box(run());
+                    start.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            println!("{name}: median {:.2} ms, slowest {:.2} ms", times[25], times[50]);
+        };
+        timed("tracks", &|| catalog.mixing_facts());
+        timed("a playlist of all", &|| catalog.playlist_facts("p"));
+    }
 
     #[test]
     fn large_counts_are_grouped() {

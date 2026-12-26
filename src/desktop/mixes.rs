@@ -216,7 +216,10 @@ impl Controller {
             .cloned()
             .context("Track no longer exists.")?;
         match action {
-            "show" => self.reveal_track(id),
+            "show" => {
+                self.close_suggestions();
+                self.reveal_track(id);
+            }
             "add-to-set" => self.add_to_set(vec![id.to_owned()]),
             "add-to-playlist" => self.add_to_playlist_form(&[id.to_owned()])?,
             "play" | "load" | "play-next" | "queue" => {

@@ -103,8 +103,16 @@ impl Controller {
         add("New set from a tracklist…", "Paste a tracklist or choose a file, and match it to your library", "Sets", "import match paste m3u csv txt setlist", "workflow:tracklist");
         if self.sets().open_id().is_some() {
             add("Show the open set", "Back to the set in the side panel", "Sets", "panel plan", "panel:set");
+            add("Suggest tracks…", "Tracks of yours that fit the marked or the next empty slot", "Sets", "suggestions fit find fill mix recommend", "suggest-tracks");
             add("Energy curve…", "Plan how the energy of the open set rises and falls", "Sets", "shape target draw build peak", "set-curve");
             add("Energy, BPM and key of the open set…", "The whole set on one time line", "Sets", "timeline chart graph", "set-timeline");
+            let (filled, empty) = self.sets().filled_and_empty();
+            if empty > 0 {
+                add("Fill empty slots…", "See which tracks would go in before anything changes", "Sets", "auto suggest gaps plan preview", "set-fill");
+            }
+            if filled > 2 {
+                add("Reorder for smoother mixes…", "See an order with fewer weak transitions first", "Sets", "sort arrange order weak transitions preview", "set-reorder");
+            }
         }
         if !state.selected.is_empty() {
             add("Create set from the selected tracks…", "Start a set with the selection", "Sets", "selection new", "create-set");
@@ -144,6 +152,7 @@ impl Controller {
         add("Waveform look…", "Style, shape, and colors of every waveform", "Settings & help", "waveform style colors theme bars outline appearance", "waveform-look");
         add("Key analysis settings…", "Switch between Drone-v2 and KeyMyna key detection engines", "Settings & help", "drone keymyna key engine", "workflow:key");
         add("Tune energy estimates…", "Fit the estimates to tracks you know", "Settings & help", "energy scale reference calibrate", "workflow:energy");
+        add("Suggestion settings…", "Learn from your sets, or start over", "Settings & help", "suggestions learning learn reset", "workflow:suggestions");
         add("Local API settings…", "Enable and inspect the local HTTP API and bearer token", "Settings & help", "http api token curl automation", "workflow:api");
         add("Keyboard shortcuts", "View all keyboard shortcuts", "Settings & help", "hotkeys keybindings help", "shortcuts");
 
@@ -443,8 +452,20 @@ const SHORTCUTS: &[ShortcutGroup] = &[
     ("Set", 0, &[
         ("Return", "Add the next track at this slot"),
         ("⌥↑  ⌥↓", "Move the slot"),
+        ("S", "Suggest tracks for the slot"),
         ("M", "Move to Maybe, or put back"),
+        ("P", "Pin, so automatic changes leave it alone"),
         ("⌫", "Remove"),
+    ]),
+    ("Suggestions", 0, &[
+        ("Space", "Play the chosen track"),
+        ("Return", "Put it in the slot"),
+        ("⌘[  ⌘]", "Slot before and after"),
+        ("⌘Z", "Take the last one out again"),
+    ]),
+    ("Fill and reorder", 0, &[
+        ("Space", "Play the track"),
+        ("Return", "Fill the slot, or leave it empty"),
     ]),
     ("Energy curve", 0, &[
         ("←  →", "Choose a point, or a track in a timeline"),

@@ -45,7 +45,7 @@ pub(in crate::desktop) fn run_smoke(
         }
         let run = || -> Result<bool> {
             ensure!(
-                started.elapsed() < Duration::from_secs(120),
+                started.elapsed() < Duration::from_secs(180),
                 "Native smoke test timed out at step {}.",
                 phase.get()
             );

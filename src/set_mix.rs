@@ -1,6 +1,7 @@
 //! Pure judgements about a set: how well neighbouring tracks mix, and how long it runs.
 
 use crate::tools::{KeyRelation, MIX_TOLERANCE, key_relation, tempo_match};
+use serde_json::{Value, json};
 
 /// A mix in a harmonic key within this tempo difference is smooth, in percent. A key
 /// clash beyond it is weak. Anything beyond `MIX_TOLERANCE` is weak whatever the key.
@@ -9,7 +10,7 @@ pub const SMOOTH_TEMPO_PERCENT: f64 = 3.0;
 pub const SAME_TEMPO_BPM: f64 = 0.5;
 
 /// What is known about one side of a transition.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Side {
     pub bpm: Option<f64>,
     /// Position on the harmonic wheel, as returned by `wheel_position`.
@@ -35,6 +36,16 @@ pub struct Transition {
     pub reason: String,
 }
 
+impl Transition {
+    pub fn show(&self) -> Value {
+        json!({
+            "rating": self.rating, "tempoDelta": self.tempo_delta,
+            "tempoPercent": self.tempo_percent, "tempoMode": self.tempo_mode,
+            "key": self.key, "reason": self.reason,
+        })
+    }
+}
+
 fn round(value: f64) -> f64 {
     // Adding zero turns −0 into 0.
     (value * 100.).round_ties_even() / 100. + 0.
@@ -51,12 +62,15 @@ fn unknown(reason: &str) -> Transition {
     }
 }
 
-pub fn transition(from: Slot, to: Slot) -> Transition {
-    let (from, to) = match (from, to) {
-        (Slot::Empty, _) | (_, Slot::Empty) => return unknown("empty slot"),
-        (Slot::Missing, _) | (_, Slot::Missing) => return unknown("track not in library"),
-        (Slot::Track(from), Slot::Track(to)) => (from, to),
-    };
+/// What a transition is rated on.
+struct Facts {
+    /// The signed difference in BPM, its size in percent and the tempo mode.
+    tempo: Option<(f64, f64, &'static str)>,
+    key: Option<&'static str>,
+    rating: &'static str,
+}
+
+fn facts(from: Side, to: Side) -> Facts {
     // The effective incoming tempo, the signed difference and its size in percent.
     let tempo = from.bpm.zip(to.bpm).and_then(|(reference, bpm)| {
         let (effective, offset) = tempo_match(reference, bpm, f64::INFINITY)?;
@@ -80,18 +94,36 @@ pub fn transition(from: Slot, to: Slot) -> Transition {
             KeyRelation::Down => "down",
             KeyRelation::Other => "clash",
         });
-    if tempo.is_none() && key.is_none() {
-        return unknown("BPM and key unknown");
-    }
     // Rounding keeps an exact 3 % or 6 % step on the near side of its threshold.
     let offset = tempo.map(|(_, offset, _)| round(offset));
     let rating = match (offset, key) {
+        (None, None) => "unknown",
         (Some(offset), _) if offset > MIX_TOLERANCE => "weak",
         (Some(offset), Some("clash")) if offset > SMOOTH_TEMPO_PERCENT => "weak",
         (Some(offset), Some(key)) if key != "clash" && offset <= SMOOTH_TEMPO_PERCENT => "smooth",
         _ => "workable",
     };
+    Facts { tempo, key, rating }
+}
 
+/// The rating `transition` gives, without the words.
+pub fn rating(from: Slot, to: Slot) -> &'static str {
+    match (from, to) {
+        (Slot::Track(from), Slot::Track(to)) => facts(from, to).rating,
+        _ => "unknown",
+    }
+}
+
+pub fn transition(from: Slot, to: Slot) -> Transition {
+    let (from, to) = match (from, to) {
+        (Slot::Empty, _) | (_, Slot::Empty) => return unknown("empty slot"),
+        (Slot::Missing, _) | (_, Slot::Missing) => return unknown("track not in library"),
+        (Slot::Track(from), Slot::Track(to)) => (from, to),
+    };
+    let Facts { tempo, key, rating } = facts(from, to);
+    if tempo.is_none() && key.is_none() {
+        return unknown("BPM and key unknown");
+    }
     let tempo_words = match tempo {
         None => "BPM unknown".to_owned(),
         Some((delta, _, mode)) => {
@@ -168,6 +200,17 @@ pub fn spans(durations: &[Option<f64>], overlap: f64) -> impl Iterator<Item = Sp
             },
         }
     })
+}
+
+/// The middle of a span as a fraction of `length`. With no duration known at all, so a
+/// `total` of nothing, spans count as evenly spaced.
+pub fn middle(spans: &[Span], index: usize, total: f64, length: f64) -> f64 {
+    if total > 0. {
+        let span = spans[index];
+        (span.start + span.end) / 2. / length
+    } else {
+        (index as f64 + 0.5) / spans.len() as f64
+    }
 }
 
 /// The running time of tracks played in order: where the last of `spans` ends.

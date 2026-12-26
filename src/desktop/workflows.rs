@@ -5,6 +5,7 @@ mod interchange;
 mod phrases;
 mod prepare;
 mod settings;
+mod suggestions;
 
 use std::{
     cell::RefCell,
@@ -70,6 +71,7 @@ enum Page {
     Tracklist,
     Key,
     Energy,
+    Suggestions,
     Api,
 }
 
@@ -98,6 +100,7 @@ impl Page {
             "tracklist" => Self::Tracklist,
             "key" => Self::Key,
             "energy" => Self::Energy,
+            "suggestions" => Self::Suggestions,
             "api" => Self::Api,
             _ => Self::Tools,
         }
@@ -194,6 +197,10 @@ impl Page {
                 "Tune energy estimates",
                 "Set the energy of tracks you know well and use them as references. The estimates of all other tracks then follow your scale.",
             ),
+            Self::Suggestions => (
+                "Suggestions",
+                "Suggestions fit your tracks to a slot by BPM, key and your energy plan. They can also learn from what you keep and play.",
+            ),
             Self::Api => (
                 "Local API",
                 "Allow other apps on this computer to access the OpenLib catalog over loopback HTTP.",
@@ -228,6 +235,7 @@ impl Page {
                 Self::Watch,
                 Self::Key,
                 Self::Energy,
+                Self::Suggestions,
                 Self::Api,
                 Self::Backup,
                 Self::Restore,
@@ -249,6 +257,7 @@ impl Page {
                 prepare::open(self, backend, context)
             }
             Self::Energy => energy::open(backend),
+            Self::Suggestions => suggestions::open(backend),
             Self::Watch | Self::Incoming | Self::Key | Self::Api => settings::open(self, backend),
         }
     }
@@ -286,6 +295,8 @@ struct Screen {
     reset_confirmation: Option<&'static str>,
     /// Every row has a choice to make, and none of them is left out. So nothing to check off.
     keeps_all_rows: bool,
+    /// The fields stay the same ones when the screen is replaced, and the keyboard with them.
+    keeps_fields: bool,
     /// Where to go as soon as this screen arrives.
     then: Option<String>,
 }
@@ -440,6 +451,8 @@ struct Field {
     checked: bool,
     picker: Option<Picker>,
     visibility: Option<ChoiceFilter>,
+    /// Runs as soon as it is switched.
+    live: Option<Handler>,
 }
 
 impl Field {
@@ -964,20 +977,23 @@ impl Session {
 
     fn render_fields(&self, ui: &MainWindow) {
         let global = ui.global::<Workflows>();
-        let fields = model(
-            self.screen
-                .fields
-                .iter()
-                .enumerate()
-                .filter(|(_, field)| {
-                    field
-                        .visibility
-                        .is_none_or(|visibility| visibility.accepts(&self.screen))
-                })
-                .map(|(index, field)| field.model(index))
-                .collect(),
-        );
-        global.set_fields(fields);
+        let fields = self
+            .screen
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| {
+                field
+                    .visibility
+                    .is_none_or(|visibility| visibility.accepts(&self.screen))
+            })
+            .map(|(index, field)| field.model(index))
+            .collect();
+        global.set_fields(if self.screen.keeps_fields {
+            refill(global.get_fields(), fields)
+        } else {
+            model(fields)
+        });
     }
 
     fn poll_watch(&mut self, ui: &MainWindow, backend: &Backend) {
@@ -1608,6 +1624,7 @@ pub(super) fn install(
     global.on_toggle_field({
         let session = session.clone();
         let ui = ui_weak.clone();
+        let backend = backend.clone();
         move |index, checked| {
             let Some(ui) = ui.upgrade() else {
                 return;
@@ -1615,6 +1632,10 @@ pub(super) fn install(
             let mut state = session.borrow_mut();
             if let Some(field) = state.screen.fields.get_mut(index as usize) {
                 field.checked = checked;
+                if let Some(handle) = field.live.clone() {
+                    let command = Command::Handler(handle);
+                    return state.execute(&ui, &backend, command, &Context::default);
+                }
             }
             state.render_actions(&ui);
         }

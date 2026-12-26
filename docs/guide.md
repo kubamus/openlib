@@ -1,0 +1,97 @@
+# OpenLib guide
+
+How each part of OpenLib works. For a short overview, see the [README](../README.md).
+
+## Getting music in
+
+Use **Import Music** to choose audio files. Open the adjacent **⋯** button to import a folder, a DJ library, or tags and ratings. Load the demo library to try the workstation with generated, playable tracks. Edits are saved in the OpenLib catalog. Export to a separate file to exchange data with a DJ application. A database backup saves your library metadata and playlist membership. Keep a separate copy of the audio files.
+
+Common audio formats are read directly. To analyze older formats such as WMA, install FFmpeg and ffprobe. The deck plays the formats that macOS supports.
+
+## Library workflows
+
+- Browse, filter, rate, and bulk-edit tracks. **View → Track Columns** controls column visibility, order, width, and row density. Drag the sidebar and Track Details edges to resize them. Build manual or rule-based playlists, merge or compare them, and sort, shuffle, or save their track order.
+- Use **⌘click** to select individual tracks and **Shift-click** to select a range. Right-click a track or selected group to find **Add to Playlist**, **Play Next**, or **Reveal in Finder**. Press **⌘K** to find a command or playlist, or **⌘F** to search the current collection.
+- Drop files from Finder into the workspace or directly onto a manual playlist. Drag tracks to the deck to load them or to **Queue** to add them. Drag rows within an unfiltered manual playlist to reorder them.
+- OpenLib saves track details as you edit and recovers unfinished metadata drafts when you reopen the app. **Save** lets you retry an edit. If another action changed the same value, review the stored value before editing again. Track changes also flush on navigation and regular quit. OpenLib saves a copy of the current catalog before a library restore.
+- Click **Next** in the deck or press **⌘⌥↓** to play the next track. Press **⌘⌥↑** for the previous track. Open **Queue** to reorder upcoming tracks, or right-click a track and choose **Play Next**. Use **Playback → Start Set Session** to collect tracks in first-play order or **Save Playback History** to create a playlist from recent plays.
+- Choose **File → Import Tags and Ratings** to review updates to tracks already in your library. Use entries like `[{"filename":"Artist - Track.flac","tags":["Peak","Singalong"],"rating":4}]`. OpenLib matches the full filename, merges tags, and updates ratings with whole-star values from 1 to 5. Missing or null ratings keep the existing stars. Use **Undo** to revert the track changes in one step.
+- Open **Prepare** in the deck for a zoomable waveform and dedicated tabs. **Cues** contains hot cue pads, loops, beat jumps, and snap. Use **Beatgrid → Set beat 1 here** to align the grid at the playhead. **Timeline** contains exact seeking and millisecond nudges. Right-click a filled hot cue pad to edit or clear that cue.
+- Choose **View → Waveform Look…** to pick a waveform style, its colors, and its shape. The same look applies to the deck, the zoomed-in view, and the table rows. You can also open it from **Settings**, **Prepare → Timeline**, or **⌘K**.
+- Switch tags on and off in **Track Details**, where every tag keeps its place. Type to find a tag or create a new one. For several tracks, right-click and choose **Tags…**. An outlined tag is on some of them. **Manage** renames, deletes, and counts tags.
+- OpenLib analyzes local files in the background to estimate BPM and key and draw waveforms. Open **View → Library Activity** to follow or stop a manual job, pause automatic analysis, or retry failed tracks.
+- Use preparation tools to preview metadata fixes and cue templates, find harmonically compatible tracks, and match a requested set list against your music. Cue templates can start at the first grid marker, the end of the track, or a named cue. Right-click a track to re-analyze existing BPM, key or beatgrid values.
+- Monitor a folder for new tracks, review incoming files, and scan duplicates by tags, file content, or audio signature. Compare track versions at the same playback position, keep both, or reconcile their playlist memberships. In **Missing files**, choose **Relink from folder** to review and apply several path changes together. File tools also offer a preview before renaming, moving, or writing supported tags.
+
+## Sets
+
+Plan a set under **Sets**.
+
+- **Energy curve.** Your plan for how a set should rise and fall, from 1, calm, to 10, peak. Set it when you create a set, or later with **Energy curve…** in the set's menu: pick a shape, drag its points, draw it, or read it off your opener, peaks and closer. OpenLib shows which tracks fit the plan and how far off the others are. It never changes your tracks or their order.
+- **Timeline.** **Energy, BPM and key…** shows a whole set or playlist on one time line. **Playback → Energy, BPM and Key of Past Sessions** does the same for what you played. An energy with a `~` is an estimate.
+- **Suggestions.** **Suggest** on a slot, or **S**, lists your tracks that fit there by BPM, key and energy plan, and says why each one does. You choose the rules, listen, and put one in.
+- **Learning.** Suggestions can learn from the sets you make. That is off until you switch it on in **Settings → Suggestions**, and it stays on your Mac.
+- **Pins.** Press **P** to pin a track that must stay where it is when OpenLib fills or reorders the set.
+- **Fill and reorder.** **Fill empty slots…** proposes tracks for the empty slots, and **Reorder for smoother mixes…** proposes an order with fewer weak transitions. Both show the whole set first, change nothing until you agree, and are one step to undo.
+- **Set rules.** Whether a track may come twice, and how far apart one artist's tracks should be, is set in **Rename and details…** in the set's menu.
+
+## Energy
+
+Give a track an energy from 1 to 10 in **Track Details**, under the rating. For several tracks, right-click them and choose **Energy**. Turn on the column in **View → Track Columns** to see and sort by it, and open **More filters** to find a range or the tracks that have none.
+
+OpenLib can also estimate energy. Choose **Track → Estimate Energy…** for the selected tracks. Estimates come from rhythm, bass and brightness, are made locally, and never run by themselves. They have not been checked against what DJs hear, so listen before you rely on one. An estimate is shown as **~7** and never replaces a value you set. Files that are silent, damaged, or have less than 24 seconds of sound get no estimate.
+
+To fit the estimates to your own scale, set and estimate a few tracks you know well, and switch on **Use as a reference** in Track Details. Then open **Settings → Tune estimates to your library…** to see which tracks would change level, and apply it. **Copy to stars or comment…** in the **Energy** menu puts the value where other DJ apps can show it, as two points per star or a code such as `E07`. This changes the OpenLib catalog. Your files change only when you write tags.
+
+## Key analysis
+
+Open **Settings → Key analysis** to choose **Fast · Drone-v2** or **KeyMyna**. Drone-v2 is built in, selected by default, and analyzes up to the first five minutes. KeyMyna uses a separate local Python runtime and the official model weights. On Apple silicon, use **Copy setup command** in the app or run `sh scripts/setup-keymyna.sh` from the project. Setup requires Python 3.11 or 3.12 and downloads PyTorch and the model files. Analysis runs locally.
+
+Use **Track → Analyze Missing Keys** to fill blank keys on existing tracks. To replace a particular key, choose **Track → Analyze Selected Tracks** and select **Musical key**.
+
+## Beatgrid analysis
+
+Open **Prepare → Beatgrid → Analyze grid** to detect beats and downbeats with Beat This! **Full** is the default. **Fast** uses a smaller model. OpenLib fits a steady grid when the track supports one and adds tempo sections for sustained changes. Use **Click** while the track plays to hear the grid against the music and review uncertain timing.
+
+Choose **Auto** for steady-first fitting, **Fixed** to keep one tempo, or **Flexible** to follow supported bar-by-bar changes. After an analysis, choose another fitting mode and click **Refit grid**. OpenLib uses the saved beat detections for the same audio file and model.
+
+Automatic and batch analysis preserve edited and imported grids. **Analyze grid** on a saved grid asks before replacing it, and Undo restores the previous timing. The macOS package contains the model files for offline use. For source runs, use `./scripts/setup-beat-this.sh` to fetch the pinned model assets.
+
+## Phrase detection and smart cues
+
+Load a track, then open **Prepare → Phrases → Analyze phrases**. Sections and phrases appear above the waveform. Click either to jump to its start. Choose **Cue suggestions** to preview ranked mix points and add a hot cue to the first free slot. **Edit phrases** opens the full map with editable boundaries and available vocal markers. Added cues can be undone in the library.
+
+OpenLib analyzes the selected audio file locally. Choose **Import analysis JSON** to bring in external sections, or supply an isolated vocal stem synchronized to the same edit for vocal timing. **Track → Toggle Phrase Analysis for New Imports** enables background analysis for newly added tracks.
+
+## Supported interchange
+
+OpenLib reads and writes Rekordbox XML, Traktor NML, VirtualDJ database XML, Apple Music/iTunes XML, M3U/M3U8, CSV and legacy Serato crate files. Serato crates carry ordered file references. VirtualDJ XML carries track data, and M3U carries playlist order. Choose the active library, playlists, selected tracks, or the current table results when exporting. The preview shows track counts, unavailable paths, and format limitations. When you select a file to import, OpenLib detects its format and previews changes and conflicts. Existing values are kept by default, and reimporting the same file updates previously imported playlists.
+
+Use **Export File** to save a portable file, then import it from your DJ app. Rekordbox XML carries supported track fields, cues and beatgrids in their standard XML fields. OpenLib adds custom tags and other extended metadata after your existing text in the Rekordbox **Comments** column. Keep the `OpenLib metadata v1` line intact if you plan to import that XML back into OpenLib.
+
+Use **Update Rekordbox** to write comments, tags, and star ratings directly to existing tracks in the local Rekordbox 6 or 7 Collection. Preview the library, playlist, or selection and uncheck any changes you want to skip. Quit Rekordbox before applying. OpenLib matches existing Collection entries by full audio path and skips ambiguous matches. Tags appear in **Comments**, alongside any existing Rekordbox notes. Tracks without an OpenLib rating keep their Rekordbox stars. OpenLib saves an encrypted backup under `Rekordbox Sync Backups` in its data folder before updating the database. Reopen Rekordbox to see the changes.
+
+File interchange support is tested with synthetic fixtures. Compatibility with destination applications and hardware varies by format.
+
+## Local API
+
+Open **Settings → Local API** to enable the optional loopback HTTP service. The panel shows the base URL and token controls.
+
+## Desktop data
+
+OpenLib opens `library.sqlite` under `~/Library/Application Support/OpenLib` by default, including catalogs created by the earlier desktop app. It also recognizes the legacy lowercase `openlib` folder. Set `OPENLIB_DATA_DIR` before launching to use another folder. Close any other OpenLib window using the same catalog. Catalog metadata, playlists, waveform details and undo history continue to use the existing SQLite schema.
+
+The catalog, audio analysis and folder watcher run on separate threads. The deck opens local audio directly and keeps playback and waveform rendering separate from library scans.
+
+## Tests
+
+```sh
+cargo test --locked
+cargo run --locked -- --smoke-test
+```
+
+The smoke test opens a real macOS window and checks search, playback, seeking, metadata saves, playlist creation, and the export workflow against a disposable demo library.
+
+To time the library table on 10,000 generated tracks, run `cargo run --locked --profile scale -- --scale-test`. It opens a real window on a disposable library, prints each measurement against its budget, and exits with an error if one is missed.
+
+To check that the zoomed waveform moves steadily and with the sound, run `cargo run --locked --profile scale -- --playback-test`. It plays a generated track in silence for about half a minute. Leave the window in view, and keep the computer otherwise idle.

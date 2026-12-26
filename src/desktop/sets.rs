@@ -19,11 +19,15 @@ use slint::{ComponentHandle, DataTransfer, Model, VecModel};
 use super::{
     MainWindow, SetRow, SetSlot, Sets as SetsView, Workspace,
     curve::{Curves, Plans},
+    suggest::Suggestions,
     drag::{dragged_ids, is_track_drag},
+    set_plan::Planner,
     workspace::{Controller, array, fold, make_row, string},
 };
 use plan::{Place, Zone};
-pub(super) use plan::{changed_details, count, minutes, read_details};
+pub(super) use plan::{
+    REPEATS, changed_details, count, join, minutes, next_empty, read_details, read_rules, slot_text,
+};
 use queue::{Gap, Queue, UndoOwner};
 
 /// Rows whose covers are kept ready, from the first one in view.
@@ -86,6 +90,18 @@ pub(super) struct Sets {
     slots: Rc<VecModel<SetSlot>>,
     maybe: Rc<VecModel<SetSlot>>,
     pub curves: Curves,
+    pub planner: Planner,
+    /// What a sheet with suggestions or a plan was made from, while one is open.
+    facts: RefCell<Option<Facts>>,
+    pub suggest: Suggestions,
+}
+
+#[derive(PartialEq)]
+struct Facts {
+    /// `Catalog::mixing_facts`.
+    tracks: u64,
+    /// The playlist the sheet chooses from, and its `Catalog::playlist_facts`.
+    playlist: Option<(String, u64)>,
 }
 
 /// A slot or a track on the Maybe shelf, being dragged.
@@ -136,15 +152,25 @@ impl Sets {
         self.slots.row_count()
     }
 
+    /// How many slots of the open set hold a track, and how many are empty.
+    pub fn filled_and_empty(&self) -> (usize, usize) {
+        let open = self.open.borrow();
+        let slots = open.as_ref().map_or(&[][..], |set| array(&set["slots"]));
+        let filled = slots.iter().filter(|slot| !slot["trackId"].is_null());
+        let filled = filled.count();
+        (filled, slots.len() - filled)
+    }
+
     pub fn is_target(&self, id: &str) -> bool {
         self.target.borrow().as_deref() == Some(id)
     }
 
     /// The tracks of the rows in view, whose covers are wanted.
     pub fn cover_ids(&self) -> Vec<String> {
+        let planned = self.planner.cover_ids();
         let open = self.open.borrow();
         let Some(set) = open.as_ref() else {
-            return Vec::new();
+            return planned;
         };
         array(&set["slots"])
             .iter()
@@ -153,6 +179,8 @@ impl Sets {
             .chain(array(&set["shelf"]).iter().take(ROWS_WITH_COVERS))
             .filter_map(|entry| entry["trackId"].as_str())
             .map(str::to_owned)
+            .chain(planned)
+            .chain(self.suggest.cover_ids())
             .collect()
     }
 
@@ -162,7 +190,6 @@ impl Sets {
         plan::place(slots, self.target.borrow().as_deref())
     }
 
-    #[cfg(debug_assertions)]
     pub fn open_set(&self) -> Option<Value> {
         self.open.borrow().clone()
     }
@@ -283,6 +310,46 @@ impl Controller {
             } else {
                 self.set_is_gone();
             }
+        }
+        self.library_moved();
+    }
+
+    /// Remembers what an open sheet with suggestions or a plan was made from.
+    pub(super) fn watch_library(&self) {
+        let tracks = self.state().borrow().catalog.mixing_facts();
+        let playlist = self.playlist_in_use();
+        self.sets().facts.replace(Some(Facts { tracks, playlist }));
+    }
+
+    /// The open sheet can choose from another playlist now.
+    pub(super) fn watch_playlist(&self) {
+        let playlist = self.playlist_in_use();
+        if let Some(facts) = self.sets().facts.borrow_mut().as_mut() {
+            facts.playlist = playlist;
+        }
+    }
+
+    fn playlist_in_use(&self) -> Option<(String, u64)> {
+        let id = self.suggest_playlist().or_else(|| self.plan_playlist())?;
+        let facts = self.state().borrow().catalog.playlist_facts(&id);
+        Some((id, facts))
+    }
+
+    /// A fresh snapshot. An open sheet asks again if what it goes by is different.
+    fn library_moved(&self) {
+        let sets = self.sets();
+        if !self.planning() && !self.suggesting() {
+            sets.facts.replace(None);
+            return;
+        }
+        let before = sets.facts.take();
+        self.watch_library();
+        if before != *sets.facts.borrow() {
+            self.plan_library_changed();
+            self.suggest_library_changed();
+        } else {
+            // There can still be another playlist or tag to choose.
+            self.render_choices();
         }
     }
 
@@ -460,6 +527,7 @@ impl Controller {
         };
         let slot_id = id.to_owned();
         match action {
+            "suggest" => self.open_suggestions(Some(id)),
             "target" => {
                 let on = !sets.is_target(id);
                 sets.target.replace(on.then_some(slot_id));
@@ -483,6 +551,24 @@ impl Controller {
                         Edit::new(json!({"op": "fill", "slotId": slot_id, "trackId": track}))
                             .then(Then::Filled(slot_id)),
                     )
+                });
+            }
+            "pin" | "unpin" | "toggle-pin" => {
+                if slot["trackId"].is_null() {
+                    self.notice("Only a slot with a track can be pinned.", false);
+                    return;
+                }
+                let wanted = (action != "toggle-pin").then_some(action == "pin");
+                self.edit_set(false, move |set, _| {
+                    // As it is by then, so pressing twice comes back to where it was.
+                    let slot = array(&set["slots"])
+                        .iter()
+                        .find(|slot| slot["id"] == slot_id.as_str())
+                        .filter(|slot| !slot["trackId"].is_null())?;
+                    let pinned = wanted.unwrap_or(slot["pinned"] != true);
+                    Some(Edit::new(
+                        json!({"op": "pin", "slotIds": [slot_id], "pinned": pinned}),
+                    ))
                 });
             }
             "up" | "down" => {
@@ -573,6 +659,17 @@ impl Controller {
                 Some(Edit::new(json!({"op": "insert", "empty": 1})).then(Then::Inserted))
             }),
             "curve" | "timeline" => self.open_set_curve(id, action == "timeline"),
+            "fill" | "reorder" => {
+                let name = if open {
+                    self.sets().open_name()
+                } else {
+                    let list = self.sets().list();
+                    let set = list.iter().find(|set| set["id"] == id);
+                    set.map(|set| string(set, "name").to_owned())
+                };
+                self.open_set_plan(id, &name.unwrap_or_default(), action == "reorder");
+            }
+            "suggest" => self.open_suggestions(None),
             "details" => self.after_set_edits(id, "getSet", false, |this, set| {
                 this.set_details_form(&set);
             }),
@@ -634,6 +731,35 @@ impl Controller {
             self.render_set();
         }
         self.reload_sets();
+        if !shown {
+            let undo = NoticeUndo::Step {
+                id,
+                revision: set["revision"].clone(),
+            };
+            let message = plan::message(string(set, "undo"), string(set, "name"));
+            self.notice_with_undo(&message, undo);
+        }
+    }
+
+    /// Takes in a set that was filled or reordered, with the first changed slot in view.
+    pub(super) fn set_planned(&self, before: &Value, set: &Value, first: &str) {
+        let id = string(set, "id").to_owned();
+        let sets = self.sets();
+        let open = sets.open_id().as_ref() == Some(&id);
+        if open {
+            plan::after_plan(before, set, &mut sets.target.borrow_mut());
+            self.render_set();
+            if let (Some((index, _)), Some(ui)) = (sets.slot(first), self.ui()) {
+                let view = ui.global::<SetsView>();
+                view.set_cursor(index as i32);
+                view.set_reveal(view.get_reveal() + 1);
+            }
+        }
+        self.reload_sets();
+        let shown = open
+            && self
+                .ui()
+                .is_some_and(|ui| ui.global::<SetsView>().get_shown());
         if !shown {
             let undo = NoticeUndo::Step {
                 id,
@@ -894,6 +1020,7 @@ impl Controller {
                     join: join.0.into(),
                     rating: join.1,
                     target: is_target,
+                    pinned: entry["pinned"] == true,
                     spoken: text.spoken.into(),
                     ..Default::default()
                 }
@@ -941,6 +1068,15 @@ impl Controller {
         );
         view.set_target_index(target_index.map_or(-1, |index| index as i32));
         self.show_strip(set);
+        let weak = plan::weak(set);
+        // The library refreshes by itself while it draws waveforms. The step through the weak
+        // transitions goes on from where it was.
+        let stays = view.get_open_id() == string(set, "id")
+            && usize::try_from(view.get_marked()).is_ok_and(|marked| weak.contains(&marked));
+        if !stays {
+            view.set_marked(-1);
+            view.set_weak_note("".into());
+        }
         view.set_open_id(string(set, "id").into());
         view.set_name(string(set, "name").into());
         view.set_length(
@@ -952,9 +1088,7 @@ impl Controller {
             .into(),
         );
         view.set_unknown_length(plan::unknown_text(set).into());
-        view.set_weak(plan::weak(set).len() as i32);
-        view.set_marked(-1);
-        view.set_weak_note("".into());
+        view.set_weak(weak.len() as i32);
         view.set_add_hint(sets.place().hint().into());
         drop(open);
         self.publish_undo();
@@ -962,11 +1096,14 @@ impl Controller {
         if emptied {
             ui.global::<super::Focus>().invoke_settle();
         }
+        self.suggest_set_changed();
         self.schedule_table_covers();
     }
 
     /// Covers that were decoded, or let go of, for tracks in the open set.
     pub(super) fn update_set_covers(&self, tracks: &HashSet<String>) {
+        self.update_plan_covers(tracks);
+        self.update_suggest_covers(tracks);
         let sets = self.sets();
         let state = self.state().borrow();
         let open = sets.open.borrow();

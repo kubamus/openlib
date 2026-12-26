@@ -28,6 +28,7 @@ export struct SetSlot {
     join: string,
     rating: int,
     target: bool,
+    pinned: bool,
     // The whole row in words, with its number and the way into it.
     spoken: string,
     // With a curve: its middle in time and its energy from the top, as parts of the strip, and
@@ -62,6 +63,8 @@ export global Sets {
     in property <string> undo;
     in property <string> redo;
     in-out property <int> cursor;
+    // Counts up to bring the slot at the cursor into view.
+    in property <int> reveal;
     // The target's index, or -1.
     in property <int> target-index: -1;
     in-out property <int> maybe-cursor;
@@ -94,7 +97,7 @@ component SlotRow inherits Rectangle {
     in property <bool> current;
     callback reached();
     private property <int> zone;
-    private property <bool> pointed: hover.has-hover || play.hovered || more.hovered || remove.hovered;
+    private property <bool> pointed: hover.has-hover || play.hovered || more.hovered || remove.hovered || suggest.hovered;
     private property <bool> active: root.pointed || root.current;
     private property <string> called: root.slot.title == "" ? "slot \{root.index + 1}" : root.slot.title;
     height: 66px;
@@ -164,6 +167,8 @@ component SlotRow inherits Rectangle {
             font-size: 12px; font-weight: root.slot.target ? 650 : 450;
             horizontal-alignment: center; vertical-alignment: center;
         }
+        // Under the number, where nothing else goes.
+        if root.slot.pinned : VectorIcon { x: 18px; y: 32px; size: 10px; name: "pin"; tint: Theme.muted; }
         if root.slot.kind == 0 : CoverArt { x: 42px; y: 6px; width: 34px; height: 34px; cover: root.slot.cover; has-cover: root.slot.has-cover; }
         // A gap: an outline where the cover will be.
         if root.slot.kind != 0 : Rectangle {
@@ -172,7 +177,7 @@ component SlotRow inherits Rectangle {
             VectorIcon { x: 10px; y: 10px; name: root.slot.kind == 1 ? "plus" : "alert"; size: 14px; tint: Theme.muted; }
         }
         Text {
-            x: 84px; y: root.slot.detail == "" ? 14px : 6px; width: parent.width - self.x - 74px; height: 18px;
+            x: 84px; y: root.slot.detail == "" ? 14px : 6px; width: parent.width - self.x - (root.slot.kind == 1 ? 140px : 74px); height: 18px;
             accessible-role: none; text: root.slot.title;
             color: root.slot.kind == 0 ? Theme.fg : Theme.muted;
             font-size: 13.5px; font-weight: root.slot.kind == 1 ? 500 : 600; vertical-alignment: center; overflow: elide;
@@ -200,6 +205,15 @@ component SlotRow inherits Rectangle {
             tab-stop: false;
             description: "Play " + root.called;
             clicked => { Sets.slot-command(root.slot.id, "play"); }
+            right-clicked(x, y) => { root.menu(x, y); }
+        }
+        suggest := ActionButton {
+            visible: root.slot.kind == 1;
+            x: parent.width - 66px - self.width; y: 8px; width: 70px; height: 30px; horizontal-padding: 0px;
+            opacity: root.active ? 1 : 0;
+            label: "Suggest"; quiet: true; tab-stop: false;
+            description: "Suggest tracks for " + root.called; tooltip: "Suggest tracks  S";
+            clicked => { Sets.slot-command(root.slot.id, "suggest"); }
             right-clicked(x, y) => { root.menu(x, y); }
         }
         more := IconButton {
@@ -270,11 +284,13 @@ component SlotList inherits Rectangle {
         enabled: Sets.slots.length > 0;
         private property <int> last: Sets.slots.length - 1;
         private property <int> cursor: Sets.cursor;
+        private property <int> asked: Sets.reveal;
         private property <int> first: max(0, floor(-rows.content-y / 66px));
         // The list only grows at its next layout, and scrolls no further than it is tall.
         private property <bool> too-short;
         private property <length> tall: rows.content-height;
         changed cursor => { self.too-short = rows.content-height < Sets.slots.length * 66px; self.reveal(); }
+        changed asked => { self.too-short = rows.content-height < Sets.slots.length * 66px; self.reveal(); }
         changed tall => { if (self.too-short) { self.too-short = false; self.reveal(); } }
         changed has-focus => { if (self.has-focus && Focus.by-keys) { self.reveal(); } }
         changed first => { Sets.viewport(self.first); }
@@ -313,6 +329,8 @@ component SlotList inherits Rectangle {
             if (event.text == Key.Return) { if (!event.repeat) { self.act("target"); } return accept; }
             if (event.text == Key.Backspace || event.text == Key.Delete) { self.act("remove"); return accept; }
             if ((event.text == "m" || event.text == "M") && !event.repeat) { self.act("maybe"); return accept; }
+            if ((event.text == "p" || event.text == "P") && !event.repeat) { self.act("toggle-pin"); return accept; }
+            if ((event.text == "s" || event.text == "S") && !event.repeat) { self.act("suggest"); return accept; }
             return reject;
         }
         rows := ListView {

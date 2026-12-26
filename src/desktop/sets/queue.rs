@@ -208,6 +208,54 @@ impl Controller {
         self.enqueue(id, false, turn);
     }
 
+    /// Asks the library something about a set once its accepted edits are through.
+    pub(in crate::desktop) fn ask_set(
+        &self,
+        id: &str,
+        action: &'static str,
+        mut payload: Value,
+        done: impl FnOnce(&Controller, anyhow::Result<Value>) + 'static,
+    ) {
+        payload["id"] = json!(id);
+        let turn = Turn::Task {
+            action,
+            payload,
+            needs_edits: false,
+            done: Box::new(done),
+        };
+        self.enqueue(id, false, turn);
+    }
+
+    /// An edit of what was shown at the revision in the payload. The library refuses it when the
+    /// set has moved on since, and nothing else is dropped for that.
+    pub(in crate::desktop) fn change_shown_set(
+        &self,
+        id: &str,
+        action: &'static str,
+        mut payload: Value,
+        done: impl FnOnce(&Controller, anyhow::Result<Value>) + 'static,
+    ) {
+        payload["id"] = json!(id);
+        let then = match (payload["op"].as_str(), payload["slotId"].as_str()) {
+            (Some("fill"), Some(slot)) => super::Then::Filled(slot.into()),
+            (Some("insert"), _) => super::Then::Inserted,
+            _ => super::Then::Nothing,
+        };
+        let before = self.known_set(id).map(|(set, _)| set).unwrap_or_default();
+        let turn = Turn::Task {
+            action,
+            payload,
+            needs_edits: false,
+            done: Box::new(move |this, result| {
+                if let Ok(set) = &result {
+                    this.set_edited(&before, set.clone(), then, false);
+                }
+                done(this, result);
+            }),
+        };
+        self.enqueue(id, true, turn);
+    }
+
     /// Saves changed details. The window is busy until then, as for any other form. With a
     /// revision, not null, the library refuses when the set is no longer at it.
     pub(in crate::desktop) fn save_set_details(
@@ -217,6 +265,18 @@ impl Controller {
         revision: Value,
         done: impl FnOnce(&Controller, anyhow::Result<Value>) + 'static,
     ) {
+        let payload = json!({"id": id, "changes": changes, "expectedRevision": revision});
+        self.save_set(id, "updateSet", payload, done);
+    }
+
+    /// Sends an edit as it is, with the revision it was made on. The window is busy until then.
+    pub(in crate::desktop) fn save_set(
+        &self,
+        id: &str,
+        action: &'static str,
+        payload: Value,
+        done: impl FnOnce(&Controller, anyhow::Result<Value>) + 'static,
+    ) {
         let Some(ui) = self.ui() else { return };
         if ui.global::<Workspace>().get_busy() {
             self.notice("Wait for the current library action to finish.", false);
@@ -224,8 +284,8 @@ impl Controller {
         }
         set_busy(&ui, true);
         let turn = Turn::Task {
-            action: "updateSet",
-            payload: json!({"id": id, "changes": changes, "expectedRevision": revision}),
+            action,
+            payload,
             needs_edits: false,
             done: Box::new(move |this, result| {
                 if let Some(ui) = this.ui() {

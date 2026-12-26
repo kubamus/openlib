@@ -42,7 +42,7 @@ impl Place {
 }
 
 /// The next empty slot after this one, going around once.
-pub(super) fn next_empty(slots: &[Value], after: &str) -> Option<String> {
+pub(in crate::desktop) fn next_empty(slots: &[Value], after: &str) -> Option<String> {
     let from = slots.iter().position(|slot| slot["id"] == after)?;
     let (before, rest) = slots.split_at(from + 1);
     rest.iter()
@@ -82,6 +82,20 @@ pub(super) fn after_edit(
             }
             added
         }
+    }
+}
+
+/// Moves the target on when a plan has filled it.
+pub(super) fn after_plan(before: &Value, set: &Value, target: &mut Option<String>) {
+    let holds = |set: &Value, id: &str| {
+        let slot = array(&set["slots"]).iter().find(|slot| slot["id"] == id);
+        slot.is_some_and(|slot| !slot["trackId"].is_null())
+    };
+    if let Some(id) = target.clone()
+        && !holds(before, &id)
+        && holds(set, &id)
+    {
+        *target = next_empty(array(&set["slots"]), &id);
     }
 }
 
@@ -186,7 +200,7 @@ pub(in crate::desktop) fn count(count: usize, noun: &str) -> String {
 
 /// What the transition into a slot says, and whether it is weak. An empty or missing
 /// neighbour already says that there is nothing to judge.
-pub(super) fn join(set: &Value, index: usize) -> (&str, i32) {
+pub(in crate::desktop) fn join(set: &Value, index: usize) -> (&str, i32) {
     let Some(mix) = index
         .checked_sub(1)
         .and_then(|before| array(&set["transitions"]).get(before))
@@ -219,7 +233,7 @@ pub(super) fn next_weak(weak: &[usize], marked: i32) -> Option<usize> {
 }
 
 /// What a slot shows and what VoiceOver says for it.
-pub(super) struct SlotText {
+pub(in crate::desktop) struct SlotText {
     pub title: String,
     pub detail: String,
     /// 0 a track, 1 empty, 2 no longer in the library.
@@ -228,7 +242,7 @@ pub(super) struct SlotText {
 }
 
 /// `bpm` and `key` are shown as in the table, "—" when unknown. `energy` is only said.
-pub(super) fn slot_text(
+pub(in crate::desktop) fn slot_text(
     slot: &Value,
     number: usize,
     (bpm, key): (&str, &str),
@@ -283,6 +297,9 @@ pub(super) fn slot_text(
     if !energy.is_empty() {
         said.push(energy.to_owned());
     }
+    if slot["pinned"] == true {
+        said.push("pinned".into());
+    }
     if !join.is_empty() {
         let weak = if rating == 3 {
             "weak transition"
@@ -313,6 +330,10 @@ pub(super) fn message(step: &str, set: &str) -> String {
         format!("Added {what} to “{set}”")
     } else if let Some(what) = step.strip_prefix("Replace ") {
         format!("Replaced {what} in “{set}”")
+    } else if let Some(what) = step.strip_prefix("Fill ") {
+        format!("Filled {what} in “{set}”")
+    } else if step == "Reorder set" {
+        format!("Reordered “{set}”")
     } else {
         format!("{step} · “{set}”")
     }
@@ -391,6 +412,26 @@ pub(in crate::desktop) fn read_details(fields: [&str; 4]) -> Result<Value> {
             .context("Enter the overlap in seconds, from 0 to 300.")?
     };
     Ok(json!({"name": name, "date": date, "targetSeconds": target, "overlapSeconds": overlap}))
+}
+
+/// The choice for a track that comes twice, as it is worded in the form.
+pub(in crate::desktop) const REPEATS: [&str; 2] = ["Not allowed", "Allowed"];
+
+/// The form's rules for suggestions and fills, as set rules. An empty number is none.
+pub(in crate::desktop) fn read_rules([repeats, spacing, sessions]: [&str; 3]) -> Result<Value> {
+    let number = |text: &str, most: u32, wrong: &'static str| {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(0);
+        }
+        let number = text.parse::<u32>().ok().filter(|number| *number <= most);
+        number.context(wrong)
+    };
+    Ok(json!({
+        "noRepeats": repeats != REPEATS[1],
+        "artistSpacing": number(spacing, 20, "Enter how many tracks go between two by the same artist, from 0 to 20.")?,
+        "skipSessions": number(sessions, 50, "Enter how many of the last sessions to leave out, from 0 to 50.")?,
+    }))
 }
 
 /// The fields that are not what they were when the form opened.
@@ -567,6 +608,11 @@ mod tests {
             message("Replace A with B", "Friday"),
             "Replaced A with B in “Friday”"
         );
+        assert_eq!(
+            message("Fill 5 empty slots", "Friday"),
+            "Filled 5 empty slots in “Friday”"
+        );
+        assert_eq!(message("Reorder set", "Friday"), "Reordered “Friday”");
         let result =
             json!({"added": 1, "skippedEmpty": 2, "skippedMissing": 0, "skippedRepeats": 1});
         assert_eq!(
@@ -600,6 +646,20 @@ mod tests {
     }
 
     #[test]
+    fn rules_are_read_and_only_the_changed_one_is_sent() {
+        let before = read_rules(["Not allowed", "", "2"]).unwrap();
+        assert_eq!(
+            before,
+            json!({"noRepeats": true, "artistSpacing": 0, "skipSessions": 2})
+        );
+        let now = read_rules(["Allowed", " 0 ", "2"]).unwrap();
+        assert_eq!(changed_details(&before, &now), json!({"noRepeats": false}));
+        for wrong in [["", "21", ""], ["", "1.5", ""], ["", "", "51"], ["", "", "-1"]] {
+            assert!(read_rules(wrong).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
     fn the_target_moves_on_after_an_edit() {
         let set = |pattern| json!({"slots": slots(pattern)});
         let mut target = Some("b".to_owned());
@@ -621,6 +681,20 @@ mod tests {
         let mut target = None;
         after_edit(&set("x"), &set("xy"), Then::Inserted, &mut target);
         assert_eq!(target, None);
+    }
+
+    #[test]
+    fn the_target_leaves_a_slot_that_a_plan_filled() {
+        let set = |pattern| json!({"slots": slots(pattern)});
+        let after = |target: &str, now| {
+            let mut target = Some(target.to_owned());
+            after_plan(&set("x---"), &set(now), &mut target);
+            target
+        };
+        assert_eq!(after("b", "xyz-").as_deref(), Some("d"));
+        assert_eq!(after("b", "xyzz"), None);
+        assert_eq!(after("d", "xyz-").as_deref(), Some("d"));
+        assert_eq!(after("a", "xyz-").as_deref(), Some("a"));
     }
 
     #[test]

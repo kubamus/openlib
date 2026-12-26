@@ -521,12 +521,17 @@ pub(super) fn place(
 
 /// What the plan and the track in a slot say, for the strip: "energy 7, plan 6".
 pub(super) fn plan(row: &Row, target: f64) -> Words {
+    // How long the track will be is not known, so neither is where the slot lies on the plan.
+    if row.empty {
+        let (shown, spoken) = same("empty");
+        return Words {
+            shown,
+            spoken,
+            ..Words::default()
+        };
+    }
     let target = level(target);
-    let (shown, spoken) = if row.empty {
-        same("empty")
-    } else {
-        energy(row.level, row.estimated)
-    };
+    let (shown, spoken) = energy(row.level, row.estimated);
     Words {
         shown: format!("{shown}, plan {target}"),
         spoken: format!("{spoken}, planned energy {target}"),
@@ -819,7 +824,7 @@ mod tests {
             ..Row::default()
         };
         assert_eq!(track(&empty).shown, "Empty slot");
-        assert_eq!(plan(&empty, 60.0).shown, "empty, plan 6");
+        assert_eq!(plan(&empty, 60.0).shown, "empty");
         assert_eq!(
             missing(&[night.clone(), blank, empty]),
             "Of 2 tracks: 1 without energy, 1 without BPM, 1 without key, 1 without known length."

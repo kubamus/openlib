@@ -137,6 +137,7 @@ impl Library {
             }
             energy::copy_scale(has_settings.then_some(&*snapshot), db)?;
             sets::replace(db, &sets)?;
+            suggest::copy_presets(has_settings.then_some(&*snapshot), db)?;
             db.execute("DELETE FROM history", [])?;
             self.analysis_generation.fetch_add(1, Ordering::Relaxed);
             Ok(())

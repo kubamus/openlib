@@ -104,19 +104,20 @@ Energy is a separate field from star ratings. An earlier version of OpenLib had 
 
 This extends **Find mixable tracks**.
 
-- [ ] Rank library tracks for the selected slot, using the tracks on both sides
-- [ ] **Must match** rules: BPM ±0, ±3, custom or any; half and double time; key strict, loose or off
-- [ ] **Prefer** options: closeness to the target energy, genre, tags and rating
-- [ ] Short reasons beside each suggestion
-- [ ] Filters for genre, tags, BPM, energy, source playlist and date added
-- [ ] When nothing fits, show which rule to loosen and how many tracks each change adds
-- [ ] Set-wide rules: artist spacing, no repeats and skip tracks from recent sessions
-- [ ] Mark tracks as pinned so automatic changes leave them alone
-- [ ] Fill empty slots automatically, as one undoable edit
-- [ ] Reorder a set to reduce weak transitions, with a preview first
-- [ ] Surprise pick
-- [ ] Saved suggestion presets
-- [ ] Optional ranking learned locally from kept, cut and played tracks, with a clear reset
+- [x] Rank library tracks for the selected slot, using the tracks on both sides
+- [x] **Must match** rules: BPM ±0, ±3, custom or any; half and double time; key strict, loose or off
+- [x] **Prefer** options: closeness to the target energy, genre, tags and rating
+- [x] Short reasons beside each suggestion
+- [x] Filters for genre, tags, BPM, energy, source playlist and date added
+- [x] When nothing fits, show which rule to loosen and how many tracks each change adds
+- [x] Set-wide rules: artist spacing, no repeats and skip tracks from recent sessions
+- [x] Mark tracks as pinned so automatic changes leave them alone
+- [x] Fill empty slots automatically, as one undoable edit
+- [x] Reorder a set to reduce weak transitions, with a preview first
+- [x] Surprise pick
+- [x] Saved suggestion presets
+- [x] Optional ranking learned locally from kept, cut and played tracks, with a clear reset
+- [ ] Compare the order of suggestions with what DJs would pick, and tune the points
 
 ## Phase 5: Transition preview
 
@@ -295,4 +296,4 @@ Phases 2 to 6 come first. The assistant should use the same tools as the UI.
 - [ ] **Project licence.** The repository has no licence file yet. Choose one that works with Slint, the bundled models and future dependencies.
 - [ ] **Energy method.** Decide how to measure accuracy and what result is good enough to enable it by default.
 - [ ] **Audio models.** Agree limits for download size, memory and analysis time, and which model licences are acceptable.
-- [ ] **Key matching.** Agree one definition of strict and loose, used in sets, suggestions and transition previews.
+- [x] **Key matching.** One definition, used in sets and suggestions, and later in transition previews. Strict is the same key or its relative major or minor. Loose adds one step up or down the wheel in the same mode.

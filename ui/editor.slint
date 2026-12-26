@@ -391,9 +391,9 @@ export component EditOverlay inherits Rectangle {
                 if Workspace.form-fields.length > 0 : form-scroll := ScrollView {
                     content-width: self.visible-width;
                     horizontal-scrollbar-policy: always-off;
-                    preferred-height: min(fields.preferred-height, 360px);
+                    preferred-height: min(fields.preferred-height, 400px);
                     fields := VerticalLayout {
-                        x: 0px; width: form-scroll.visible-width - (self.preferred-height > 360px ? 12px : 0px); spacing: 8px;
+                        x: 0px; width: form-scroll.visible-width - (self.preferred-height > 400px ? 12px : 0px); spacing: 8px;
                         for field[index] in Workspace.form-fields : Field {
                             field: field;
                             edited(value) => { Workspace.change-form(index, value); }

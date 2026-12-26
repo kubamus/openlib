@@ -467,6 +467,37 @@ fn script() -> VecDeque<Step> {
         add(Step::Set("curve key", |_, ui| ui.global::<super::super::Curves>().invoke_key("up".into())));
     }
     add(Step::Set("apply the curve", |_, ui| ui.global::<super::super::Curves>().invoke_apply()));
+    add(Step::Set("open the reorder preview", |_, ui| ui.global::<Sets>().invoke_command("reorder".into())));
+    add(Step::Scrolling(true));
+    for _ in 0..120 {
+        add(Step::Set("wheel over the preview", |_, ui| {
+            let _ = ui.window().dispatch_event_with_result(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(WINDOW.0 / 2.0, WINDOW.1 / 2.0),
+                delta_x: 0.0,
+                delta_y: -400.0,
+            });
+        }));
+    }
+    add(Step::Scrolling(false));
+    add(Step::Screenshot);
+    add(Step::Set("compare the orders", |_, ui| ui.global::<super::super::SetPlan>().invoke_set_before(true)));
+    add(Step::Set("close the preview", |_, ui| ui.global::<super::super::SetPlan>().invoke_cancel()));
+    add(Step::Set("open suggestions", |controller, _| controller.open_suggestions(None)));
+    add(Step::Set("change a rule", |_, ui| {
+        ui.global::<super::super::Suggest>().invoke_choose("bpm".into(), 3);
+        ui.global::<super::super::Suggest>().invoke_choose("key".into(), 2);
+    }));
+    for _ in 0..30 {
+        add(Step::Set("suggestions wheel", |_, ui| {
+            let _ = ui.window().dispatch_event_with_result(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(WINDOW.0 * 0.6, WINDOW.1 * 0.5),
+                delta_x: 0.0,
+                delta_y: -400.0,
+            });
+        }));
+    }
+    add(Step::Screenshot);
+    add(Step::Set("close suggestions", |controller, _| controller.close_suggestions()));
     steps
 }
 
@@ -789,8 +820,10 @@ impl Run {
                 return Ok(false);
             }
             Step::SetDone(name, frame) => {
-                let done = self.controller.sets().idle() && self.frames.count.get() > frame;
-                if !done || self.since.elapsed() < Duration::from_millis(if name == "wheel" { 0 } else { 250 }) {
+                let plan = ui.global::<super::super::SetPlan>();
+                let planned = !plan.get_open() || plan.get_rows().row_count() == SLOTS;
+                let done = planned && self.controller.sets().idle() && self.controller.suggest_idle() && self.frames.count.get() > frame;
+                if !done || self.since.elapsed() < Duration::from_millis(if name.starts_with("wheel") { 0 } else { 250 }) {
                     ensure!(self.since.elapsed() < SETTLE_LIMIT, "The long set never settled: {name}.");
                     return Ok(false);
                 }
@@ -893,7 +926,9 @@ fn report(measures: &Measures, frames: &[Duration]) -> Vec<&'static str> {
     for name in [
         "open", "add", "remove the first slot", "covers", "wheel", "open the timeline",
         "timeline key", "close the timeline", "open the curve", "choose a shape", "curve key",
-        "apply the curve",
+        "apply the curve", "open the reorder preview", "wheel over the preview", "compare the orders",
+        "close the preview", "open suggestions", "change a rule", "suggestions wheel",
+        "close suggestions",
     ] {
         let times = measures.set.iter().filter(|(of, _)| *of == name);
         println!(

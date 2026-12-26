@@ -19,10 +19,15 @@ mod playlists;
 #[cfg(debug_assertions)]
 mod scale;
 #[cfg(debug_assertions)]
+mod set_plan_steps;
+#[cfg(debug_assertions)]
 mod set_steps;
 mod sets;
 #[cfg(debug_assertions)]
 mod smoke;
+mod suggest;
+#[cfg(debug_assertions)]
+mod suggest_steps;
 
 pub(super) use analyze::fields_for as analysis_fields;
 use commands::CommandEntry;
@@ -92,6 +97,7 @@ enum FormKind {
     SetDetails(String, Value),
     EstimateEnergy(energy::Targets),
     CopyEnergy(energy::Copy),
+    Preset(suggest::PresetForm),
 }
 
 #[derive(Clone)]
@@ -1451,6 +1457,7 @@ impl Controller {
             FormKind::Analyze(ids) => self.submit_analysis(&form, ids),
             FormKind::Compare(choices) => self.submit_comparison(&form, choices)?,
             FormKind::NewSet(_) | FormKind::SetDetails(..) => self.submit_set_form(&form)?,
+            FormKind::Preset(kind) => self.submit_preset(&form, kind)?,
             FormKind::Commands(_) | FormKind::Report | FormKind::Shortcuts | FormKind::ManageTags => {
                 self.dismiss_form()
             }

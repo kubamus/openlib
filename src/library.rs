@@ -5,6 +5,7 @@ mod energy;
 mod imports;
 mod phrases;
 mod sets;
+mod suggest;
 mod values;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -23,6 +24,8 @@ use std::{
     time::Duration,
 };
 pub(crate) use beat_cache::BeatCacheKey;
+pub use sets::MAX_SLOTS;
+pub(crate) use values::fold;
 pub(crate) use values::public_track;
 pub(crate) use values::signature_from_metadata;
 pub(crate) use values::unique_ids as unique_track_ids;
@@ -457,6 +460,9 @@ impl Library {
                 phrases::dispatch(self, action, payload, crate::audio::phrases::ALGORITHM)
             }
             action if sets::ACTIONS.contains(&action) => sets::dispatch(self, action, payload),
+            action if suggest::ACTIONS.contains(&action) => {
+                suggest::dispatch(self, action, payload)
+            }
             action if energy::ACTIONS.contains(&action) => energy::dispatch(self, action, payload),
             "importFiles" => self.import_files(payload, None),
             "importLibraryData" => self.import_library(payload),

@@ -23,6 +23,8 @@ pub(in crate::desktop) enum MenuTarget {
     Slot(String),
     /// A track on the Maybe shelf of the open set.
     Maybe(String),
+    /// Presets of the Suggestions sheet.
+    Presets,
 }
 
 /// What decides the contents of the track menu.
@@ -219,7 +221,7 @@ impl Controller {
         })
     }
 
-    fn show_menu(
+    pub(super) fn show_menu(
         &self,
         title: &str,
         (items, files): (Vec<MenuOption>, Vec<MenuOption>),
@@ -279,6 +281,7 @@ impl Controller {
             MenuTarget::Set(id) => self.set_command(&id, action),
             MenuTarget::Slot(id) => self.slot_command(&id, action),
             MenuTarget::Maybe(id) => self.maybe_command(&id, action),
+            MenuTarget::Presets => self.preset_command(action),
             MenuTarget::Pad(slot) => match action {
                 "edit" => {
                     if let Some(pad) = deck.get_pads().iter().find(|pad| pad.slot == slot) {

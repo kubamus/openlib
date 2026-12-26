@@ -1,0 +1,355 @@
+import { ListView } from "std-widgets.slint";
+import { ActionButton, IconButton, Theme, VectorIcon, KeyBadge, CoverArt, Select, Segments, Sheet, StyledCheckBox } from "theme.slint";
+import { Workspace } from "workspace-data.slint";
+import { TableLayout } from "table-layout.slint";
+import { Focus, FocusTrap } from "focus.slint";
+import { Deck } from "deck.slint";
+
+// A slot as it would be.
+export struct PlanRow {
+    id: string,
+    track-id: string,
+    // 0 a track, 1 empty, 2 a track the library no longer has.
+    kind: int,
+    title: string,
+    detail: string,
+    // Why this track, or why none.
+    note: string,
+    bpm: string,
+    key: string,
+    energy: string,
+    cover: image,
+    has-cover: bool,
+    // The way in from the slot above, as in the Set tab.
+    join: string,
+    rating: int,
+    pinned: bool,
+    // Not part of what would change.
+    quiet: bool,
+    // Fill: whether the slot can be left out, and whether it is filled.
+    can-tick: bool,
+    ticked: bool,
+    // Reorder: "from 7".
+    moved: string,
+    spoken: string,
+}
+
+// Filling the empty slots of a set, or another order for it, before it is done. The logic is in
+// src/desktop/set_plan.rs.
+export global SetPlan {
+    in property <bool> open;
+    // Otherwise it fills.
+    in property <bool> reorder;
+    in property <string> name;
+    in property <string> title;
+    in property <[PlanRow]> rows;
+    in-out property <int> cursor;
+
+    // Fill: the rules it goes by.
+    in property <string> rules;
+    in property <[string]> presets;
+    in property <int> preset;
+    in property <bool> has-named;
+    in property <bool> named;
+    // Reorder: the order as it is now is shown.
+    in property <bool> before;
+    in property <bool> better;
+
+    // Before and after in words, and what else there is to know.
+    in property <string> headline;
+    in property <string> headline-spoken;
+    in property <string> detail;
+    in property <string> note;
+    in property <string> error;
+    // The primary button. Without a label there is nothing to use.
+    in property <string> submit;
+    in property <bool> ready;
+    // It is taking long enough to say so.
+    in property <bool> slow;
+
+    callback choose-preset(int);
+    callback set-named(bool);
+    callback set-before(bool);
+    callback tick(int);
+    callback play(int);
+    callback viewport(int);
+    callback apply();
+    callback cancel();
+}
+
+component Row inherits Rectangle {
+    in property <PlanRow> slot;
+    in property <int> index;
+    in property <bool> current;
+    callback reached();
+    private property <bool> pointed: hover.has-hover || play.hovered || box-hit.has-hover;
+    private property <bool> active: root.pointed || root.current;
+    private property <bool> loaded: root.slot.track-id != "" && Deck.track-id == root.slot.track-id && !Deck.auditioning;
+    // What sits on the right: BPM, key and energy.
+    private property <length> facts: 144px;
+    private property <length> room: root.width - 136px - root.facts;
+    private property <bool> beside: root.slot.note != "" && root.slot.kind == 0;
+    private property <length> title-width: root.beside ? root.room * 0.46 : root.room;
+    height: 66px;
+    accessible-role: list-item;
+    accessible-label: root.slot.spoken;
+    accessible-item-index: root.index;
+    accessible-checkable: root.slot.can-tick;
+    accessible-checked: root.slot.ticked;
+    accessible-action-default => { if (root.slot.can-tick) { SetPlan.tick(root.index); } else { SetPlan.play(root.index); } }
+    // VoiceOver puts the keyboard on a row; it belongs to the list.
+    FocusScope {
+        width: 0px; height: 0px;
+        focus-on-tab-navigation: false;
+        changed has-focus => { if (self.has-focus) { root.reached(); } }
+    }
+    if root.index > 0 : Rectangle {
+        y: 0px; height: 20px;
+        if root.slot.rating == 3 : VectorIcon { x: 118px; y: 4px; size: 12px; name: "alert"; tint: Theme.fg; }
+        Text {
+            x: 136px; width: parent.width - self.x - 14px; height: 100%;
+            accessible-role: none; text: root.slot.join;
+            color: root.slot.rating == 3 ? Theme.fg : root.slot.rating == 2 ? Theme.muted : Theme.faint;
+            font-size: 12px; font-weight: root.slot.rating == 3 ? 650 : 450;
+            vertical-alignment: center; overflow: elide;
+        }
+    }
+    Rectangle {
+        y: 20px; height: 46px;
+        Rectangle {
+            border-radius: Theme.radius;
+            background: root.pointed ? Theme.hover : transparent;
+            border-width: root.current ? 2px : 0px; border-color: Theme.focus;
+        }
+        hover := TouchArea {
+            clicked => { root.reached(); }
+            double-clicked => { SetPlan.play(root.index); }
+        }
+        Text {
+            x: 6px; width: 32px; height: 100%;
+            accessible-role: none; text: root.index + 1;
+            color: root.slot.quiet ? Theme.faint : Theme.fg;
+            font-size: 12px; font-weight: root.slot.quiet ? 450 : 650;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+        if root.slot.pinned : VectorIcon { x: 17px; y: 32px; size: 10px; name: "pin"; tint: Theme.muted; }
+        if root.slot.moved != "" : Text {
+            x: 38px; width: 54px; height: 100%;
+            accessible-role: none; text: root.slot.moved; color: Theme.muted; font-size: 12px;
+            vertical-alignment: center; overflow: elide;
+        }
+        box := Rectangle {
+            visible: root.slot.can-tick;
+            x: 40px; width: 46px; height: 100%;
+            accessible-role: checkbox;
+            accessible-label: "Fill slot \{root.index + 1}";
+            accessible-checkable: true;
+            accessible-checked: root.slot.ticked;
+            accessible-action-default => { SetPlan.tick(root.index); }
+            Rectangle {
+                x: 14px; width: 15px; height: 15px;
+                border-radius: 3px; border-width: 1px;
+                border-color: root.slot.ticked || root.active ? Theme.accent : Theme.muted;
+                background: root.slot.ticked ? Theme.accent : box-hit.has-hover ? Theme.surface : transparent;
+                if root.slot.ticked : VectorIcon { x: 1.5px; y: 1.5px; size: 12px; name: "check"; tint: Theme.ink; }
+            }
+            box-hit := TouchArea { clicked => { root.reached(); SetPlan.tick(root.index); } }
+        }
+        if root.slot.kind == 0 : CoverArt {
+            x: 94px; y: 6px; width: 34px; height: 34px;
+            opacity: root.slot.quiet ? 0.55 : 1;
+            cover: root.slot.cover; has-cover: root.slot.has-cover;
+        }
+        if root.slot.kind != 0 : Rectangle {
+            x: 94px; y: 6px; width: 34px; height: 34px;
+            border-radius: Theme.radius-art; border-width: 1px; border-color: Theme.line-hi;
+            if root.slot.kind == 2 : VectorIcon { x: 10px; y: 10px; name: "alert"; size: 14px; tint: Theme.muted; }
+        }
+        Text {
+            x: 136px; y: root.slot.detail == "" ? 14px : 6px; width: root.title-width; height: 18px;
+            accessible-role: none; text: root.slot.title;
+            color: root.slot.quiet || root.slot.kind != 0 ? Theme.muted : Theme.fg;
+            font-size: 13.5px; font-weight: root.slot.quiet || root.slot.kind != 0 ? 500 : 600; vertical-alignment: center; overflow: elide;
+        }
+        Text {
+            x: 136px; y: 24px; width: root.title-width; height: 16px;
+            accessible-role: none; text: root.slot.detail; color: root.slot.quiet ? Theme.faint : Theme.muted;
+            font-size: 12px; vertical-alignment: center; overflow: elide;
+        }
+        if root.beside : Text {
+            x: 136px + root.title-width + 12px; width: root.room - root.title-width - 24px; height: 100%;
+            accessible-role: none; text: root.slot.note; color: Theme.muted;
+            font-size: 12px; vertical-alignment: center; wrap: word-wrap; overflow: elide;
+        }
+        if root.slot.kind == 0 : Text {
+            x: parent.width - root.facts; width: 46px; height: 100%;
+            accessible-role: none; text: root.slot.bpm; color: root.slot.quiet ? Theme.muted : Theme.fg;
+            font-size: 13px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center;
+        }
+        if root.slot.kind == 0 && root.slot.key != "" && root.slot.key != "—" : KeyBadge {
+            x: parent.width - 86px; y: 14px; width: 34px; height: 18px;
+            opacity: root.slot.quiet ? 0.6 : 1;
+            key: root.slot.key; tint: TableLayout.key-color(root.slot.key);
+        }
+        if root.slot.kind == 0 : Text {
+            x: parent.width - 48px; width: 34px; height: 100%;
+            accessible-role: none; text: root.slot.energy == "" ? "—" : root.slot.energy;
+            color: root.slot.quiet || root.slot.energy == "" ? Theme.faint : Theme.muted;
+            font-size: 13px; horizontal-alignment: right; vertical-alignment: center;
+        }
+        play := IconButton {
+            visible: root.slot.kind == 0;
+            x: 96px; y: 8px; width: 30px; height: 30px; horizontal-padding: 0px;
+            opacity: root.active ? 1 : 0;
+            icon: root.loaded && Deck.playing ? "pause" : "play"; icon-size: 14px;
+            background: Theme.art-scrim;
+            tab-stop: false;
+            description: (root.loaded && Deck.playing ? "Pause " : "Play ") + root.slot.title;
+            clicked => { root.reached(); SetPlan.play(root.index); }
+        }
+    }
+}
+
+export component SetPlanSheet inherits Rectangle {
+    background: Theme.scrim;
+    accessible-role: groupbox;
+    accessible-label: SetPlan.title + ", " + SetPlan.name;
+    // The list is what this is about, and it is there before its rows.
+    init => { Focus.remember(); keys.focus(); }
+    TouchArea {
+        clicked => { SetPlan.cancel(); }
+        scroll-event(event) => { return accept; }
+    }
+    FocusTrap {
+        Sheet {
+            width: min(parent.width - 48px, 940px);
+            height: min(parent.height - 48px, 720px);
+            TouchArea {}
+            VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                Text {
+                    height: 22px;
+                    accessible-role: none; text: SetPlan.title + " · " + SetPlan.name;
+                    color: Theme.fg; font-size: 16px; font-weight: 650; vertical-alignment: center; overflow: elide;
+                }
+                if !SetPlan.reorder : HorizontalLayout {
+                    height: 30px; spacing: 12px;
+                    Text {
+                        horizontal-stretch: 1; min-width: 0px;
+                        text: SetPlan.rules; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; wrap: word-wrap; overflow: elide;
+                    }
+                    if SetPlan.presets.length > 1 : Select {
+                        width: 200px; horizontal-stretch: 0;
+                        accessible-label: "Rules to fill by"; enabled: !Workspace.busy;
+                        model: SetPlan.presets; current-index: SetPlan.preset;
+                        chosen(index, _) => { SetPlan.choose-preset(index); }
+                    }
+                }
+                if !SetPlan.reorder && SetPlan.has-named : HorizontalLayout {
+                    height: 24px; alignment: start;
+                    StyledCheckBox {
+                        text: "Also fill slots with a tracklist line"; enabled: !Workspace.busy;
+                        checked: SetPlan.named;
+                        toggled => { SetPlan.set-named(self.checked); }
+                    }
+                }
+                HorizontalLayout {
+                    height: 38px; spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1; spacing: 2px;
+                        Text {
+                            height: 19px; min-width: 0px;
+                            text: SetPlan.headline; accessible-label: SetPlan.headline-spoken; accessible-live-region: polite;
+                            color: Theme.fg; font-size: 14px; font-weight: 600; vertical-alignment: center; overflow: elide;
+                        }
+                        Text {
+                            height: 17px; min-width: 0px;
+                            text: SetPlan.detail;
+                            color: Theme.muted; font-size: 12.5px; vertical-alignment: center; overflow: elide;
+                        }
+                    }
+                    if SetPlan.reorder && SetPlan.better : VerticalLayout {
+                        alignment: center;
+                        Segments {
+                            width: 200px;
+                            label: "Order"; labels: ["Now", "New order"];
+                            current: SetPlan.before ? 0 : 1;
+                            chosen(index) => { SetPlan.set-before(index == 0); }
+                        }
+                    }
+                }
+                keys := FocusScope {
+                    vertical-stretch: 1; min-height: 100px;
+                    private property <int> last: SetPlan.rows.length - 1;
+                    private property <int> first: max(0, floor(-list.content-y / 66px));
+                    private property <int> page: max(1, floor(self.height / 66px) - 1);
+                    changed first => { SetPlan.viewport(self.first); }
+                    changed last => { if (SetPlan.cursor > self.last) { SetPlan.cursor = max(0, self.last); } }
+                    changed has-focus => { if (self.has-focus && Focus.by-keys) { self.reveal(); } }
+                    accessible-role: AccessibleRole.list;
+                    accessible-label: SetPlan.before ? "Slots as they are now" : "Slots as they would be";
+                    accessible-description: SetPlan.reorder ? "Space plays a track" : "Space plays a track, Return fills a slot or leaves it empty";
+                    accessible-item-count: SetPlan.rows.length;
+                    accessible-delegate-focus: Focus.row-in-view(SetPlan.cursor, list.content-y, list.visible-height, 66px);
+                    // After a long jump Slint starts the list at a whole row, at its next layout, and can cut
+                    // the last one. Then the row is brought into view once more.
+                    private property <length> at: list.content-y;
+                    changed at => {
+                        if (landing.running && (SetPlan.cursor + 1) * 66px > list.visible-height - list.content-y) { landing.running = false; self.reveal(); }
+                    }
+                    landing := Timer { interval: 500ms; running: false; triggered => { self.running = false; } }
+                    function reveal() {
+                        let before = list.content-y;
+                        if (SetPlan.cursor * 66px < -list.content-y) { list.content-y = -SetPlan.cursor * 66px; }
+                        else if ((SetPlan.cursor + 1) * 66px > list.visible-height - list.content-y) { list.content-y = min(0px, list.visible-height - (SetPlan.cursor + 1) * 66px); }
+                        if (abs(list.content-y - before) > list.visible-height) { landing.running = true; }
+                    }
+                    function go(to: int) {
+                        SetPlan.cursor = clamp(to, 0, max(0, self.last));
+                        self.reveal();
+                    }
+                    key-pressed(event) => {
+                        if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) { return reject; }
+                        if (event.text == Key.UpArrow || event.text == Key.DownArrow) { self.go(SetPlan.cursor + (event.text == Key.UpArrow ? -1 : 1)); return accept; }
+                        if (event.text == Key.PageUp || event.text == Key.PageDown) { self.go(SetPlan.cursor + (event.text == Key.PageUp ? -self.page : self.page)); return accept; }
+                        if (event.text == Key.Home || event.text == Key.End) { self.go(event.text == Key.Home ? 0 : self.last); return accept; }
+                        if (event.text == " ") { if (!event.repeat) { self.reveal(); SetPlan.play(SetPlan.cursor); } return accept; }
+                        if (event.text == Key.Return && !SetPlan.reorder) { if (!event.repeat) { self.reveal(); SetPlan.tick(SetPlan.cursor); } return accept; }
+                        return reject;
+                    }
+                    list := ListView {
+                        accessible-role: none;
+                        opacity: SetPlan.slow ? 0.45 : 1;
+                        for row[index] in SetPlan.rows : Row {
+                            slot: row; index: index;
+                            current: index == SetPlan.cursor && keys.has-focus && Focus.by-keys;
+                            reached => { SetPlan.cursor = index; keys.focus(); }
+                        }
+                    }
+                    if SetPlan.rows.length == 0 && keys.has-focus && Focus.by-keys : Rectangle {
+                        border-radius: Theme.radius; border-width: 2px; border-color: Theme.focus;
+                    }
+                }
+                HorizontalLayout {
+                    height: 30px; spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1; min-width: 0px;
+                        text: SetPlan.error != "" ? SetPlan.error : SetPlan.slow ? (SetPlan.reorder ? "Looking for a better order…" : "Looking for tracks…") : SetPlan.note;
+                        accessible-live-region: SetPlan.error != "" ? assertive : polite;
+                        color: SetPlan.error != "" ? Theme.danger : Theme.muted;
+                        font-size: 12.5px; vertical-alignment: center; wrap: word-wrap; overflow: elide;
+                    }
+                    ActionButton {
+                        label: SetPlan.submit == "" ? "Close" : "Cancel"; enabled: !Workspace.busy;
+                        clicked => { SetPlan.cancel(); }
+                    }
+                    if SetPlan.submit != "" : ActionButton {
+                        label: SetPlan.submit; primary: true; enabled: SetPlan.ready && !Workspace.busy;
+                        clicked => { SetPlan.apply(); }
+                    }
+                }
+            }
+        }
+    }
+}

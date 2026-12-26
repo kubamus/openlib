@@ -1733,7 +1733,7 @@ impl Plans {
         if row.level.is_some() {
             parts.push(plot::energy(row.level, row.estimated).1);
         }
-        if let Some(target) = plot::target(self.curve.as_ref(), row) {
+        if let Some(target) = plot::target(self.curve.as_ref(), row).filter(|_| !row.empty) {
             parts.push(format!("planned energy {}", plot::level(target)));
         }
         parts.join(", ")
@@ -1944,7 +1944,7 @@ mod tests {
         });
         let plans = Plans::new(&set);
         assert_eq!(plans.spoken(0), "estimated energy 7, planned energy 6");
-        assert_eq!(plans.spoken(1), "planned energy 6");
+        assert_eq!(plans.spoken(1), "");
         let mut slot = SetSlot {
             detail: "Dusk Harbor".into(),
             ..Default::default()
@@ -1957,7 +1957,7 @@ mod tests {
             ..Default::default()
         };
         plans.add_to(1, &mut empty);
-        assert_eq!((empty.plan.as_str(), empty.level), ("empty, plan 6", -1.0));
+        assert_eq!((empty.plan.as_str(), empty.level), ("empty", -1.0));
         assert_eq!(Plans::new(&Value::Null).spoken(0), "");
     }
 }

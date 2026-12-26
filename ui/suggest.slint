@@ -1,0 +1,632 @@
+import { ScrollView, ListView } from "std-widgets.slint";
+import { Theme, Sheet, ActionButton, IconButton, StyledCheckBox, Segments, VectorIcon, TextField, Select, KeyBadge, CoverArt } from "theme.slint";
+import { Workspace, TagOption } from "workspace-data.slint";
+import { TagGrid } from "tag-grid.slint";
+import { TableLayout } from "table-layout.slint";
+import { Deck } from "deck.slint";
+import { Focus, FocusTrap } from "focus.slint";
+
+// A track that fits.
+export struct SuggestRow {
+    id: string,
+    title: string,
+    artist: string,
+    bpm: string,
+    key: string,
+    // "7", "~7" when it is an estimate, or nothing.
+    energy: string,
+    stars: string,
+    cover: image,
+    has-cover: bool,
+    // Why it fits, in the library's words.
+    reason: string,
+    // One of the ways into or out of it is weak.
+    weak: bool,
+    spoken: string,
+}
+
+// Genres or tags to choose from: what is chosen in a few words, and all of them.
+export struct SuggestList {
+    title: string,
+    value: string,
+    options: [TagOption],
+}
+
+// A rule to loosen, and how many tracks that would add.
+export struct SuggestLoosen {
+    label: string,
+    spoken: string,
+}
+
+// The Suggestions sheet. The logic is in src/desktop/suggest.rs.
+export global Suggest {
+    in property <bool> open;
+    in property <string> title;
+    in property <bool> has-before;
+    in property <bool> has-after;
+    // The slots on both sides, in words and with their keys.
+    in property <string> before;
+    in property <string> before-key;
+    in property <string> after;
+    in property <string> after-key;
+    in property <string> plan;
+    in property <string> around;
+
+    in property <[SuggestRow]> rows;
+    in-out property <int> cursor;
+    // Bumped to bring the row at the cursor into view.
+    in property <int> reveal;
+    in property <string> count;
+    // What just happened, or what to know about these suggestions.
+    in property <string> note;
+    in property <bool> note-is-error;
+    // In place of the list when it is empty and no rule can be loosened.
+    in property <string> message;
+    in property <[SuggestLoosen]> loosen;
+    // The answer takes long enough to say so.
+    in property <bool> slow;
+    in property <bool> saving;
+    in property <string> fill-label;
+    in property <string> preset-label;
+
+    in property <[string]> bpm-modes;
+    in property <int> bpm-mode;
+    in-out property <string> bpm-text;
+    in property <bool> half-double;
+    in property <int> key-mode;
+    in property <string> keys;
+    in property <bool> prefer-energy;
+    // Why the energy plan cannot be used.
+    in property <string> no-energy;
+    in property <bool> prefer-rating;
+    // Preferred genres and tags, then those to choose from.
+    in property <[SuggestList]> lists;
+    // Which of them is open, or -1.
+    in-out property <int> open-list: -1;
+    in-out property <bool> filters-open;
+    in property <int> filter-count;
+    in-out property <string> bpm-from;
+    in-out property <string> bpm-to;
+    in-out property <string> energy-from;
+    in-out property <string> energy-to;
+    in-out property <string> added-from;
+    in-out property <string> added-to;
+    in property <[string]> playlists;
+    in property <int> playlist;
+    in property <bool> can-reset;
+
+    // A choice by its name, and what it is set to.
+    callback choose(string, int);
+    callback toggle(int, string);
+    // Something was typed, and whether it is finished.
+    callback typed(bool);
+    callback reset();
+    callback command(string);
+    callback go(bool);
+    callback play(int);
+    callback put(int);
+    callback use-loosen(int);
+    callback viewport(int, int);
+}
+
+component Heading inherits Text {
+    height: 24px;
+    color: Theme.fg; font-size: 13px; font-weight: 650;
+    vertical-alignment: center;
+}
+
+component Caption inherits Text {
+    width: 48px;
+    color: Theme.muted; font-size: 12.5px;
+    vertical-alignment: center;
+    accessible-role: none;
+}
+
+// A line that opens what is under it.
+component Disclosure inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> open;
+    in property <bool> strong;
+    callback flip();
+    height: 28px;
+    border-radius: Theme.radius-nav;
+    background: hit.has-hover ? Theme.hover : transparent;
+    border-width: focus.has-focus && Focus.by-keys ? 2px : 0px;
+    border-color: Theme.focus;
+    accessible-role: button;
+    accessible-label: root.label + (root.value == "" ? "" : ", " + root.value);
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    accessible-action-default => { root.flip(); }
+    accessible-action-expand => { root.flip(); }
+    HorizontalLayout {
+        spacing: 8px; padding-right: 6px;
+        padding-left: root.strong ? 0px : 2px;
+        Text {
+            text: root.label; color: root.strong ? Theme.fg : Theme.muted;
+            font-size: root.strong ? 13px : 12.5px; font-weight: root.strong ? 650 : 450;
+            vertical-alignment: center; accessible-role: none;
+        }
+        Text {
+            horizontal-stretch: 1; min-width: 0px;
+            text: root.value; color: root.strong ? Theme.muted : Theme.fg; font-size: 12.5px;
+            horizontal-alignment: right; vertical-alignment: center; overflow: elide; accessible-role: none;
+        }
+        VectorIcon { y: (parent.height - self.height) / 2; size: 12px; name: root.open ? "chevron-down" : "chevron-right"; tint: Theme.muted; }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { root.flip(); return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea { clicked => { root.flip(); } }
+}
+
+component ListChoice inherits VerticalLayout {
+    in property <int> index;
+    in property <string> description;
+    private property <SuggestList> list: Suggest.lists[root.index];
+    spacing: 4px;
+    if root.list.options.length > 0 : Disclosure {
+        label: root.list.title; value: root.list.value; open: Suggest.open-list == root.index;
+        accessible-label: root.description + ", " + root.list.value;
+        flip => { Suggest.open-list = Suggest.open-list == root.index ? -1 : root.index; }
+    }
+    if root.list.options.length > 0 && Suggest.open-list == root.index : TagGrid {
+        accessible-label: root.description;
+        options: root.list.options; total: root.list.options.length; max-rows: 6;
+        toggled(name, _) => { Suggest.toggle(root.index, name); }
+    }
+}
+
+component FromTo inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> name;
+    in property <string> hint-from;
+    in property <string> hint-to;
+    in-out property <string> from <=> low.text;
+    in-out property <string> to <=> high.text;
+    height: 30px; spacing: 6px;
+    Caption { text: root.label; }
+    low := TextField {
+        min-width: 0px; preferred-width: 60px;
+        accessible-label: "Lowest " + root.name; placeholder-text: root.hint-from;
+        edited => { Suggest.typed(false); } accepted => { Suggest.typed(true); }
+    }
+    high := TextField {
+        min-width: 0px; preferred-width: 60px;
+        accessible-label: "Highest " + root.name; placeholder-text: root.hint-to;
+        edited => { Suggest.typed(false); } accepted => { Suggest.typed(true); }
+    }
+}
+
+component Rules inherits ScrollView {
+    horizontal-scrollbar-policy: always-off;
+    content-width: self.visible-width;
+    // The keyboard went on to something in here that may be out of view.
+    public function show-focus() {
+        Focus.locate();
+        let y = Focus.at-y - root.absolute-position.y;
+        if (Focus.at-x < root.absolute-position.x || Focus.at-x > root.absolute-position.x + root.width) { return; }
+        if (y < 20px) { root.content-y = min(0px, root.content-y - y + 40px); }
+        else if (y > root.visible-height - 20px) { root.content-y -= y - root.visible-height + 40px; }
+    }
+    VerticalLayout {
+        x: 0px; width: root.visible-width - 12px;
+        alignment: start;
+        spacing: 6px;
+        HorizontalLayout {
+            height: 24px;
+            Heading { text: "Must match"; horizontal-stretch: 1; }
+            ActionButton {
+                visible: Suggest.can-reset;
+                min-height: 24px; max-height: 24px; horizontal-padding: 8px; text-size: 12px;
+                label: "Reset"; quiet: true; description: "Reset all rules and preferences";
+                clicked => { Suggest.reset(); }
+            }
+        }
+        HorizontalLayout {
+            height: 30px; spacing: 6px;
+            Caption { text: "BPM"; }
+            Select {
+                accessible-label: "BPM rule";
+                model: Suggest.bpm-modes; current-index: Suggest.bpm-mode;
+                chosen(index, _) => { Suggest.choose("bpm", index); }
+            }
+            // Its place is kept, so the choice beside it stays as wide as it is.
+            Rectangle {
+                width: 50px;
+                if Suggest.bpm-mode == 2 : TextField {
+                    width: 50px; height: 30px; min-width: 0px;
+                    accessible-label: "Largest difference in BPM";
+                    text <=> Suggest.bpm-text;
+                    edited => { Suggest.typed(false); } accepted => { Suggest.typed(true); }
+                }
+            }
+        }
+        StyledCheckBox {
+            text: "Half and double time"; checked: Suggest.half-double;
+            private property <bool> source: Suggest.half-double;
+            changed source => { self.checked = self.source; }
+            toggled => { Suggest.choose("half", self.checked ? 1 : 0); }
+        }
+        HorizontalLayout {
+            height: 30px; spacing: 6px;
+            Caption { text: "Key"; }
+            Segments {
+                label: "Key rule"; labels: ["Strict", "Loose", "Off"]; current: Suggest.key-mode;
+                chosen(index) => { Suggest.choose("key", index); }
+            }
+        }
+        // Two lines, so the longest of them moves nothing.
+        Text { height: 32px; text: Suggest.keys; color: Theme.muted; font-size: 12px; wrap: word-wrap; overflow: elide; }
+
+        Heading { text: "Prefer"; }
+        StyledCheckBox {
+            text: "Close to the energy plan"; enabled: Suggest.no-energy == "";
+            checked: Suggest.prefer-energy;
+            private property <bool> source: Suggest.prefer-energy;
+            changed source => { self.checked = self.source; }
+            accessible-description: Suggest.no-energy;
+            toggled => { Suggest.choose("energy", self.checked ? 1 : 0); }
+        }
+        if Suggest.no-energy != "" : Text { text: Suggest.no-energy; color: Theme.faint; font-size: 12px; wrap: word-wrap; }
+        StyledCheckBox {
+            text: "Higher rating"; checked: Suggest.prefer-rating;
+            private property <bool> source: Suggest.prefer-rating;
+            changed source => { self.checked = self.source; }
+            toggled => { Suggest.choose("rating", self.checked ? 1 : 0); }
+        }
+        ListChoice { index: 0; description: "Preferred genres"; }
+        ListChoice { index: 1; description: "Preferred tags"; }
+
+        Rectangle { height: 2px; }
+        Disclosure {
+            strong: true; label: "Only from"; open: Suggest.filters-open;
+            value: Suggest.filter-count == 0 ? "Whole library" : Suggest.filter-count == 1 ? "1 filter" : "\{Suggest.filter-count} filters";
+            flip => { Suggest.filters-open = !Suggest.filters-open; }
+        }
+        if Suggest.filters-open : VerticalLayout {
+            spacing: 6px;
+            ListChoice { index: 2; description: "Only from genres"; }
+            ListChoice { index: 3; description: "Only with tags"; }
+            FromTo { label: "BPM"; name: "BPM"; hint-from: "From"; hint-to: "To"; from <=> Suggest.bpm-from; to <=> Suggest.bpm-to; }
+            FromTo { label: "Energy"; name: "energy"; hint-from: "From"; hint-to: "To"; from <=> Suggest.energy-from; to <=> Suggest.energy-to; }
+            HorizontalLayout {
+                height: 30px; spacing: 6px;
+                Caption { text: "Playlist"; }
+                Select {
+                    accessible-label: "Only from playlist";
+                    model: Suggest.playlists; current-index: Suggest.playlist;
+                    chosen(index, _) => { Suggest.choose("playlist", index); }
+                }
+            }
+            HorizontalLayout {
+                height: 30px; spacing: 6px;
+                Caption { text: "Added"; }
+                TextField {
+                    min-width: 0px;
+                    accessible-label: "Added from"; placeholder-text: "From, 2026-01-31"; text <=> Suggest.added-from;
+                    edited => { Suggest.typed(false); } accepted => { Suggest.typed(true); }
+                }
+            }
+            HorizontalLayout {
+                height: 30px; spacing: 6px;
+                Caption {}
+                TextField {
+                    min-width: 0px;
+                    accessible-label: "Added until"; placeholder-text: "Until, 2026-12-31"; text <=> Suggest.added-to;
+                    edited => { Suggest.typed(false); } accepted => { Suggest.typed(true); }
+                }
+            }
+        }
+    }
+}
+
+component SuggestItem inherits Rectangle {
+    in property <SuggestRow> track;
+    in property <int> index;
+    in property <bool> chosen;
+    in property <bool> ring;
+    callback reached();
+    private property <bool> pointed: hover.has-hover || play.hovered;
+    private property <bool> playing: Deck.playing && Deck.track-id == root.track.id;
+    height: 60px;
+    accessible-role: list-item;
+    accessible-label: root.track.spoken;
+    accessible-item-index: root.index;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.chosen;
+    accessible-action-default => { root.reached(); }
+    // VoiceOver puts the keyboard on a row; it belongs to the list.
+    FocusScope {
+        width: 0px; height: 0px;
+        focus-on-tab-navigation: false;
+        changed has-focus => { if (self.has-focus) { root.reached(); } }
+    }
+    Rectangle {
+        y: 1px; height: parent.height - 2px;
+        border-radius: Theme.radius;
+        background: root.chosen ? Theme.selection : root.pointed ? Theme.hover : transparent;
+        border-width: root.ring ? 2px : 0px; border-color: Theme.focus;
+    }
+    hover := TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.reached();
+                Workspace.open-context-menu("mix", root.track.id, 0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+        clicked => { root.reached(); }
+        double-clicked => { Suggest.put(root.index); }
+    }
+    CoverArt { x: 8px; y: 10px; width: 40px; height: 40px; cover: root.track.cover; has-cover: root.track.has-cover; }
+    Text {
+        x: 58px; y: 6px; width: parent.width - self.x - 150px; height: 18px;
+        accessible-role: none; text: root.track.title; color: Theme.fg;
+        font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
+    }
+    Text {
+        x: 58px; y: 24px; width: parent.width - self.x - (root.track.stars == "" ? 14px : 94px); height: 15px;
+        accessible-role: none; text: root.track.artist; color: Theme.muted;
+        font-size: 12px; vertical-alignment: center; overflow: elide;
+    }
+    if root.track.weak : VectorIcon { x: 58px; y: 42px; size: 12px; name: "alert"; tint: Theme.fg; }
+    Text {
+        x: root.track.weak ? 75px : 58px; y: 40px; width: parent.width - self.x - 14px; height: 15px;
+        accessible-role: none; text: root.track.reason; color: root.track.weak ? Theme.muted : Theme.faint;
+        font-size: 12px; vertical-alignment: center; overflow: elide;
+    }
+    Text {
+        x: parent.width - 146px; y: 6px; width: 44px; height: 18px;
+        accessible-role: none; text: root.track.energy; color: Theme.muted; font-size: 13px;
+        horizontal-alignment: right; vertical-alignment: center;
+    }
+    Text {
+        x: parent.width - 98px; y: 6px; width: 44px; height: 18px;
+        accessible-role: none; text: root.track.bpm; color: Theme.fg; font-size: 13px; font-weight: 600;
+        horizontal-alignment: right; vertical-alignment: center;
+    }
+    if root.track.key != "" && root.track.key != "—" : KeyBadge {
+        x: parent.width - self.width - 10px; y: 6px; width: 34px; height: 18px;
+        key: root.track.key; tint: TableLayout.key-color(root.track.key);
+    }
+    if root.track.stars != "" : Text {
+        x: parent.width - 90px; y: 25px; width: 80px; height: 14px;
+        accessible-role: none; text: root.track.stars; color: Theme.star; font-size: 11.5px;
+        horizontal-alignment: right; vertical-alignment: center;
+    }
+    play := IconButton {
+        x: 13px; y: 15px; width: 30px; height: 30px; horizontal-padding: 0px;
+        opacity: root.pointed || root.playing || root.ring ? 1 : 0;
+        icon: root.playing ? "pause" : "play"; icon-size: 14px;
+        background: Theme.art-scrim;
+        tab-stop: false;
+        description: (root.playing ? "Pause " : "Play ") + root.track.title;
+        clicked => { root.reached(); Suggest.play(root.index); }
+    }
+}
+
+component Results inherits Rectangle {
+    // One stop. The keys work on the row at the cursor.
+    public function take-keyboard() { keys.focus(); }
+    private property <length> loosen-height: Suggest.rows.length == 0 || Suggest.loosen.length == 0 ? 0px : 34px + Suggest.loosen.length * 36px;
+    keys := FocusScope {
+        y: 0px; height: Suggest.rows.length == 0 ? parent.height : min(Suggest.rows.length * 60px, parent.height - root.loosen-height);
+        private property <int> last: Suggest.rows.length - 1;
+        private property <int> first: max(0, floor(-rows.content-y / 60px));
+        private property <int> end: ceil((rows.visible-height - rows.content-y) / 60px);
+        private property <int> wanted: Suggest.reveal;
+        // The list only grows at its next layout, and scrolls no further than it is tall.
+        private property <bool> too-short;
+        private property <length> tall: rows.content-height;
+        changed wanted => { self.too-short = rows.content-height < Suggest.rows.length * 60px; self.show(); }
+        changed tall => { if (self.too-short) { self.too-short = false; self.show(); } }
+        changed first => { Suggest.viewport(self.first, self.end); }
+        changed end => { Suggest.viewport(self.first, self.end); }
+        accessible-role: AccessibleRole.list;
+        accessible-label: "Tracks that fit";
+        accessible-item-count: Suggest.rows.length;
+        accessible-delegate-focus: Focus.row-in-view(Suggest.cursor, rows.content-y, rows.visible-height, 60px);
+        // After a long jump Slint starts the list at a whole row, at its next layout, and can cut
+        // the last one. Then the row is brought into view once more.
+        private property <length> at: rows.content-y;
+        changed at => {
+            if (landing.running && (Suggest.cursor + 1) * 60px > rows.visible-height - rows.content-y) { landing.running = false; self.show(); }
+        }
+        landing := Timer { interval: 500ms; running: false; triggered => { self.running = false; } }
+        function show() {
+            let before = rows.content-y;
+            if (Suggest.cursor * 60px < -rows.content-y) { rows.content-y = -Suggest.cursor * 60px; }
+            else if ((Suggest.cursor + 1) * 60px > rows.visible-height - rows.content-y) { rows.content-y = min(0px, rows.visible-height - (Suggest.cursor + 1) * 60px); }
+            if (abs(rows.content-y - before) > rows.visible-height) { landing.running = true; }
+        }
+        function go(to: int) {
+            Suggest.cursor = clamp(to, 0, max(0, self.last));
+            self.show();
+        }
+        key-pressed(event) => {
+            if (Suggest.rows.length == 0) { return reject; }
+            if (Focus.asks-menu(event.text, event.modifiers.shift, event.modifiers.meta)) {
+                self.show();
+                Workspace.open-context-menu("mix", Suggest.rows[Suggest.cursor].id, 0, self.absolute-position.x + 58px,
+                    self.absolute-position.y + rows.content-y + (Suggest.cursor + 1) * 60px - 4px);
+                return accept;
+            }
+            if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) { return reject; }
+            if (event.text == Key.UpArrow) { self.go(Suggest.cursor - 1); return accept; }
+            if (event.text == Key.DownArrow) { self.go(Suggest.cursor + 1); return accept; }
+            if (event.text == Key.PageUp) { self.go(Suggest.cursor - 6); return accept; }
+            if (event.text == Key.PageDown) { self.go(Suggest.cursor + 6); return accept; }
+            if (event.text == Key.Home) { self.go(0); return accept; }
+            if (event.text == Key.End) { self.go(self.last); return accept; }
+            if (event.text == " ") { if (!event.repeat) { self.show(); Suggest.play(Suggest.cursor); } return accept; }
+            if (event.text == Key.Return) { if (!event.repeat) { self.show(); Suggest.put(Suggest.cursor); } return accept; }
+            return reject;
+        }
+        rows := ListView {
+            accessible-role: none;
+            opacity: Suggest.slow ? 0.5 : 1;
+            for row[index] in Suggest.rows : SuggestItem {
+                track: row; index: index;
+                chosen: index == Suggest.cursor;
+                ring: index == Suggest.cursor && keys.has-focus && Focus.by-keys;
+                reached => { Suggest.cursor = index; keys.focus(); }
+            }
+        }
+        if Suggest.rows.length == 0 && keys.has-focus && Focus.by-keys : Rectangle {
+            x: -10px; y: 2px; width: parent.width + 20px; height: 44px + Suggest.loosen.length * 36px;
+            border-radius: Theme.radius; border-width: 2px; border-color: Theme.focus;
+        }
+    }
+    if Suggest.rows.length == 0 && Suggest.slow : Text {
+        x: 0px; y: 12px; text: "Looking through your library…"; color: Theme.muted; font-size: 13px;
+    }
+    if !Suggest.slow && (Suggest.loosen.length > 0 || Suggest.message != "") : VerticalLayout {
+        x: 0px; width: parent.width;
+        y: Suggest.rows.length == 0 ? 10px : keys.height + 6px;
+        spacing: 6px;
+        alignment: start;
+        Text {
+            min-height: 22px;
+            text: Suggest.message != "" ? Suggest.message : "To let in more tracks:";
+            color: Theme.muted; font-size: 12.5px;
+            vertical-alignment: center; wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+        for change[index] in Suggest.loosen : HorizontalLayout {
+            alignment: start;
+            ActionButton {
+                label: change.label; description: change.spoken; enabled: !Suggest.saving;
+                clicked => { Suggest.use-loosen(index); }
+            }
+        }
+    }
+}
+
+export component SuggestSheet inherits Rectangle {
+    background: Theme.scrim;
+    accessible-role: groupbox;
+    accessible-label: Suggest.title;
+    init => { trap.enter(); results.take-keyboard(); }
+    TouchArea {
+        clicked => { Suggest.command("close"); }
+        scroll-event(event) => { return accept; }
+    }
+    trap := FocusTrap {
+        FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            capture-key-released(event) => {
+                if (event.text == Key.Tab || event.text == Key.Backtab) { rules.show-focus(); }
+                return reject;
+            }
+            // Window shortcuts rest while a dialog is open, so the sheet has its own.
+            key-pressed(event) => {
+                if (Focus.typing()) { return reject; }
+                if (event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift) {
+                    if (event.text == "[" || event.text == "]") { Suggest.go(event.text == "]"); return accept; }
+                    if (event.text == "z" || event.text == "Z") { if (!event.repeat) { Suggest.command("undo"); } return accept; }
+                }
+                if (event.text == " " && !event.repeat && !event.modifiers.control && !event.modifiers.meta && !event.modifiers.alt) { Deck.toggle(); return accept; }
+                return reject;
+            }
+            Sheet {
+                width: min(root.width - 48px, 1100px);
+                height: min(root.height - 48px, 660px);
+                TouchArea {}
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        height: 30px; spacing: 4px;
+                        IconButton {
+                            icon: "chevron-left"; width: 30px; horizontal-padding: 0px; quiet: true; enabled: Suggest.has-before && !Suggest.saving;
+                            description: "Slot before"; tooltip: "Slot before  ⌘[";
+                            clicked => { Suggest.go(false); }
+                        }
+                        IconButton {
+                            icon: "chevron-right"; width: 30px; horizontal-padding: 0px; quiet: true; enabled: Suggest.has-after && !Suggest.saving;
+                            description: "Slot after"; tooltip: "Slot after  ⌘]";
+                            clicked => { Suggest.go(true); }
+                        }
+                        Rectangle { width: 4px; }
+                        Text {
+                            horizontal-stretch: 1; min-width: 0px;
+                            text: Suggest.title; accessible-live-region: polite;
+                            color: Theme.fg; font-size: 16px; font-weight: 650; vertical-alignment: center; overflow: elide;
+                        }
+                    }
+                    Rectangle {
+                        height: 20px;
+                        accessible-role: text;
+                        accessible-label: Suggest.around;
+                        HorizontalLayout {
+                            spacing: 6px; alignment: start;
+                            Text { min-width: 0px; text: Suggest.before; color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; accessible-role: none; }
+                            if Suggest.before-key != "" : KeyBadge { width: 34px; height: 20px; key: Suggest.before-key; tint: TableLayout.key-color(Suggest.before-key); }
+                            if Suggest.after != "" : Text { min-width: 0px; text: "· " + Suggest.after; color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; accessible-role: none; }
+                            if Suggest.after-key != "" : KeyBadge { width: 34px; height: 20px; key: Suggest.after-key; tint: TableLayout.key-color(Suggest.after-key); }
+                            if Suggest.plan != "" : Text { text: "· " + Suggest.plan; color: Theme.fg; font-size: 13px; vertical-alignment: center; accessible-role: none; }
+                        }
+                    }
+                    HorizontalLayout {
+                        vertical-stretch: 1;
+                        spacing: 20px;
+                        rules := Rules { width: root.width < 1000px ? 232px : 262px; horizontal-stretch: 0; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Text {
+                                height: 22px;
+                                text: Suggest.count; accessible-live-region: polite;
+                                color: Theme.fg; font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
+                            }
+                            Rectangle {
+                                height: 22px;
+                                Text {
+                                    x: 0px; width: parent.width - (Suggest.rows.length == 0 || Suggest.note-is-error ? 0px : 154px); height: 18px;
+                                    text: Suggest.note; color: Suggest.note-is-error ? Theme.danger : Theme.muted;
+                                    accessible-live-region: Suggest.note-is-error ? assertive : polite;
+                                    font-size: 12.5px; vertical-alignment: center; overflow: elide;
+                                }
+                                if Suggest.rows.length > 0 && !Suggest.note-is-error : Rectangle {
+                                    for caption[index] in ["Energy", "BPM", "Key"] : Text {
+                                        x: parent.width - (index == 0 ? 146px : index == 1 ? 98px : 44px); width: index == 2 ? 34px : 44px; height: 18px;
+                                        text: caption; color: Theme.faint; font-size: 11.5px; accessible-role: none;
+                                        horizontal-alignment: index == 2 ? center : right; vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            results := Results { vertical-stretch: 1; }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 30px; spacing: 8px;
+                        presets := ActionButton {
+                            label: Suggest.preset-label; description: "Presets, " + Suggest.preset-label;
+                            clicked => {
+                                Workspace.menu-anchor-x = presets.absolute-position.x;
+                                Workspace.menu-anchor-y = presets.absolute-position.y + presets.height + 4px;
+                                Workspace.menu-align-end = false;
+                                Suggest.command("presets");
+                            }
+                        }
+                        ActionButton {
+                            icon: "smart"; label: "Surprise me"; enabled: Suggest.rows.length > 0;
+                            tooltip: "Choose one of the best ten for me to look at";
+                            clicked => { Suggest.command("surprise"); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        ActionButton { label: "Close"; description: "Close suggestions"; clicked => { Suggest.command("close"); } }
+                        ActionButton {
+                            label: Suggest.fill-label; primary: true; enabled: Suggest.rows.length > 0 && !Suggest.saving;
+                            clicked => { Suggest.put(Suggest.cursor); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

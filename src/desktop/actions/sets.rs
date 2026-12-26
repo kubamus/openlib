@@ -11,7 +11,7 @@ use super::{
 use crate::desktop::{
     MenuOption,
     curve::{SHAPES, shaped},
-    sets::{changed_details, minutes, read_details},
+    sets::{REPEATS, changed_details, minutes, read_details, read_rules},
 };
 
 fn details(name: &str, date: &str, target: Option<f64>, overlap: f64) -> Vec<super::EditorField> {
@@ -27,6 +27,31 @@ fn details(name: &str, date: &str, target: Option<f64>, overlap: f64) -> Vec<sup
             "Overlap of each mix in seconds",
             &format!("{overlap}"),
             "32",
+        ),
+    ]
+}
+
+/// Where the rules start in the form of a set that exists.
+const RULES: usize = 4;
+
+/// The rules of the set, as fields after its details.
+fn rule_fields(rules: &Value) -> [super::EditorField; 3] {
+    let number = |key: &str| rules[key].as_u64().unwrap_or_default().to_string();
+    [
+        choice_field(
+            "Same track twice",
+            REPEATS[usize::from(rules["noRepeats"] == false)],
+            REPEATS.map(str::to_owned).to_vec(),
+        ),
+        text_field(
+            "Tracks between two by the same artist",
+            &number("artistSpacing"),
+            "0 to 20",
+        ),
+        text_field(
+            "Leave out tracks from the last sessions",
+            &number("skipSessions"),
+            "0 to 50 sessions",
         ),
     ]
 }
@@ -82,6 +107,13 @@ impl Controller {
             "set-curve" | "set-timeline" => {
                 self.open_set_curve(&self.require_open_set()?, command == "set-timeline");
             }
+            "suggest-tracks" => {
+                self.require_open_set()?;
+                self.open_suggestions(None);
+            }
+            "set-fill" | "set-reorder" => {
+                self.set_command(&self.require_open_set()?, &command["set-".len()..]);
+            }
             "playlist-timeline" => {
                 let list = playlist
                     .filter(|list| list["isFolder"] != true)
@@ -120,16 +152,20 @@ impl Controller {
     }
 
     pub(in crate::desktop) fn set_details_form(&self, set: &Value) {
-        let fields = details(
+        let mut fields = details(
             string(set, "name"),
             string(set, "date"),
             set["targetSeconds"].as_f64(),
             set["overlapSeconds"].as_f64().unwrap_or(32.0),
         );
         let [name, date, target, overlap] = [0, 1, 2, 3].map(|index| fields[index].value.as_str());
-        let opened = read_details([name, date, target, overlap]).unwrap_or_default();
+        let mut opened = read_details([name, date, target, overlap]).unwrap_or_default();
+        opened["rules"] = set["rules"].clone();
+        fields.extend(rule_fields(&set["rules"]));
         let kind = FormKind::SetDetails(string(set, "id").into(), opened);
-        let mut form = Form::new(kind, "Set details", "", "Save");
+        let note = "The last three are rules for suggestions and for filling empty slots. \
+             What you add by hand is up to you.";
+        let mut form = Form::new(kind, "Set details", note, "Save");
         form.fields = fields;
         self.show_form(form);
     }
@@ -156,7 +192,12 @@ impl Controller {
             // Only what was changed here, so nothing older comes back. No revision: an edit still
             // on its way must not cost what was typed.
             FormKind::SetDetails(id, opened) => {
-                let changes = changed_details(opened, &fields);
+                let rules = [0, 1, 2].map(|index| form.value(RULES + index));
+                let rules = changed_details(&opened["rules"], &read_rules(rules)?);
+                let mut changes = changed_details(opened, &fields);
+                if rules != json!({}) {
+                    changes["rules"] = rules;
+                }
                 if changes == json!({}) {
                     self.dismiss_form();
                     return Ok(());
@@ -187,13 +228,19 @@ impl Controller {
                 let set = list.iter().find(|set| set["id"] == id)?;
                 Some((
                     string(set, "name").into(),
-                    row_menu(),
+                    {
+                        let number = |key: &str| set[key].as_u64().unwrap_or_default() as usize;
+                        let filled = number("trackCount");
+                        row_menu(filled, number("slotCount").saturating_sub(filled))
+                    },
                     MenuTarget::Set(id.into()),
                 ))
             }
             "open-set" => {
                 let id = sets.open_id()?;
-                Some((sets.open_name()?, open_menu(), MenuTarget::Set(id)))
+                let (filled, empty) = sets.filled_and_empty();
+                let items = open_menu(filled, empty);
+                Some((sets.open_name()?, items, MenuTarget::Set(id)))
             }
             "slot" => {
                 let (index, slot) = sets.slot(id)?;
@@ -205,6 +252,7 @@ impl Controller {
                 let items = slot_menu(SlotMenu {
                     filled: !slot["trackId"].is_null(),
                     in_library: slot["inLibrary"] == true,
+                    pinned: slot["pinned"] == true,
                     first: index == 0,
                     last: index + 1 == sets.slot_count(),
                     target: sets.is_target(id),
@@ -241,10 +289,24 @@ fn delete() -> MenuOption {
     })
 }
 
-fn row_menu() -> Vec<MenuOption> {
+/// What proposes changes to a whole set, by how many slots hold a track and how many are empty.
+fn plan_items(filled: usize, empty: usize) -> [MenuOption; 2] {
+    [
+        section(enabled(item("Fill empty slots…", "fill"), empty > 0)),
+        enabled(
+            item("Reorder for smoother mixes…", "reorder"),
+            filled > 2,
+        ),
+    ]
+}
+
+fn row_menu(filled: usize, empty: usize) -> Vec<MenuOption> {
+    let [fill, reorder] = plan_items(filled, empty);
     vec![
         item("Open", "open"),
         item("Rename and details…", "details"),
+        fill,
+        reorder,
         section(item("Energy curve…", "curve")),
         item("Energy, BPM and key…", "timeline"),
         section(item("Duplicate", "duplicate")),
@@ -253,10 +315,14 @@ fn row_menu() -> Vec<MenuOption> {
     ]
 }
 
-fn open_menu() -> Vec<MenuOption> {
+fn open_menu(filled: usize, empty: usize) -> Vec<MenuOption> {
+    let [fill, reorder] = plan_items(filled, empty);
     vec![
         item("Rename and details…", "details"),
         item("Add an empty slot", "add-empty"),
+        fill,
+        reorder,
+        item("Suggest tracks…", "suggest"),
         section(item("Energy curve…", "curve")),
         item("Energy, BPM and key…", "timeline"),
         section(item("Duplicate", "duplicate")),
@@ -269,6 +335,7 @@ fn open_menu() -> Vec<MenuOption> {
 struct SlotMenu {
     filled: bool,
     in_library: bool,
+    pinned: bool,
     first: bool,
     last: bool,
     target: bool,
@@ -292,10 +359,11 @@ fn slot_menu(slot: SlotMenu) -> Vec<MenuOption> {
         items.push(enabled(item("Play", "play"), slot.in_library));
         items.push(enabled(item("Show in library", "show"), slot.in_library));
     }
-    items.push(section(enabled(
+    items.push(section(with_keys(item("Suggest tracks…", "suggest"), "S")));
+    items.push(enabled(
         item(&replace, "replace"),
         slot.replacement.is_some(),
-    )));
+    ));
     items.push(item("Add an empty slot below", "add-empty"));
     items.push(section(with_keys(
         enabled(item("Move up", "up"), !slot.first),
@@ -306,6 +374,12 @@ fn slot_menu(slot: SlotMenu) -> Vec<MenuOption> {
         "⌥↓",
     ));
     if slot.filled {
+        let pin = if slot.pinned {
+            item("Unpin", "unpin")
+        } else {
+            item("Pin", "pin")
+        };
+        items.push(with_keys(pin, "P"));
         items.push(with_keys(item("Move to Maybe", "maybe"), "M"));
         items.push(section(item("Empty this slot", "clear")));
     }
@@ -328,6 +402,7 @@ mod tests {
             slot_menu(SlotMenu {
                 filled,
                 in_library: filled,
+                pinned: false,
                 first: true,
                 last: false,
                 target: false,
@@ -345,6 +420,7 @@ mod tests {
                     .any(|item| item.action == "down" && item.disabled)
         );
         let empty = menu(false, None);
+        assert!(labels(&full).contains(&"Pin") && !labels(&empty).contains(&"Pin"));
         assert!(!labels(&empty).contains(&"Move to Maybe") && !labels(&empty).contains(&"Play"));
         assert!(
             empty
@@ -358,9 +434,19 @@ mod tests {
 
     #[test]
     fn every_set_choice_has_an_icon_and_only_delete_is_dangerous() {
-        for item in row_menu().iter().chain(&open_menu()) {
+        for item in row_menu(3, 1).iter().chain(&open_menu(3, 1)) {
             assert!(!item.icon.is_empty(), "{} has no icon", item.label);
             assert_eq!(item.danger, item.action == "delete");
+            assert!(!item.disabled);
+        }
+        for (filled, empty, fill, reorder) in [(2, 1, true, false), (3, 0, false, true)] {
+            for menu in [row_menu(filled, empty), open_menu(filled, empty)] {
+                let can = |action| {
+                    menu.iter()
+                        .any(|item| item.action == action && !item.disabled)
+                };
+                assert_eq!((can("fill"), can("reorder")), (fill, reorder));
+            }
         }
     }
 }

@@ -230,7 +230,7 @@ pub(super) fn text(value: &Value) -> String {
     }
 }
 
-pub(super) fn fold(value: &str) -> String {
+pub(crate) fn fold(value: &str) -> String {
     value.case_fold().collect()
 }
 
