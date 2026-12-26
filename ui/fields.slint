@@ -134,6 +134,7 @@ export component Select inherits Rectangle {
     // As wide as its text, for toolbars.
     in property <bool> fit;
     in property <length> fit-limit: 170px;
+    in property <length> horizontal-padding: 12px;
     private property <string> label: root.caption != "" && root.shown <= 0 ? root.caption : root.model[root.shown];
     out property <bool> has-focus: focus.has-focus || root.open;
     callback chosen(int, string);
@@ -180,7 +181,7 @@ export component Select inherits Rectangle {
     accessible-action-default => { root.expand(); }
 
     HorizontalLayout {
-        padding-left: 12px; padding-right: 12px; spacing: 7px;
+        padding-left: root.horizontal-padding; padding-right: root.horizontal-padding; spacing: 7px;
         caption-text := Text {
             horizontal-stretch: 1;
             min-width: 0px;

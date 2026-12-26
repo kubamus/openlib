@@ -1,4 +1,4 @@
-//! The menu and the forms for presets of the Suggestions sheet, which is in `desktop/suggest.rs`.
+//! The menu and the forms for presets of the Matches tab, which is in `desktop/suggest.rs`.
 
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
@@ -81,7 +81,7 @@ impl Controller {
             ("preset-save", _) => form(
                 PresetForm::Save,
                 "Save preset",
-                "Keeps the rules and preferences as they are now, to use for any slot.",
+                "Keeps the rules and preferences as they are now, to use for any track or slot.",
                 "Save",
             ),
             ("preset-update", Some(preset)) => {

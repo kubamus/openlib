@@ -23,14 +23,22 @@ Common audio formats are read directly. To analyze older formats such as WMA, in
 - Use preparation tools to preview metadata fixes and cue templates, find harmonically compatible tracks, and match a requested set list against your music. Cue templates can start at the first grid marker, the end of the track, or a named cue. Right-click a track to re-analyze existing BPM, key or beatgrid values.
 - Monitor a folder for new tracks, review incoming files, and scan duplicates by tags, file content, or audio signature. Compare track versions at the same playback position, keep both, or reconcile their playlist memberships. In **Missing files**, choose **Relink from folder** to review and apply several path changes together. File tools also offer a preview before renaming, moving, or writing supported tags.
 
+## Matches
+
+Select a track and open the **Matches** tab in the side panel, or right-click the track and choose **Find matches**. The tab lists your tracks that go well after it, best first, and says why.
+
+- Choose how close BPM and key must be. **More options** has the rest, such as genres, tags, energy and presets.
+- **Listen** plays the chosen match, and **Add to queue** lines it up.
+- Select another track to match that one. With a set open, **Set slot** finds tracks for a slot instead.
+
 ## Sets
 
 Plan a set under **Sets**.
 
 - **Energy curve.** Your plan for how a set should rise and fall, from 1, calm, to 10, peak. Set it when you create a set, or later with **Energy curve…** in the set's menu: pick a shape, drag its points, draw it, or read it off your opener, peaks and closer. OpenLib shows which tracks fit the plan and how far off the others are. It never changes your tracks or their order.
 - **Timeline.** **Energy, BPM and key…** shows a whole set or playlist on one time line. **Playback → Energy, BPM and Key of Past Sessions** does the same for what you played. An energy with a `~` is an estimate.
-- **Suggestions.** **Suggest** on a slot, or **S**, lists your tracks that fit there by BPM, key and energy plan, and says why each one does. You choose the rules, listen, and put one in.
-- **Learning.** Suggestions can learn from the sets you make. That is off until you switch it on in **Settings → Suggestions**, and it stays on your Mac.
+- **Matches for a slot.** **Find match** on a slot, or **S**, lists your tracks that fit there by BPM, key and energy plan, and says why each one does. You choose the rules, listen, and put one in.
+- **Learning.** Matches can learn from the sets you make. That is off until you switch it on in **Settings → Matches**, and it stays on your Mac.
 - **Pins.** Press **P** to pin a track that must stay where it is when OpenLib fills or reorders the set.
 - **Fill and reorder.** **Fill empty slots…** proposes tracks for the empty slots, and **Reorder for smoother mixes…** proposes an order with fewer weak transitions. Both show the whole set first, change nothing until you agree, and are one step to undo.
 - **Set rules.** Whether a track may come twice, and how far apart one artist's tracks should be, is set in **Rename and details…** in the set's menu.

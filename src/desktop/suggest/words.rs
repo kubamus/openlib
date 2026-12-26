@@ -1,10 +1,10 @@
-//! What the Suggestions sheet says, made from the library's answer.
+//! What the Matches tab says, made from the library's answer.
 
 use openlib::library::MAX_SLOTS;
 use serde_json::{Map, Value, json};
 
 use crate::desktop::{
-    SuggestRow,
+    SuggestRow, SuggestSide,
     sets::count,
     tint::key_code,
     workspace::{array, make_row, string},
@@ -13,7 +13,7 @@ use crate::desktop::{
 /// The longest title on a button.
 const TITLE: usize = 26;
 
-/// With no more than this many tracks the sheet offers to loosen a rule.
+/// With no more than this many tracks the tab offers to loosen a rule.
 pub(super) const FEW: u64 = 5;
 
 pub(super) fn short(text: &str, most: usize) -> String {
@@ -37,102 +37,131 @@ fn tempo(value: &Value) -> Option<String> {
     Some(format!("{}", (bpm * 10.0).round() / 10.0))
 }
 
-/// The line under the title: what is before the slot, what comes after it, and the plan.
+/// The lines under the title: what is before the slot, what comes after it, the plan and what
+/// it holds.
 #[derive(Debug, PartialEq)]
 pub(super) struct Around {
-    pub before: String,
-    pub before_key: String,
-    pub after: String,
-    pub after_key: String,
+    pub before: SuggestSide,
+    pub after: SuggestSide,
     pub plan: String,
+    pub now: String,
     pub spoken: String,
 }
 
-/// A track beside the slot as "Night Driver, 124 BPM", and its key.
-fn neighbor(track: &Value) -> (String, String) {
-    let name = title(track);
-    if track["inLibrary"] != true {
-        return (format!("{name}, no longer in your library"), String::new());
+fn side(words: impl Into<slint::SharedString>) -> SuggestSide {
+    SuggestSide {
+        words: words.into(),
+        ..Default::default()
     }
-    let key = string(track, "key");
-    let words = match (tempo(&track["bpm"]), key.is_empty()) {
-        (Some(bpm), false) => format!("{name}, {bpm} BPM"),
-        (Some(bpm), true) => format!("{name}, {bpm} BPM, no key"),
-        (None, false) => format!("{name}, no BPM"),
-        (None, true) => format!("{name}, no BPM or key"),
+}
+
+/// A track beside the slot, and how it is said. `at` is "After" or "Before".
+fn neighbor(at: &str, track: &Value) -> (SuggestSide, String) {
+    let words = format!("{at} {}", title(track));
+    if track["inLibrary"] != true {
+        let words = format!("{words}, no longer in your library");
+        return (side(words.as_str()), words);
+    }
+    let bpm = tempo(&track["bpm"]);
+    let key = key_code(string(track, "key"));
+    let missing = match (&bpm, key.is_empty()) {
+        (Some(_), false) => "",
+        (Some(_), true) => ", no key",
+        (None, false) => ", no BPM",
+        (None, true) => ", no BPM or key",
     };
-    (words, key_code(key))
+    let mut said = words.clone();
+    if let Some(bpm) = &bpm {
+        said.push_str(&format!(", {bpm} BPM"));
+    }
+    if !key.is_empty() {
+        said.push_str(&format!(", key {key}"));
+    }
+    let shown = SuggestSide {
+        words: format!("{words}{missing}").into(),
+        bpm: bpm.unwrap_or_default().into(),
+        key: key.into(),
+    };
+    (shown, said + missing)
+}
+
+/// The track that is matched, and how it is said.
+pub(super) fn track(track: &Value) -> (SuggestSide, String) {
+    let bpm = tempo(&track["bpm"]).map(|bpm| format!("{bpm} BPM"));
+    let key = key_code(string(track, "key"));
+    let mut said = vec![title(track).to_owned()];
+    said.extend(bpm.clone());
+    if !key.is_empty() {
+        said.push(format!("key {key}"));
+    }
+    let shown = SuggestSide {
+        words: title(track).into(),
+        bpm: bpm.unwrap_or_default().into(),
+        key: key.into(),
+    };
+    (shown, said.join(", "))
 }
 
 /// `slots` counts the slot that is asked about, also when it is a new one.
 pub(super) fn around(answer: &Value, slots: usize) -> Around {
     let slot = answer["slot"].as_u64().unwrap_or(1) as usize;
     let (first, last) = (slot <= 1, slot >= slots);
-    let (before, before_key) = match &answer["previous"] {
-        Value::Null if first && last => ("The only slot in the set".to_owned(), String::new()),
-        Value::Null if first => ("First in the set".to_owned(), String::new()),
-        Value::Null => ("After an empty slot".to_owned(), String::new()),
-        track => {
-            let (words, key) = neighbor(track);
-            (format!("After {words}"), key)
-        }
+    let plain = |words: &str| (side(words), words.to_owned());
+    let (before, before_said) = match &answer["previous"] {
+        Value::Null if first && last => plain("The only slot in the set"),
+        Value::Null if first => plain("First in the set"),
+        Value::Null => plain("After an empty slot"),
+        track => neighbor("After", track),
     };
-    let (after, after_key) = match &answer["next"] {
-        Value::Null if first && last => (String::new(), String::new()),
-        Value::Null if last => ("last in the set".to_owned(), String::new()),
-        Value::Null => ("before an empty slot".to_owned(), String::new()),
-        track => {
-            let (words, key) = neighbor(track);
-            (format!("before {words}"), key)
-        }
+    let (after, after_said) = match &answer["next"] {
+        Value::Null if first && last => plain(""),
+        Value::Null if last => plain("Last in the set"),
+        Value::Null => plain("Before an empty slot"),
+        track => neighbor("Before", track),
     };
     let plan = answer["target"]
         .as_f64()
-        .map_or(String::new(), |level| format!("plan {level}"));
-    let key = |key: &str| match key {
-        "" => String::new(),
-        key => format!("key {key}"),
+        .map_or(String::new(), |level| format!("planned energy {level}"));
+    let now = match &answer["current"] {
+        Value::Null => String::new(),
+        track => title(track).to_owned(),
     };
-    let said = [
-        before.clone(),
-        key(&before_key),
-        after.clone(),
-        key(&after_key),
-        if plan.is_empty() {
-            String::new()
-        } else {
-            format!("energy {plan}")
-        },
-    ];
+    let named = |name: &str, words: &str| match words {
+        "" => String::new(),
+        words => format!("{name} {words}"),
+    };
+    let said = [before_said, after_said, plan.clone(), named("now", &now)];
     let said: Vec<_> = said.into_iter().filter(|part| !part.is_empty()).collect();
     Around {
         spoken: said.join(", "),
         before,
-        before_key,
         after,
-        after_key,
         plan,
+        now,
     }
 }
 
-/// "Suggestions · Slot 4 of 12".
+/// "Slot 4 of 12".
 pub(super) fn heading(answer: &Value, slots: usize) -> String {
     let slot = &answer["slot"];
     if answer["slotId"].is_null() {
-        format!("Suggestions · New slot {slot}")
+        format!("New slot {slot}")
     } else {
-        format!("Suggestions · Slot {slot} of {slots}")
+        format!("Slot {slot} of {slots}")
     }
 }
 
-/// "38 tracks fit. Left out: 3 without a BPM, 1 without a key."
+/// "38 tracks fit, best first".
 pub(super) fn count_text(answer: &Value) -> String {
-    let total = answer["total"].as_u64().unwrap_or_default() as usize;
-    let mut text = match total {
-        0 => String::new(),
-        1 => "1 track fits.".into(),
-        total => format!("{} fit.", count(total, "track")),
-    };
+    match answer["total"].as_u64().unwrap_or_default() as usize {
+        0 => "No track fits".into(),
+        1 => "1 track fits".into(),
+        total => format!("{} fit, best first", count(total, "track")),
+    }
+}
+
+/// "Left out: 3 without a BPM, 1 without a key."
+pub(super) fn left_out(answer: &Value) -> Option<String> {
     let unknown = &answer["unknown"];
     let left: Vec<_> = [
         ("bpm", "a BPM"),
@@ -145,11 +174,7 @@ pub(super) fn count_text(answer: &Value) -> String {
         Some(format!("{tracks} without {name}"))
     })
     .collect();
-    if !left.is_empty() {
-        let space = if text.is_empty() { "" } else { " " };
-        text.push_str(&format!("{space}Left out: {}.", left.join(", ")));
-    }
-    text
+    (!left.is_empty()).then(|| format!("Left out: {}.", left.join(", ")))
 }
 
 /// What the primary button does.
@@ -163,7 +188,11 @@ pub(super) fn fill_label(answer: &Value) -> String {
     }
 }
 
-/// What came of putting this track in. `next` is the slot the sheet goes on to.
+pub(super) fn queued_text(track: &str) -> String {
+    format!("{} is in the queue.", short(track, TITLE))
+}
+
+/// What came of putting this track in. `next` is the slot the tab goes on to.
 pub(super) fn filled_text(answer: &Value, track: &str, next: Option<usize>) -> String {
     let slot = &answer["slot"];
     let track = short(track, TITLE);
@@ -180,7 +209,7 @@ pub(super) fn filled_text(answer: &Value, track: &str, next: Option<usize>) -> S
     }
 }
 
-/// A note of the library, short enough for the one line it has in a narrow window.
+/// A note of the library, short enough for the panel.
 pub(super) fn note(text: &str) -> &str {
     match text {
         "There is no track on either side, so BPM and key are not compared." => {
@@ -190,24 +219,45 @@ pub(super) fn note(text: &str) -> &str {
     }
 }
 
-/// A row, without its cover.
-pub(super) fn row(row: &Value) -> SuggestRow {
+fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next().map(char::to_uppercase);
+    first.into_iter().flatten().chain(letters).collect()
+}
+
+/// A row, without its cover. Outside of a set there is only one way in to speak of.
+pub(super) fn row(row: &Value, in_set: bool) -> SuggestRow {
     let shown = make_row(row, false);
     let level = row["energyLevel"].as_u64();
     let estimated = row["energySource"] == "estimate";
-    let words = |field: &str| {
-        let texts = array(&row[field]).iter().map(|part| string(part, "text"));
+    // The energy stands beside the artist, so what shows of the reason leaves it out.
+    let words = |field: &str, all: bool| {
+        let parts = array(&row[field]).iter();
+        let parts =
+            parts.filter(|part| all || !matches!(string(part, "kind"), "energy" | "noEnergy"));
+        let texts = parts.map(|part| {
+            let text = string(part, "text");
+            match text.strip_prefix("In ") {
+                Some(rest) if !in_set && part["kind"] == "mix" => rest,
+                _ if !in_set && part["kind"] == "weakIn" => "Weak mix",
+                _ => text,
+            }
+        });
         texts.collect::<Vec<_>>().join(" · ")
     };
-    let (reasons, warnings) = (words("reasons"), words("warnings"));
     let weak = array(&row["warnings"])
         .iter()
         .any(|warning| matches!(string(warning, "kind"), "weakIn" | "weakOut"));
-    let reason = [warnings, reasons]
+    let reason = |all: bool| {
+        let parts = [words("warnings", all), words("reasons", all)].into_iter();
+        let parts = parts.filter(|part| !part.is_empty()).collect::<Vec<_>>();
+        capital(&parts.join(" · "))
+    };
+    let energy = level.map(|level| format!("energy {}{level}", if estimated { "~" } else { "" }));
+    let detail = [Some(shown.artist.to_string()), energy]
         .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
+        .flatten();
+    let detail = detail.filter(|part| !part.is_empty()).collect::<Vec<_>>();
     let mut said = vec![shown.title.to_string(), shown.artist.to_string()];
     if shown.bpm != "—" {
         said.push(format!("{} BPM", shown.bpm));
@@ -228,22 +278,14 @@ pub(super) fn row(row: &Value) -> SuggestRow {
         1 => Some("1 star".to_owned()),
         stars => Some(format!("{stars} stars")),
     });
-    if !reason.is_empty() {
-        said.push(reason.clone());
-    }
+    said.extend(Some(reason(true)).filter(|reason| !reason.is_empty()));
     SuggestRow {
         id: string(row, "trackId").into(),
         title: shown.title,
-        artist: shown.artist,
+        detail: detail.join(" · ").into(),
         bpm: shown.bpm,
         key: shown.key,
-        energy: level
-            .map_or(String::new(), |level| {
-                format!("{}{level}", if estimated { "~" } else { "" })
-            })
-            .into(),
-        stars: shown.rating,
-        reason: reason.into(),
+        reason: reason(false).into(),
         weak,
         spoken: said.join(", ").into(),
         ..Default::default()
@@ -265,7 +307,7 @@ pub(super) fn loosen(answer: &Value) -> Vec<Loosen> {
         return Vec::new();
     }
     let offer = |name: String, adds: &Value, changes: Vec<Value>| {
-        // These hold for every slot, so they do not look like the rules on the left.
+        // These hold for every slot, so they do not look like the rules above.
         let of_set = changes.iter().any(|change| change["rules"].is_object());
         let name = if of_set {
             format!("{name}, in the whole set")
@@ -302,7 +344,7 @@ pub(super) fn loosen(answer: &Value) -> Vec<Loosen> {
         .filter_map(Value::as_str)
         .collect();
     vec![offer(
-        labels.join(" and "),
+        labels.join(" and ").replace(" and Any ", " and any "),
         &pair["adds"],
         array(&pair["changes"]).to_vec(),
     )]
@@ -384,6 +426,11 @@ pub(super) fn unanswered<'a>(
     }))
 }
 
+/// The same for what goes after a track.
+pub(super) fn unanswered_track(track: Option<&Value>) -> Value {
+    json!({"total": 0, "previous": track})
+}
+
 /// Fields of the answer that belong to all rows.
 pub(super) fn without_rows(mut answer: Value) -> (Value, Vec<Value>) {
     let rows = array(&answer["rows"]).to_vec();
@@ -405,31 +452,33 @@ mod tests {
             "slot": 4, "target": 7.5, "previous": track("Night Driver", json!(124.0), json!("8A")),
             "next": track("Low Light", json!(126.04), json!("Em")),
         });
+        let side = |words: &str, bpm: &str, key: &str| SuggestSide {
+            words: words.into(),
+            bpm: bpm.into(),
+            key: key.into(),
+        };
         let full = around(&answer, 12);
-        assert_eq!(full.before, "After Night Driver, 124 BPM");
-        assert_eq!(
-            (full.before_key.as_str(), full.after_key.as_str()),
-            ("8A", "9A")
-        );
-        assert_eq!(full.after, "before Low Light, 126 BPM");
-        assert_eq!(full.plan, "plan 7.5");
+        assert_eq!(full.before, side("After Night Driver", "124", "8A"));
+        assert_eq!(full.after, side("Before Low Light", "126", "9A"));
+        assert_eq!(full.plan, "planned energy 7.5");
         assert_eq!(
             full.spoken,
-            "After Night Driver, 124 BPM, key 8A, before Low Light, 126 BPM, key 9A, energy plan 7.5"
+            "After Night Driver, 124 BPM, key 8A, Before Low Light, 126 BPM, key 9A, \
+             planned energy 7.5"
         );
         let words = |slot, slots, previous: Value, next: Value| {
             let answer = json!({"slot": slot, "previous": previous, "next": next, "target": null});
             let around = around(&answer, slots);
-            [around.before, around.after]
+            [around.before, around.after].map(|side| side.words.to_string())
         };
         let null = || Value::Null;
         assert_eq!(
             words(1, 3, null(), null()),
-            ["First in the set", "before an empty slot"]
+            ["First in the set", "Before an empty slot"]
         );
         assert_eq!(
             words(3, 3, null(), null()),
-            ["After an empty slot", "last in the set"]
+            ["After an empty slot", "Last in the set"]
         );
         assert_eq!(
             words(1, 1, null(), null()),
@@ -441,23 +490,34 @@ mod tests {
             words(2, 3, gone, bare),
             [
                 "After Lost, no longer in your library",
-                "before Bare, no BPM or key"
+                "Before Bare, no BPM or key"
             ]
         );
+        let (shown, said) = super::track(&answer["previous"]);
+        assert_eq!(shown, side("Night Driver", "124 BPM", "8A"));
+        assert_eq!(said, "Night Driver, 124 BPM, key 8A");
     }
 
     #[test]
     fn counts_and_buttons() {
-        let text = |total, bpm, key, energy| {
-            let unknown = json!({"bpm": bpm, "key": key, "energy": energy});
-            count_text(&json!({"total": total, "unknown": unknown}))
-        };
-        assert_eq!(text(38, 0, 0, 0), "38 tracks fit.");
+        let fit = |total| count_text(&json!({"total": total}));
+        assert_eq!(fit(38), "38 tracks fit, best first");
         assert_eq!(
-            text(1, 3, 1, 0),
-            "1 track fits. Left out: 3 without a BPM, 1 without a key."
+            (fit(1), fit(0)),
+            ("1 track fits".into(), "No track fits".into())
         );
-        assert_eq!(text(0, 0, 0, 2), "Left out: 2 without an energy level.");
+        let left = |bpm, key, energy| {
+            left_out(&json!({"unknown": {"bpm": bpm, "key": key, "energy": energy}}))
+        };
+        assert_eq!(left(0, 0, 0), None);
+        assert_eq!(
+            left(3, 1, 0).unwrap(),
+            "Left out: 3 without a BPM, 1 without a key."
+        );
+        assert_eq!(
+            left(0, 0, 2).unwrap(),
+            "Left out: 2 without an energy level."
+        );
 
         let empty = json!({"slotId": "a", "slot": 4, "current": null});
         let full = json!({"slotId": "a", "slot": 4, "current": {"title": "Night Driver"}});
@@ -465,8 +525,8 @@ mod tests {
         assert_eq!(fill_label(&empty), "Fill slot 4");
         assert_eq!(fill_label(&full), "Replace Night Driver");
         assert_eq!(fill_label(&new), "Add as slot 13");
-        assert_eq!(heading(&empty, 12), "Suggestions · Slot 4 of 12");
-        assert_eq!(heading(&new, 13), "Suggestions · New slot 13");
+        assert_eq!(heading(&empty, 12), "Slot 4 of 12");
+        assert_eq!(heading(&new, 13), "New slot 13");
         assert_eq!(
             filled_text(&empty, "River Glow", Some(6)),
             "River Glow is in slot 4. Now slot 6."
@@ -484,26 +544,47 @@ mod tests {
     #[test]
     fn an_estimate_is_never_a_fact() {
         let shown = |level: Value, source: &str| {
-            row(&json!({
-                "trackId": "t", "title": "River Glow", "artist": "Dusk", "bpm": 125.0, "key": "Am",
-                "energyLevel": level, "energySource": source, "rating": null,
-                "reasons": [{"kind": "mix", "text": "In +1 BPM, same key"}],
-                "warnings": [{"kind": "weakOut", "text": "Weak mix out"}],
-            }))
+            row(
+                &json!({
+                    "trackId": "t", "title": "River Glow", "artist": "Dusk", "bpm": 125.0, "key": "Am",
+                    "energyLevel": level, "energySource": source, "rating": null,
+                    "reasons": [{"kind": "mix", "text": "In +1 BPM, same key"}],
+                    "warnings": [{"kind": "weakOut", "text": "Weak mix out"}],
+                }),
+                true,
+            )
         };
         let guess = shown(json!(7), "estimate");
-        assert_eq!(guess.energy, "~7");
         assert_eq!(
             guess.spoken,
             "River Glow, Dusk, 125 BPM, key 8A, estimated energy 7, \
              Weak mix out · In +1 BPM, same key"
         );
-        assert!(guess.weak && guess.stars.is_empty());
+        assert!(guess.weak);
+        assert_eq!(guess.detail, "Dusk · energy ~7");
         let set = shown(json!(7), "manual");
-        assert_eq!(set.energy, "7");
         assert!(set.spoken.contains(", energy 7,"));
         let unknown = shown(Value::Null, "");
-        assert!(unknown.energy.is_empty() && !unknown.spoken.contains("energy"));
+        assert!(!unknown.spoken.contains("energy"));
+        assert_eq!(unknown.detail, "Dusk");
+    }
+
+    #[test]
+    fn the_energy_is_said_with_the_plan_and_shown_beside_the_artist() {
+        let row = row(
+            &json!({
+                "trackId": "t", "title": "River Glow", "artist": "Dusk", "energyLevel": 7,
+                "energySource": "manual", "warnings": [], "reasons": [
+                    {"kind": "mix", "text": "In +1 BPM, same key"},
+                    {"kind": "energy", "text": "energy 7, plan 6"},
+                    {"kind": "genre", "text": "Disco"},
+                ],
+            }),
+            true,
+        );
+        assert_eq!(row.detail, "Dusk · energy 7");
+        assert_eq!(row.reason, "In +1 BPM, same key · Disco");
+        assert!(row.spoken.contains("energy 7, plan 6"));
     }
 
     #[test]
@@ -532,7 +613,7 @@ mod tests {
             json!({"labels": ["Any BPM", "Any key"], "adds": 4, "changes": [change, change]});
         let offers = loosen(&answer);
         assert_eq!((offers.len(), offers[0].changes.len()), (1, 2));
-        assert_eq!(offers[0].label, "Any BPM and Any key +4");
+        assert_eq!(offers[0].label, "Any BPM and any key +4");
     }
 
     #[test]
@@ -558,12 +639,12 @@ mod tests {
         let known = json!({"bpm": 124.0, "key": "8A"});
         let answer = |slot| unanswered(&set, slot, |id| (id == "t").then_some(&known));
         let second = answer(Some("b")).unwrap();
-        assert_eq!(heading(&second, 2), "Suggestions · Slot 2 of 2");
+        assert_eq!(heading(&second, 2), "Slot 2 of 2");
         assert_eq!(fill_label(&second), "Fill slot 2");
         let beside = around(&second, 2);
         assert_eq!(
-            [beside.before, beside.before_key, beside.after],
-            ["After Night Driver, 124 BPM", "8A", "last in the set"]
+            [beside.before.words, beside.before.bpm, beside.after.words],
+            ["After Night Driver", "124", "Last in the set"]
         );
         assert_eq!(
             (&second["total"], &second["revision"]),
@@ -573,10 +654,7 @@ mod tests {
             fill_label(&answer(Some("a")).unwrap()),
             "Replace Night Driver"
         );
-        assert_eq!(
-            heading(&answer(None).unwrap(), 3),
-            "Suggestions · New slot 3"
-        );
+        assert_eq!(heading(&answer(None).unwrap(), 3), "New slot 3");
         assert!(answer(Some("gone")).is_none());
         let full = json!({"slots": vec![json!({"id": "a"}); MAX_SLOTS]});
         assert!(unanswered(&full, None, |_| None).is_none());

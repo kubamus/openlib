@@ -19,7 +19,7 @@ import { Sets, SetsPage } from "sets.slint";
 import { SpectrogramState, SpectrogramOverlay, SpectrogramTick } from "spectrogram.slint";
 import { Curves, CurveSheet } from "curve.slint";
 import { SetPlan, SetPlanSheet } from "set-plan.slint";
-import { Suggest, SuggestSheet } from "suggest.slint";
+import { Suggest } from "suggest.slint";
 
 export { Theme } from "tokens.slint";
 export { Focus } from "focus.slint";
@@ -33,7 +33,7 @@ export { WorkflowPhraseMark } from "phrase-timeline.slint";
 export { SpectrogramState, SpectrogramTick } from "spectrogram.slint";
 export { Curves, CurvePoint, CurveShape, CurveTick, CurveKey, CurveAnchor } from "curve.slint";
 export { SetPlan, PlanRow } from "set-plan.slint";
-export { Suggest, SuggestRow, SuggestList, SuggestLoosen } from "suggest.slint";
+export { Suggest, SuggestRow, SuggestSide, SuggestList, SuggestLoosen } from "suggest.slint";
 
 component BrandMark inherits Rectangle {
     width: 23px;
@@ -225,19 +225,23 @@ export component MainWindow inherits Window {
     private property <bool> docks: root.content-width >= root.min-panel-width + 622px;
     // Slots need a little more room than the other tabs.
     private property <bool> set-open: Sets.open-id != "";
-    private property <length> min-panel-width: root.set-open ? 330px : 270px;
-    private property <int> panel-tab: Sets.shown && root.set-open ? 3 : Deck.queue-open ? 2 : Workspace.inspector-open ? 1 : 0;
+    private property <length> min-panel-width: root.set-open ? 330px : 290px;
+    private property <int> panel-tab: Sets.shown && root.set-open ? 4 : Deck.queue-open ? 3 : Workspace.inspector-open ? 2 : Suggest.shown ? 1 : 0;
     private property <bool> panel-shown: !root.tools-open && (root.panel-tab > 0 || Workspace.mixes-open || (root.docks && Workspace.panel-open));
     private property <bool> panel-docked: root.panel-shown && root.docks;
     private property <length> panel-top: root.editing && root.docks ? 8px : workspace.y;
     private property <length> max-panel-width: max(root.min-panel-width, min(420px, root.content-width - 604px));
-    private property <length> panel-width: (Workspace.inspector-size > 0 ? Workspace.inspector-size * 1px : root.set-open ? 340px : 288px).clamp(root.min-panel-width, root.max-panel-width);
+    private property <length> panel-width: (Workspace.inspector-size > 0 ? Workspace.inspector-size * 1px : root.set-open ? 340px : 300px).clamp(root.min-panel-width, root.max-panel-width);
     changed docks => { Workspace.mixes-open = false; }
-    private property <bool> set-shown: root.panel-shown && root.panel-tab == 3;
+    // The matches are only worked out while they show.
+    private property <bool> matches-shown: root.panel-shown && root.panel-tab == 1;
+    changed matches-shown => { Suggest.showing(root.matches-shown); }
+    private property <bool> set-shown: root.panel-shown && root.panel-tab == 4;
+    private property <bool> undoes-set: root.set-shown || (root.matches-shown && Suggest.in-slot);
     // ⌘Z is one key for two histories: the set's while it is what you are working on.
     function undo(redo: bool) {
         let here = root.region-at() == 5;
-        if (root.set-shown && Sets.takes-undo(true, here)) { Sets.step(redo, here); }
+        if (root.undoes-set && Sets.takes-undo(true, here)) { Sets.step(redo, here); }
         else if (!redo && Workspace.can-undo) { Workspace.command("undo"); }
     }
 
@@ -262,9 +266,10 @@ export component MainWindow inherits Window {
     private property <length> notice-area: root.tools-open ? root.content-width : workspace.width;
     private property <bool> editor-open: Workspace.form-title != "";
     private property <bool> about-open;
-    private property <bool> modal-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Curves.open || SetPlan.open || Suggest.open || Workspace.menu-open;
+    private property <bool> modal-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Curves.open || SetPlan.open || Workspace.menu-open;
     private property <bool> can-run-menu: !root.modal-open && !Workspace.busy;
-    private property <bool> multi-bar-open: !root.tools-open && (Workspace.selection-count > 1 || Workspace.hidden-selection-count > 0);
+    // A panel over the table has its own buttons where the bar would be.
+    private property <bool> multi-bar-open: !root.tools-open && (!root.panel-shown || root.docks) && (Workspace.selection-count > 1 || Workspace.hidden-selection-count > 0);
     private property <bool> own-filters: Workspace.active-filter-count > (Workspace.mix-filter-label != "" ? 1 : 0);
     private property <bool> has-view-actions: Workspace.is-playlist || Workspace.view == "missing" || Workspace.view == "incoming" || Workspace.view == "history" || Workspace.view == "archive" || Workspace.view == "last-import";
     private property <bool> can-leave: !Workflows.busy && (Workspace.can-go-back || root.tools-open);
@@ -280,7 +285,7 @@ export component MainWindow inherits Window {
     }
 
     // A dialog that keeps the keyboard to itself.
-    private property <bool> dialog-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Curves.open || SetPlan.open || Suggest.open;
+    private property <bool> dialog-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Curves.open || SetPlan.open;
     private property <bool> has-rows: Workspace.tracks.length > 0;
     // The table takes over from an empty view, and hands over to one.
     changed has-rows => {
@@ -302,8 +307,6 @@ export component MainWindow inherits Window {
     }
     // Back to what opened the dialog or menu that just closed.
     public function return-focus() {
-        // A menu or form over the suggestions gives it back to them.
-        if (Suggest.open && !root.editor-open && Focus.restore()) { return; }
         if (root.dialog-open || !Focus.restore()) { root.focus-table(); }
     }
 
@@ -333,7 +336,7 @@ export component MainWindow inherits Window {
     }
     public function reveal-cursor() { table.reveal-cursor(); }
     public function file-drop-enabled() -> bool {
-        return !Workflows.open && !root.editor-open && !root.about-open && !TableLayout.editor-open && !SpectrogramState.open && !Curves.open && !SetPlan.open && !Suggest.open && !Workspace.menu-open && !Workspace.busy;
+        return !Workflows.open && !root.editor-open && !root.about-open && !TableLayout.editor-open && !SpectrogramState.open && !Curves.open && !SetPlan.open && !Workspace.menu-open && !Workspace.busy;
     }
     public function file-drop-destination(x: float, y: float) -> string {
         if (!root.file-drop-enabled()) { return ""; }
@@ -360,6 +363,7 @@ export component MainWindow inherits Window {
         // A panel that slides over the table would leave nothing of it under the editor.
         if (!root.docks) {
             Workspace.mixes-open = false;
+            Suggest.shown = false;
             Sets.shown = false;
             if (Deck.queue-open && !Deck.preparation-open) { Deck.toggle-queue(); }
         }
@@ -394,8 +398,8 @@ export component MainWindow inherits Window {
         }
         Menu {
             title: "Edit";
-            MenuItem { title: root.set-shown ? "Undo" : "Undo Library Change"; shortcut: @keys(Control + Z); enabled: root.can-run-menu && !Focus.in-text && !Workflows.open && (Workspace.can-undo || root.set-shown); activated => { root.undo(false); } }
-            MenuItem { title: "Redo Set Change"; shortcut: @keys(Control + Shift + Z); enabled: root.can-run-menu && !Focus.in-text && root.set-shown && Sets.redo != ""; activated => { root.undo(true); } }
+            MenuItem { title: root.undoes-set ? "Undo" : "Undo Library Change"; shortcut: @keys(Control + Z); enabled: root.can-run-menu && !Focus.in-text && !Workflows.open && (Workspace.can-undo || root.undoes-set); activated => { root.undo(false); } }
+            MenuItem { title: "Redo Set Change"; shortcut: @keys(Control + Shift + Z); enabled: root.can-run-menu && !Focus.in-text && root.undoes-set && Sets.redo != ""; activated => { root.undo(true); } }
             MenuItem { title: "Select All"; shortcut: @keys(Control + A); enabled: root.can-run-menu && !Focus.in-text && !root.tools-open; activated => { Workspace.command("select-all"); } }
             MenuSeparator {}
             MenuItem { title: "Filter Tracks…"; enabled: root.can-run-menu && !Workflows.open; activated => { Workspace.command("filters"); } }
@@ -403,7 +407,7 @@ export component MainWindow inherits Window {
         }
         Menu {
             title: "Track";
-            MenuItem { title: "Toggle Track Details"; shortcut: @keys(Control + I); enabled: root.can-run-menu && !Workflows.busy; activated => { Workspace.command(root.panel-shown && root.panel-tab == 1 ? "close-inspector" : "inspect"); } }
+            MenuItem { title: "Toggle Track Details"; shortcut: @keys(Control + I); enabled: root.can-run-menu && !Workflows.busy; activated => { Workspace.command(root.panel-shown && root.panel-tab == 2 ? "close-inspector" : "inspect"); } }
             MenuItem { title: "Jump to Playing Track"; shortcut: @keys(Control + J); enabled: root.can-run-menu && Deck.track-id != "" && !Deck.auditioning; activated => { Workspace.command("inspect-playing"); } }
             MenuItem { title: "Add to Playlist…"; enabled: root.can-run-menu && Workspace.selection-count > 0; activated => { Workspace.command("add-to-playlist"); } }
             MenuItem { title: "Bulk Edit…"; enabled: root.can-run-menu && Workspace.selection-count > 0; activated => { Workspace.command("bulk-edit"); } }
@@ -412,7 +416,7 @@ export component MainWindow inherits Window {
             MenuItem { title: "Estimate Energy…"; enabled: root.can-run-menu && (Workspace.selection-count > 0 || Workspace.cursor-index >= 0); activated => { Workspace.command("energy-estimate"); } }
             MenuItem { title: "Toggle Phrase Analysis for New Imports"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("toggle-phrase-background"); } }
             MenuItem { title: "Analyze Missing Keys"; enabled: root.can-run-menu; activated => { Workspace.command("missing-keys"); } }
-            MenuItem { title: "Find Mixable Tracks…"; enabled: root.can-run-menu; activated => { Workspace.command("workflow:mix"); } }
+            MenuItem { title: "Find Matches"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("find-matches"); } }
             MenuItem { title: "Phrase Prep…"; enabled: root.can-run-menu && Workspace.cursor-index >= 0; activated => { Workspace.command("workflow:phrases"); } }
             MenuItem { title: "View Track Spectrogram"; enabled: root.can-run-menu; activated => { Workspace.command("spectrogram"); } }
             MenuSeparator {}
@@ -435,11 +439,12 @@ export component MainWindow inherits Window {
             MenuItem { title: "Forward"; enabled: root.can-run-menu && Workspace.can-go-forward && !root.tools-open; activated => { Workspace.go-forward(); } }
             MenuSeparator {}
             MenuItem { title: "Search Library"; shortcut: @keys(Control + F); enabled: root.can-run-menu && !root.tools-open; activated => { root.find(); } }
-            MenuItem { title: "Commands…"; shortcut: @keys(Control + K); enabled: !TableLayout.editor-open && !root.about-open && !SpectrogramState.open && !Curves.open && !SetPlan.open && !Suggest.open && (!root.editor-open || Workspace.command-mode) && !Workspace.busy; activated => { Workspace.close-menu(); Workspace.command("commands"); } }
+            MenuItem { title: "Commands…"; shortcut: @keys(Control + K); enabled: !TableLayout.editor-open && !root.about-open && !SpectrogramState.open && !Curves.open && !SetPlan.open && (!root.editor-open || Workspace.command-mode) && !Workspace.busy; activated => { Workspace.close-menu(); Workspace.command("commands"); } }
             MenuItem { title: "Waveform Look…"; enabled: root.can-run-menu; activated => { Workspace.command("waveform-look"); } }
             MenuItem { title: "Track Columns…"; enabled: root.can-run-menu; activated => { Workspace.command("track-columns"); } }
             MenuItem { title: root.panel-shown && root.panel-tab == 0 ? "Hide Mixes Next" : "Show Mixes Next"; enabled: root.can-run-menu && !Workflows.busy; activated => { if (root.panel-shown && root.panel-tab == 0) { root.toggle-panel(); } else { Workspace.command("panel:mixes"); } } }
-            MenuItem { title: root.panel-shown && root.panel-tab == 2 ? "Hide Playback Queue" : "Show Playback Queue"; enabled: root.can-run-menu && !Workflows.busy; activated => { Workspace.command(root.panel-shown && root.panel-tab == 2 ? "panel:dismiss" : "panel:queue"); } }
+            MenuItem { title: root.matches-shown ? "Hide Matches" : "Show Matches"; enabled: root.can-run-menu && !Workflows.busy; activated => { Workspace.command(root.matches-shown ? "panel:dismiss" : "panel:matches"); } }
+            MenuItem { title: root.panel-shown && root.panel-tab == 3 ? "Hide Playback Queue" : "Show Playback Queue"; enabled: root.can-run-menu && !Workflows.busy; activated => { Workspace.command(root.panel-shown && root.panel-tab == 3 ? "panel:dismiss" : "panel:queue"); } }
             MenuItem { title: "Sets"; enabled: root.can-run-menu && !Workflows.busy; activated => { Workspace.command("sets"); } }
             MenuItem { title: "Show Open Set"; enabled: root.can-run-menu && !Workflows.busy && root.set-open; activated => { Workspace.command("panel:set"); } }
             MenuItem { title: "Library Activity"; enabled: root.can-run-menu; activated => { Workspace.activity-open = !Workspace.activity-open; } }
@@ -492,9 +497,9 @@ export component MainWindow inherits Window {
                 Workspace.cancel-form();
                 return accept;
             }
-            if (event.text == Key.Escape && Suggest.open) { Suggest.command("close"); return accept; }
             if (event.text == Key.Escape && Deck.look-open) { Deck.look-open = false; return accept; }
             if (event.text == Key.Escape && Workspace.activity-open) { Workspace.activity-open = false; return accept; }
+            if (event.text == Key.Escape && root.matches-shown && Suggest.escape(root.region-at() == 5)) { return accept; }
             if (event.text == Key.Escape && root.panel-shown && !root.panel-docked) { Workspace.command("panel:dismiss"); return accept; }
             if (event.text == Key.Escape && search.has-focus) {
                 if (Workspace.query != "") {
@@ -522,7 +527,7 @@ export component MainWindow inherits Window {
         }
         key-pressed(event) => {
             if (!root.modal-open && !Workflows.open && !Focus.typing()) {
-                if ((event.modifiers.meta || event.modifiers.control) && !event.modifiers.alt && (event.text == "z" || event.text == "Z") && (root.set-shown || (Workspace.can-undo && !event.modifiers.shift))) {
+                if ((event.modifiers.meta || event.modifiers.control) && !event.modifiers.alt && (event.text == "z" || event.text == "Z") && (root.undoes-set || (Workspace.can-undo && !event.modifiers.shift))) {
                     root.undo(event.modifiers.shift);
                     return accept;
                 }
@@ -847,7 +852,7 @@ export component MainWindow inherits Window {
                                 checkable: true;
                                 selected: root.panel-shown;
                                 description: "Side panel";
-                                tooltip: root.panel-shown ? "Hide mixes, details, and queue" : "Show mixes, details, and queue";
+                                tooltip: root.panel-shown ? "Hide mixes, matches, details, and queue" : "Show mixes, matches, details, and queue";
                                 clicked => { root.toggle-panel(); }
                             }
                             if filters.tight : more-button := IconButton {
@@ -1205,8 +1210,6 @@ export component MainWindow inherits Window {
             }
         }
 
-        // Below the menus and forms that open from it.
-        if Suggest.open : SuggestSheet {}
         if Workspace.menu-open : AppMenu {
             viewport-width: root.width;
             viewport-height: root.height;

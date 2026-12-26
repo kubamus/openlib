@@ -10,9 +10,6 @@ pub(super) fn open(page: Page, backend: &Backend, context: Context) -> Result<Sc
         return Ok(set_list(screen));
     }
     let catalog = request(backend, "workspaceState")?;
-    if matches!(page, Page::Mix) {
-        return Ok(mix(screen, &catalog, &context));
-    }
     screen.fields.push(Field::select(
         "scope",
         "Apply to",
@@ -386,172 +383,6 @@ fn cue_preview(backend: &Backend, mut payload: Value) -> Result<Screen> {
     Ok(screen)
 }
 
-fn mix(mut screen: Screen, catalog: &Value, context: &Context) -> Screen {
-    let mut available: Vec<_> = array(&catalog["tracks"])
-        .iter()
-        .filter(|track| active(track) && track["bpm"].as_f64().is_some_and(|bpm| bpm > 0.0))
-        .collect();
-    available.sort_by_cached_key(|track| track_name(track).to_lowercase());
-    if available.is_empty() {
-        screen.status = "Analyze a track or enter its BPM to find compatible tracks.".into();
-        return screen;
-    }
-    let mut choices = Choices::new(
-        available
-            .iter()
-            .map(|track| (track_name(track), track["id"].clone())),
-    );
-    if let Some(index) = available.iter().position(|track| {
-        context
-            .selected
-            .iter()
-            .any(|selected| selected == id(track))
-    }) {
-        choices.index = index;
-    }
-    screen.fields.extend([
-        Field::select("reference", "Reference track", choices),
-        Field::text("tolerance", "Tempo tolerance (%)", "6", "0.1–100"),
-        Field::toggle("harmonic", "Harmonic matches only", true),
-    ]);
-    screen
-        .actions
-        .push(Action::run("Search for reference…", false, |_| {
-            Ok(work(|backend| {
-                track_search(
-                    backend,
-                    TrackTarget::Reference,
-                    String::new(),
-                    String::new(),
-                )
-            }))
-        }));
-    let missing_ids: std::collections::HashSet<String> = available
-        .iter()
-        .filter(|track| track["missing"] == true)
-        .map(|track| id(track).to_owned())
-        .collect();
-    screen.actions.push(
-        Action::run("Audition reference", false, move |screen| {
-            let id = text(screen.option("reference"));
-            ensure!(!id.is_empty(), "Choose a reference track first.");
-            ensure!(
-                !missing_ids.contains(id),
-                "The selected reference track's audio file is missing."
-            );
-            Ok(CommandResult::Audition(id.to_owned()))
-        })
-        .requires_choice("reference"),
-    );
-    screen.actions.push(Action::run("Find matches", true, |screen| {
-        let tolerance = screen.text("tolerance").trim().parse::<f64>().ok().filter(|value| (0.1..=100.0).contains(value)).context("Enter a tempo tolerance from 0.1 to 100 percent.")?;
-        let payload = json!({"id": screen.option("reference"), "tolerance": tolerance, "harmonicOnly": screen.checked("harmonic")});
-        Ok(work(move |backend| mix_result(backend, payload)))
-    }));
-    screen
-}
-
-fn mix_result(backend: &Backend, payload: Value) -> Result<Screen> {
-    let result = backend.run("mixableTracks", payload)?;
-    let matches = array(&result);
-    let mut screen = Screen::titled(
-        "Mixable tracks",
-        if matches.is_empty() {
-            "No tracks match these settings.".into()
-        } else {
-            format!("{} compatible tracks", matches.len())
-        },
-    );
-    for item in matches {
-        let track = &item["track"];
-        let metadata = format!(
-            "{} BPM · {}% tempo change",
-            item["effectiveBpm"], item["tempoDifference"]
-        );
-        let missing = track["missing"] == true;
-        let detail = [
-            text(&track["key"]),
-            &metadata,
-            text(&item["keyMatch"]),
-            if missing { "File missing" } else { "" },
-        ]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
-        let mut row = Row::info(track_name(track), detail);
-        if !missing {
-            row = row.action(Action::audition(id(track)));
-            for (label, next) in [("Play next", true), ("Add to queue", false)] {
-                let id = id(track).to_owned();
-                row = row.extra(Action::run(label, false, move |_| {
-                    Ok(CommandResult::Queue(id.clone(), next))
-                }));
-            }
-        }
-        let id = id(track).to_owned();
-        row = row.extra(Action::run("Add to playlist…", false, move |_| {
-            let id = id.clone();
-            Ok(work(move |backend| add_to_playlist(backend, id)))
-        }));
-        screen.rows.push(row);
-    }
-    Ok(screen)
-}
-
-fn add_to_playlist(backend: &Backend, track: String) -> Result<Screen> {
-    let catalog = request(backend, "workspaceState")?;
-    let track_title = array(&catalog["tracks"])
-        .iter()
-        .find(|item| id(item) == track)
-        .map(track_name)
-        .context("This track is no longer in the library.")?;
-    let playlists: Vec<_> = array(&catalog["playlists"])
-        .iter()
-        .filter(|item| item["isFolder"] != true && item["smartRules"].is_null())
-        .collect();
-    let mut screen = Screen::titled("Add track to playlist", track_title);
-    if playlists.is_empty() {
-        screen.fields.push(Field::text(
-            "playlist",
-            "New playlist name",
-            "",
-            "Playlist name",
-        ));
-        screen
-            .actions
-            .push(Action::run("Create playlist", true, move |screen| {
-                let name = screen.text("playlist").trim();
-                ensure!(!name.is_empty(), "Enter a name for the new playlist.");
-                let payload = json!({"name": name, "trackIds": [track]});
-                Ok(change(move |backend| {
-                    let playlist = backend.run("createPlaylist", payload)?;
-                    Ok(Screen::titled("Playlist created", text(&playlist["name"])))
-                }))
-            }));
-    } else {
-        screen.fields.push(Field::select(
-            "playlist",
-            "Manual playlist",
-            Choices::new(playlists.iter().map(|item| (text(&item["name"]), id(item)))),
-        ));
-        screen
-            .actions
-            .push(Action::run("Add track", true, move |screen| {
-                let payload =
-                    json!({"id": screen.option("playlist"), "changes": {"addTrackIds": [track]}});
-                Ok(change(move |backend| {
-                    let playlist = backend.run("updateRegularPlaylist", payload)?;
-                    Ok(Screen::titled(
-                        "Track added to playlist",
-                        text(&playlist["name"]),
-                    ))
-                }))
-            }));
-    }
-    Ok(screen)
-}
-
 fn set_list(mut screen: Screen) -> Screen {
     screen.fields.push(Field::multiline(
         "requests",
@@ -673,7 +504,7 @@ fn match_row(index: usize, item: &Value, title: &str, none: &str) -> Row {
             let query = query.clone();
             let search = query.replace(" - ", " ");
             Ok(work(move |backend| {
-                track_search(backend, TrackTarget::SetList(index), query, search)
+                track_search(backend, index, query, search)
             }))
         }))
 }
@@ -815,33 +646,18 @@ fn tracklist_result(backend: &Backend, lines: &str, name: &str) -> Result<Screen
     Ok(screen)
 }
 
-fn track_search(
-    backend: &Backend,
-    target: TrackTarget,
-    requested: String,
-    query: String,
-) -> Result<Screen> {
+fn track_search(backend: &Backend, row: usize, requested: String, query: String) -> Result<Screen> {
     let results = if query.is_empty() {
         Value::Null
     } else {
         backend.run("search", json!({"query": query}))?
     };
-    let mut tracks: Vec<_> = array(&results)
-        .iter()
-        .filter(|track| {
-            !matches!(target, TrackTarget::Reference)
-                || track["bpm"].as_f64().is_some_and(|bpm| bpm > 0.0)
-        })
-        .collect();
+    let mut tracks: Vec<_> = array(&results).iter().collect();
     if tracks.len() > 1 {
         tracks.sort_by_cached_key(|track| track_name(track).to_lowercase());
     }
-    let heading = match target {
-        TrackTarget::Reference => "Find a reference track".into(),
-        TrackTarget::SetList(_) => format!("Find a match for {requested}"),
-    };
     let mut screen = Screen::titled(
-        heading,
+        format!("Find a match for {requested}"),
         "Search by artist, title, or another catalog field.",
     );
     screen.fields.push(Field::text(
@@ -867,7 +683,7 @@ fn track_search(
         let mut result =
             Row::info(title, detail).action(Action::run("Use this track", true, move |_| {
                 Ok(CommandResult::ChooseTrack {
-                    target,
+                    row,
                     label: label.clone(),
                     id: track_id.clone(),
                 })
@@ -883,7 +699,7 @@ fn track_search(
             let requested = requested.clone();
             let query = screen.text("query").trim().to_owned();
             Ok(reload(move |backend| {
-                track_search(backend, target, requested, query)
+                track_search(backend, row, requested, query)
             }))
         }));
     Ok(screen)

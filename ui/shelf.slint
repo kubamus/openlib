@@ -115,7 +115,7 @@ export component Shelf inherits Rectangle {
             if root.page == "prepare" : ToolGroup {
                 title: "Mixing";
                 tools: [
-                    { icon: "mix", title: "Find mixable tracks", detail: "Matches for one track by key and tempo", action: "workflow:mix" },
+                    { icon: "mix", title: "Find matches", detail: "Tracks that go well after the selected one", action: "find-matches" },
                     { icon: "phrases", title: "Phrase prep", detail: "Sections, vocals, and mix points for the selected track", action: "workflow:phrases", track: true },
                     { icon: "cues", title: "Apply a cue template", detail: "The same cues and loops across several tracks", action: "workflow:cues" },
                 ];
@@ -199,7 +199,7 @@ export component Shelf inherits Rectangle {
             if root.page == "settings" : ToolGroup {
                 title: "Sets";
                 tools: [
-                    { icon: "mix", title: "Suggestions", detail: "Whether they learn from the sets you make", action: "workflow:suggestions" },
+                    { icon: "mix", title: "Matches", detail: "Whether they learn from the sets you make", action: "workflow:suggestions" },
                 ];
             }
             if root.page == "settings" : ToolGroup {

@@ -1,22 +1,32 @@
-//! The part of the smoke test for the Suggestions sheet. Runs among the set builder's steps.
+//! The part of the smoke test for the Matches tab. Runs among the set builder's steps.
 
-use std::{fs, path::Path, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    fs,
+    path::Path,
+    rc::Rc,
+    sync::mpsc::Sender,
+    time::Duration,
+};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use serde_json::{Value, json};
-use slint::{ComponentHandle, Model, platform::Key};
+use slint::{
+    ComponentHandle, LogicalPosition, Model,
+    platform::{Key, WindowEvent},
+};
 
 use super::set_steps::{Act, COMMAND, Check, SHIFT, Stage, hold, step};
 use super::{Deck, Workspace, array, string};
 use crate::desktop::{
     SetPlan, Sets, Suggest, Workflows,
-    focus::{find, voice},
+    focus::{find, follow_typing, voice},
 };
 
 type Step = (&'static str, Act, Check);
 
 /// Title, BPM, key, energy, stars and genre. An energy below zero is an estimate, zero is unknown.
-const TRACKS: [(&str, f64, &str, i64, i64, &str); 13] = [
+const TRACKS: [(&str, f64, &str, i64, i64, &str); 14] = [
     ("North Pier", 100.0, "8A", 4, 4, "Dub"),
     ("Tin Roof", 101.0, "9A", 6, 3, "Dub"),
     ("Clear Water", 100.0, "8A", 5, 5, "House"),
@@ -30,18 +40,21 @@ const TRACKS: [(&str, f64, &str, i64, i64, &str); 13] = [
     ("No Tempo", 0.0, "8A", 5, 0, "House"),
     ("No Key", 100.0, "", 5, 0, "House"),
     ("Last Light", 102.0, "9A", 7, 5, "Disco"),
+    ("Bare Walls", 0.0, "", 5, 0, "House"),
 ];
 /// More tracks that only fit at any BPM, enough for a second page.
 const FAR: usize = 90;
+const FAR_TITLE: &str = "Far away 88";
 const SET: &str = "Suggest night";
 const ARTIST: &str = "The Suggested";
 const PAIR: &str = "Suggest pair";
 const FULL: &str = "Suggest full";
 const LIST: &str = "Suggested from";
 const WHOLE: &str = "Suggested from all";
+const LATE: &str = "Suggest late";
 const NO_ROOM: &str = "This set has no room for another slot.";
 
-/// The sheet's properties, for as long as the statement.
+/// The tab's properties, for as long as the statement.
 macro_rules! view {
     ($stage:expr) => {
         $stage.ui().global::<Suggest>()
@@ -158,7 +171,7 @@ fn make_library(stage: &Stage) -> Result<()> {
     Ok(())
 }
 
-/// The titles in the sheet.
+/// The titles in the tab.
 fn shown(stage: &Stage) -> Vec<String> {
     let rows = view!(stage).get_rows();
     rows.iter().map(|row| row.title.into()).collect()
@@ -176,16 +189,25 @@ fn reason(stage: &Stage, title: &str) -> String {
 }
 
 /// Every question has its answer.
+fn answered(stage: &Stage) -> bool {
+    view!(stage).get_shown() && stage.controller.suggesting() && stage.controller.suggest_idle()
+}
+
 fn ready(stage: &Stage) -> bool {
-    view!(stage).get_open() && stage.controller.suggest_idle() && stage.settled()
+    answered(stage) && stage.settled()
 }
 
 fn at_slot(stage: &Stage, title: &str) -> bool {
-    ready(stage) && view!(stage).get_title() == format!("Suggestions · {title}")
+    ready(stage) && view!(stage).get_in_slot() && view!(stage).get_title() == title
+}
+
+/// This track is matched, with or without a set.
+fn at_track(stage: &Stage, title: &str) -> bool {
+    answered(stage) && !view!(stage).get_in_slot() && view!(stage).get_around().starts_with(title)
 }
 
 fn closed(stage: &Stage) -> bool {
-    !view!(stage).get_open() && find(&stage.ui(), "Surprise me").is_none()
+    !view!(stage).get_shown() && !stage.controller.suggesting()
 }
 
 /// The keyboard is back on this slot.
@@ -199,7 +221,7 @@ fn on_slot(stage: &Stage, words: &str) -> bool {
 fn on_row(stage: &Stage, title: &str) -> bool {
     let now = voice(&stage.ui());
     now.role == "list-item"
-        && now.path.iter().any(|name| name == "Tracks that fit")
+        && now.path.iter().any(|name| name == "Matches")
         && now.label.starts_with(title)
 }
 
@@ -220,7 +242,7 @@ fn keep_first(stage: &Stage) -> Result<()> {
     Ok(())
 }
 
-/// A row of the sheet. The table behind has the same titles.
+/// A row of the tab. The table behind has the same titles.
 fn click_row(stage: &Stage, index: usize) -> Result<()> {
     let row = view!(stage).get_rows().row_data(index);
     stage.click(&row.context("Too few tracks fit.")?.spoken)
@@ -230,7 +252,7 @@ fn kept(stage: &Stage) -> String {
     stage.kept.borrow().first().cloned().unwrap_or_default()
 }
 
-/// The kept track goes to the archive or comes back, behind the sheet.
+/// The kept track goes to the archive or comes back, behind the tab.
 fn archive_kept(stage: &Stage, archived: bool) -> Result<()> {
     let id = stage.kept.borrow()[1].clone();
     let payload = json!({"id": id, "archived": archived});
@@ -251,6 +273,8 @@ fn pick(stage: &Stage, name: &str, index: usize) -> Result<()> {
 
 fn type_into(stage: &Stage, field: &str, text: &str) -> Result<()> {
     stage.click(field)?;
+    // The menu hears of the keyboard's move only with the next tick, and ⌘A is the table's too.
+    follow_typing(&stage.ui());
     stage.letter(COMMAND, "a")?;
     if text.is_empty() {
         return stage.press(&[], Key::Backspace);
@@ -272,6 +296,94 @@ fn tab_to(stage: &Stage, name: &str) -> Result<()> {
     bail!("Tab does not reach “{name}”.")
 }
 
+/// Clicks something in the options, scrolled into view.
+fn option(stage: &Stage, name: &str) -> Result<()> {
+    let ui = stage.ui();
+    let window = ui.window();
+    let height = window.size().to_logical(window.scale_factor()).height;
+    let done = stage.at("Done, back", (0.0, 1.0))?;
+    let position = LogicalPosition::new(done.x - 60.0, done.y + 120.0);
+    // All the way up, then down.
+    for delta_y in std::iter::once(5000.0).chain([-60.0; 40]) {
+        stage.event(WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.0,
+            delta_y,
+        })?;
+        if let Some((_, [_, top, _, tall])) = find(&ui, name)
+            && top > done.y
+            && top + tall < height - 10.0
+        {
+            return stage.click(name);
+        }
+    }
+    bail!("The options have no “{name}”.")
+}
+
+fn select(stage: &Stage, title: &str) -> Result<()> {
+    stage.controller.reveal_track(&track_id(stage, title)?);
+    Ok(())
+}
+
+/// The title of the row at the cursor.
+fn chosen(stage: &Stage) -> String {
+    let row = view!(stage).get_cursor().max(0) as usize;
+    shown(stage).into_iter().nth(row).unwrap_or_default()
+}
+
+/// Keeps a track that is only among the rows after the first ones, and chooses it.
+fn choose_far(stage: &Stage) -> Result<()> {
+    let at = shown(stage).iter().position(|title| title == FAR_TITLE);
+    let at = at.filter(|at| *at >= 60);
+    let at = at.context("The track is not on the second page.")?;
+    view!(stage).set_cursor(at as i32);
+    stage.keep(vec![FAR_TITLE.into()]);
+    Ok(())
+}
+
+fn rename(stage: &Stage, title: &str, to: &str) -> Result<()> {
+    let payload = json!({"id": id_of(stage, title)?, "changes": {"title": to}});
+    stage.backend.run("updateTrack", payload)?;
+    stage.controller.refresh();
+    Ok(())
+}
+
+fn queued(stage: &Stage) -> Vec<String> {
+    let queue = stage.ui().global::<Deck>().get_queue();
+    queue.iter().map(|track| track.title.into()).collect()
+}
+
+/// The tabs are beside each other, all in a panel that is this wide.
+fn tabs_fit(stage: &Stage, panel: f32, names: &[&str]) -> bool {
+    let ui = stage.ui();
+    let window = ui.window();
+    let end = window.size().to_logical(window.scale_factor()).width - 8.0;
+    let mut from = end - panel + 14.0;
+    for name in names {
+        let Some((_, [left, _, width, _])) = find(&ui, name) else {
+            return false;
+        };
+        if left < from - 0.5 || width < 10.0 {
+            return false;
+        }
+        from = left + width + 14.0;
+    }
+    // What is left after the last tab.
+    from - 14.0 <= end - 8.0
+}
+
+fn queue_twelve(stage: &Stage) {
+    let tracks = stage.controller.state().borrow().catalog.tracks.clone();
+    let there = tracks.iter().filter(|track| track["genre"] == "Far");
+    if let Some(playback) = stage.controller.playback() {
+        playback.enqueue(there.take(12), false);
+    }
+}
+
+fn options_open(stage: &Stage) -> bool {
+    ready(stage) && view!(stage).get_options_open()
+}
+
 fn change_form(stage: &Stage, value: &str) {
     let ui = stage.ui();
     let view = ui.global::<Workspace>();
@@ -290,22 +402,402 @@ fn escape(stage: &Stage) -> Result<()> {
 }
 
 pub(super) fn steps() -> Vec<Step> {
-    let mut steps = ways_in();
+    let mut steps = after_a_track();
+    steps.extend(ways_in());
     steps.extend(rules());
     steps.extend(presets());
     steps.extend(filling());
     steps.extend(learning());
     steps.extend(refusals());
     steps.extend(limits());
+    steps.extend(late());
+    steps.extend(among_the_set());
     steps
 }
 
-fn ways_in() -> Vec<Step> {
+/// What goes after a track, without a set.
+fn after_a_track() -> Vec<Step> {
+    let gate: Rc<RefCell<Option<Sender<()>>>> = Rc::default();
+    let (held, release) = (gate.clone(), gate);
+    /// Nothing is being analyzed by hand.
+    fn analyzed(stage: &Stage) -> bool {
+        let state = stage.controller.state().borrow();
+        state.manual_analysis.is_none()
+    }
     vec![
         step("tracks to suggest", make_library, |stage| {
             let state = stage.controller.state().borrow();
             state.catalog.tracks.len() > FAR + TRACKS.len()
         }),
+        step(
+            "nothing to match",
+            |stage| {
+                stage.command("library");
+                stage.command("panel:dismiss");
+                if let Some(playback) = stage.controller.playback() {
+                    playback.unload();
+                }
+                stage.controller.state().borrow_mut().cursor = None;
+                stage.command("panel:matches");
+                Ok(())
+            },
+            |stage| {
+                answered(stage)
+                    && view!(stage).get_no_track()
+                    && find(&stage.ui(), "Find tracks that mix well").is_some()
+                    && find(&stage.ui(), "BPM rule").is_none()
+            },
+        ),
+        step(
+            "a track’s menu in the table",
+            |stage| {
+                stage.picture("OPENLIB_SMOKE_MATCHES_EMPTY_SCREENSHOT")?;
+                stage.command("panel:dismiss");
+                stage
+                    .controller
+                    .reveal_track(&track_id(stage, "North Pier")?);
+                stage.ui().invoke_focus_table();
+                stage.press(SHIFT, Key::F10)?;
+                stage.choose("find-matches")
+            },
+            |stage| {
+                at_track(stage, "North Pier, 100 BPM, key 8A")
+                    && fits(stage, "Clear Water")
+                    && fits(stage, "Tin Roof")
+                    && !fits(stage, "North Pier")
+                    && !fits(stage, "Harbor Bell")
+                    && !reason(stage, "Tin Roof").starts_with("In ")
+                    && !reason(stage, "Tin Roof").is_empty()
+                    && voice(&stage.ui()).inside("All tracks")
+            },
+        ),
+        step(
+            "it follows the selection",
+            |stage| {
+                stage.picture("OPENLIB_SMOKE_MATCHES_TRACK_SCREENSHOT")?;
+                select(stage, "Tin Roof")
+            },
+            |stage| at_track(stage, "Tin Roof, 101 BPM, key 9A") && fits(stage, "Soft Engine"),
+        ),
+        step(
+            "the BPM rule by the pointer",
+            |stage| pick(stage, "BPM rule", 0),
+            |stage| {
+                answered(stage) && view!(stage).get_bpm_mode() == 0 && !fits(stage, "Last Light")
+            },
+        ),
+        step(
+            "the key rule by the pointer",
+            |stage| {
+                pick(stage, "BPM rule", 1)?;
+                pick(stage, "Key rule", 2)
+            },
+            |stage| answered(stage) && view!(stage).get_key_mode() == 2 && fits(stage, "Wrong Key"),
+        ),
+        step(
+            "keys that mix again",
+            |stage| pick(stage, "Key rule", 1),
+            |stage| answered(stage) && !fits(stage, "Wrong Key"),
+        ),
+        step(
+            "any BPM and any key",
+            |stage| {
+                pick(stage, "BPM rule", 3)?;
+                pick(stage, "Key rule", 2)
+            },
+            |stage| answered(stage) && shown(stage).len() == 60 && fits(stage, "Wrong Key"),
+        ),
+        step(
+            "a second page",
+            |stage| {
+                click_row(stage, 0)?;
+                stage.press(&[], Key::End)
+            },
+            |stage| answered(stage) && shown(stage).len() > FAR,
+        ),
+        step(
+            "a track from there stays chosen when the library changes",
+            |stage| {
+                choose_far(stage)?;
+                rename(stage, "Far away 02", "Far off 02")
+            },
+            |stage| answered(stage) && fits(stage, "Far off 02") && chosen(stage) == kept(stage),
+        ),
+        step(
+            "and is the one that is added",
+            |stage| stage.press(&[], Key::Return),
+            |stage| queued(stage).last() == Some(&kept(stage)),
+        ),
+        step(
+            "also after another rule",
+            |stage| pick(stage, "Key rule", 1),
+            |stage| {
+                answered(stage)
+                    && view!(stage).get_key_mode() == 1
+                    && !fits(stage, "Wrong Key")
+                    && chosen(stage) == kept(stage)
+            },
+        ),
+        step(
+            "until it no longer fits",
+            |stage| pick(stage, "BPM rule", 1),
+            |stage| {
+                answered(stage)
+                    && view!(stage).get_bpm_mode() == 1
+                    && !fits(stage, &kept(stage))
+                    && view!(stage).get_cursor() == 0
+            },
+        ),
+        step(
+            "the primary button adds to the queue",
+            |stage| {
+                click_row(stage, 1)?;
+                let title = shown(stage).into_iter().nth(1).context("Too few fit.")?;
+                stage.keep(vec![title]);
+                stage.click("Add to queue")
+            },
+            |stage| {
+                answered(stage)
+                    && queued(stage).last() == Some(&kept(stage))
+                    && at_track(stage, "Tin Roof")
+            },
+        ),
+        step(
+            "Return adds the next one",
+            |stage| {
+                click_row(stage, 0)?;
+                keep_first(stage)?;
+                stage.press(&[], Key::Return)
+            },
+            |stage| {
+                queued(stage).last() == Some(&kept(stage))
+                    && note(stage) == format!("{} is in the queue.", kept(stage))
+                    && on_row(stage, &kept(stage))
+            },
+        ),
+        step(
+            "a track without a BPM and a key",
+            |stage| {
+                stage.ui().global::<Deck>().invoke_clear_queue();
+                select(stage, "Bare Walls")
+            },
+            |stage| {
+                answered(stage)
+                    && view!(stage).get_bare()
+                    && shown(stage).is_empty()
+                    && find(&stage.ui(), "Analyze this track first").is_some()
+                    && !voice(&stage.ui()).label.is_empty()
+            },
+        ),
+        step(
+            "Analyze… does not take the track that comes next",
+            |stage| {
+                select(stage, "North Pier")?;
+                stage.click("Analyze…")
+            },
+            |stage| {
+                let ui = stage.ui();
+                analyzed(stage)
+                    && at_track(stage, "North Pier")
+                    && ui.global::<Workspace>().get_form_title().is_empty()
+            },
+        ),
+        step(
+            "an answer that takes long",
+            move |stage| {
+                held.replace(Some(hold(stage.controller.jobs())?));
+                select(stage, "Clear Water")
+            },
+            |stage| view!(stage).get_slow(),
+        ),
+        step(
+            "and meanwhile the bare track again",
+            |stage| {
+                stage.keep(Vec::new());
+                select(stage, "Bare Walls")
+            },
+            after_a_while,
+        ),
+        step(
+            "is no longer waited for",
+            move |_| {
+                release.take();
+                Ok(())
+            },
+            |stage| answered(stage) && view!(stage).get_bare() && !view!(stage).get_slow(),
+        ),
+        step(
+            "Analyze…",
+            |stage| {
+                // It is stopped before it starts, so the track stays bare.
+                let gate = hold(stage.controller.analysis())?;
+                stage.click("Analyze…")?;
+                ensure!(!analyzed(stage), "Nothing is analyzed.");
+                stage.command("stop-analysis");
+                drop(gate);
+                Ok(())
+            },
+            |stage| analyzed(stage) && answered(stage) && view!(stage).get_bare(),
+        ),
+        step(
+            "one with only a key",
+            |stage| {
+                stage.picture("OPENLIB_SMOKE_MATCHES_NOKEY_SCREENSHOT")?;
+                select(stage, "No Tempo")
+            },
+            |stage| {
+                at_track(stage, "No Tempo, key 8A")
+                    && !shown(stage).is_empty()
+                    && note(stage).starts_with("This track has no BPM")
+            },
+        ),
+        step(
+            "a track that leaves the library is no longer matched",
+            |stage| {
+                stage.keep(vec![String::new(), track_id(stage, "No Tempo")?]);
+                archive_kept(stage, true)
+            },
+            |stage| answered(stage) && stage.controller.state().borrow().catalog.tracks.len() > FAR,
+        ),
+        step(
+            "Escape puts the panel away",
+            |stage| {
+                archive_kept(stage, false)?;
+                stage.ui().invoke_focus_table();
+                escape(stage)
+            },
+            closed,
+        ),
+        step(
+            "the details of a track",
+            |stage| {
+                select(stage, "North Pier")?;
+                stage.command("panel:details");
+                Ok(())
+            },
+            |stage| find(&stage.ui(), "Find matches").is_some(),
+        ),
+        step(
+            "their button",
+            |stage| stage.click("Find matches"),
+            |stage| at_track(stage, "North Pier") && on_row(stage, &shown(stage)[0]),
+        ),
+        step(
+            "Mixes next, down to its end",
+            |stage| {
+                stage.command("panel:mixes");
+                Ok(())
+            },
+            |stage| {
+                let ui = stage.ui();
+                let window = ui.window();
+                let height = window.size().to_logical(window.scale_factor()).height;
+                let Ok(tab) = stage.at("Mixes next", (0.5, 0.5)) else {
+                    return false;
+                };
+                let position = LogicalPosition::new(tab.x, tab.y + 100.0);
+                let down = WindowEvent::PointerScrolled {
+                    position,
+                    delta_x: 0.0,
+                    delta_y: -200.0,
+                };
+                stage.event(down).is_ok()
+                    && find(&ui, "Find more matches")
+                        .is_some_and(|(_, [_, top, _, tall])| top + tall < height - 10.0)
+            },
+        ),
+        step(
+            "the button in Mixes next",
+            |stage| stage.click("Find more matches"),
+            |stage| at_track(stage, "North Pier") && on_row(stage, &shown(stage)[0]),
+        ),
+        step(
+            "a track from there stays until another one is selected",
+            |stage| {
+                stage.press(SHIFT, Key::F10)?;
+                keep_first(stage)?;
+                stage.choose("matches")
+            },
+            |stage| at_track(stage, &kept(stage)),
+        ),
+        step(
+            "and then goes",
+            |stage| select(stage, "Soft Engine"),
+            |stage| at_track(stage, "Soft Engine"),
+        ),
+        step(
+            "one that was matched before",
+            |stage| {
+                let id = track_id(stage, "North Pier")?;
+                stage.controller.find_matches(Some(&id));
+                Ok(())
+            },
+            |stage| at_track(stage, "North Pier"),
+        ),
+        step(
+            "the tab put away",
+            |stage| {
+                stage.command("panel:mixes");
+                Ok(())
+            },
+            closed,
+        ),
+        step(
+            "does not come back after another selection",
+            |stage| {
+                select(stage, "Tin Roof")?;
+                select(stage, "Soft Engine")?;
+                stage.command("panel:matches");
+                Ok(())
+            },
+            |stage| at_track(stage, "Soft Engine"),
+        ),
+        step(
+            "the tab itself",
+            |stage| {
+                stage.command("panel:mixes");
+                stage.click("Matches")
+            },
+            |stage| at_track(stage, "Soft Engine"),
+        ),
+        step(
+            "four tabs fit the smallest panel",
+            |stage| {
+                queue_twelve(stage);
+                stage.ui().global::<Workspace>().set_inspector_size(1.0);
+                Ok(())
+            },
+            |stage| {
+                tabs_fit(
+                    stage,
+                    290.0,
+                    &["Mixes next", "Matches", "Track details", "Queue, 12 tracks"],
+                )
+            },
+        ),
+        step(
+            "as wide as before",
+            |stage| {
+                stage.picture("OPENLIB_SMOKE_MATCHES_TABS_SCREENSHOT")?;
+                stage.ui().global::<Workspace>().set_inspector_size(0.0);
+                stage.ui().global::<Deck>().invoke_clear_queue();
+                Ok(())
+            },
+            |stage| queued(stage).is_empty(),
+        ),
+        step(
+            "all of it put away",
+            |stage| {
+                stage.command("panel:dismiss");
+                Ok(())
+            },
+            closed,
+        ),
+    ]
+}
+
+fn ways_in() -> Vec<Step> {
+    vec![
         step(
             "a set with empty slots",
             |stage| {
@@ -324,7 +816,7 @@ fn ways_in() -> Vec<Step> {
             |stage| {
                 stage.click("Empty slot 2")?;
                 stage.picture("OPENLIB_SMOKE_SUGGEST_SLOT_SCREENSHOT")?;
-                stage.click("Suggest tracks for")
+                stage.click("Find a match for")
             },
             |stage| {
                 at_slot(stage, "Slot 2 of 6")
@@ -337,14 +829,45 @@ fn ways_in() -> Vec<Step> {
                     && view!(stage)
                         .get_around()
                         .contains("After North Pier, 100 BPM, key 8A")
-                    && view!(stage).get_count().contains("1 without a BPM")
+                    && note(stage).contains(" without a BPM")
                     && on_row(stage, &shown(stage)[0])
             },
         ),
         step(
-            "Escape closes it and gives the keyboard back",
+            "five tabs fit it too",
             |stage| {
-                stage.picture("OPENLIB_SMOKE_SUGGEST_SCREENSHOT")?;
+                queue_twelve(stage);
+                stage.ui().global::<Workspace>().set_inspector_size(1.0);
+                Ok(())
+            },
+            |stage| {
+                tabs_fit(
+                    stage,
+                    330.0,
+                    &[
+                        "Mixes next",
+                        "Matches",
+                        "Track details",
+                        "Queue, 12 tracks",
+                        "Set, ",
+                    ],
+                )
+            },
+        ),
+        step(
+            "wide again",
+            |stage| {
+                stage.picture("OPENLIB_SMOKE_MATCHES_SET_TABS_SCREENSHOT")?;
+                stage.ui().global::<Workspace>().set_inspector_size(0.0);
+                stage.ui().global::<Deck>().invoke_clear_queue();
+                Ok(())
+            },
+            |stage| queued(stage).is_empty(),
+        ),
+        step(
+            "Escape goes back to the slot",
+            |stage| {
+                stage.picture("OPENLIB_SMOKE_MATCHES_SLOT_SCREENSHOT")?;
                 escape(stage)
             },
             |stage| on_slot(stage, "slot 2"),
@@ -384,18 +907,28 @@ fn ways_in() -> Vec<Step> {
             |stage| at_slot(stage, "Slot 2 of 6"),
         ),
         step(
-            "⌘] goes to the next slot",
-            |stage| stage.letter(COMMAND, "]"),
+            "→ goes to the next slot",
+            |stage| stage.press(&[], Key::RightArrow),
             |stage| {
-                at_slot(stage, "Slot 3 of 6") && view!(stage).get_fill_label() == "Replace Tin Roof"
+                at_slot(stage, "Slot 3 of 6")
+                    && view!(stage).get_put_label() == "Replace Tin Roof"
+                    && view!(stage).get_now() == "Tin Roof"
             },
         ),
         step(
-            "⌘[ goes back, twice to the first",
+            "the tab again stays on that slot",
+            |stage| {
+                stage.controller.show_panel("matches");
+                Ok(())
+            },
+            |stage| at_slot(stage, "Slot 3 of 6"),
+        ),
+        step(
+            "← goes back, twice to the first",
             |stage| {
                 stage.picture("OPENLIB_SMOKE_SUGGEST_REPLACE_SCREENSHOT")?;
-                stage.letter(COMMAND, "[")?;
-                stage.letter(COMMAND, "[")
+                stage.press(&[], Key::LeftArrow)?;
+                stage.press(&[], Key::LeftArrow)
             },
             |stage| {
                 at_slot(stage, "Slot 1 of 6")
@@ -479,6 +1012,11 @@ fn rules() -> Vec<Step> {
             },
         ),
         step(
+            "the other options",
+            |stage| stage.click("More options"),
+            |stage| options_open(stage) && voice(&stage.ui()).label.starts_with("Done"),
+        ),
+        step(
             "Reset",
             |stage| stage.click("Reset all rules"),
             |stage| {
@@ -490,23 +1028,19 @@ fn rules() -> Vec<Step> {
         ),
         step(
             "no key rule",
-            |stage| stage.click("Off"),
+            |stage| pick(stage, "Key rule", 2),
             |stage| ready(stage) && view!(stage).get_key_mode() == 2 && fits(stage, "Wrong Key"),
         ),
         step(
-            "a strict one, by the arrows",
-            |stage| {
-                tab_to(stage, "Key rule")?;
-                stage.press(&[], Key::LeftArrow)?;
-                stage.press(&[], Key::LeftArrow)
-            },
+            "a strict one",
+            |stage| pick(stage, "Key rule", 0),
             |stage| ready(stage) && view!(stage).get_key_mode() == 0 && !fits(stage, "Wrong Key"),
         ),
         step(
             "a loose one, without half time",
             |stage| {
-                stage.click("Loose")?;
-                stage.click("Half and double time")
+                pick(stage, "Key rule", 1)?;
+                option(stage, "Half and double time")
             },
             |stage| {
                 ready(stage) && view!(stage).get_key_mode() == 1 && !view!(stage).get_half_double()
@@ -515,8 +1049,8 @@ fn rules() -> Vec<Step> {
         step(
             "rating instead of the plan",
             |stage| {
-                stage.click("Close to the energy plan")?;
-                stage.click("Higher rating")
+                option(stage, "Close to the energy plan")?;
+                option(stage, "Higher rating")
             },
             |stage| {
                 ready(stage)
@@ -527,32 +1061,25 @@ fn rules() -> Vec<Step> {
         ),
         step(
             "preferred genres open",
-            |stage| stage.click("Preferred genres"),
+            |stage| option(stage, "Preferred genres"),
             |stage| find(&stage.ui(), "Disco").is_some(),
         ),
         step(
             "a preferred genre is a reason",
-            |stage| stage.click("Disco"),
+            |stage| option(stage, "Disco"),
             |stage| ready(stage) && reason(stage, "Paper Moon").ends_with("Disco"),
-        ),
-        step(
-            "the filters open",
-            |stage| {
-                stage.click("Preferred genres")?;
-                stage.click("Reset all rules")?;
-                stage.click("Only from, ")
-            },
-            |stage| ready(stage) && find(&stage.ui(), "Only from genres").is_some(),
         ),
         step(
             "only one genre",
             |stage| {
-                stage.click("Only from genres")?;
-                stage.click("Disco")
+                option(stage, "Preferred genres")?;
+                stage.click("Reset all rules")?;
+                option(stage, "Only from genres")?;
+                option(stage, "Disco")
             },
             |stage| {
                 ready(stage)
-                    && view!(stage).get_filter_count() == 1
+                    && view!(stage).get_option_count() == 1
                     && shown(stage) == ["Paper Moon"]
                     && view!(stage).get_loosen().row_count() > 0
             },
@@ -560,7 +1087,7 @@ fn rules() -> Vec<Step> {
         step(
             "nothing fits",
             |stage| {
-                stage.picture("OPENLIB_SMOKE_SUGGEST_FILTERS_SCREENSHOT")?;
+                stage.picture("OPENLIB_SMOKE_MATCHES_OPTIONS_SCREENSHOT")?;
                 view!(stage).set_energy_from("9".into());
                 view!(stage).invoke_typed(true);
                 Ok(())
@@ -568,14 +1095,17 @@ fn rules() -> Vec<Step> {
             |stage| {
                 ready(stage)
                     && shown(stage).is_empty()
-                    && view!(stage)
-                        .get_count()
-                        .starts_with("No track fits these rules.")
+                    && view!(stage).get_count() == "No track fits"
                     && view!(stage).get_loosen().row_count() > 0
             },
         ),
+        step("Escape goes back to the matches", escape, |stage| {
+            ready(stage)
+                && !view!(stage).get_options_open()
+                && voice(&stage.ui()).path.iter().any(|name| name == "Matches")
+        }),
         step(
-            "a loosened rule shows on the left",
+            "a rule is loosened",
             |stage| {
                 stage.picture("OPENLIB_SMOKE_SUGGEST_NONE_SCREENSHOT")?;
                 let labels = view!(stage).get_loosen();
@@ -592,15 +1122,11 @@ fn rules() -> Vec<Step> {
         step(
             "Reset takes the filters away",
             |stage| {
-                stage.click("Only from genres")?;
+                stage.click("More options, 1 set")?;
+                option(stage, "Only from genres")?;
                 stage.click("Reset all rules")
             },
-            |stage| ready(stage) && view!(stage).get_filter_count() == 0 && shown(stage).len() > 4,
-        ),
-        step(
-            "Only from closes",
-            |stage| stage.click("Only from, "),
-            |stage| !view!(stage).get_filters_open(),
+            |stage| ready(stage) && view!(stage).get_option_count() == 0 && shown(stage).len() > 4,
         ),
     ]
 }
@@ -610,12 +1136,15 @@ fn presets() -> Vec<Step> {
     vec![
         step(
             "rules to save",
-            |stage| stage.click("Higher rating"),
+            |stage| {
+                tab_to(stage, "Higher rating")?;
+                stage.letter(&[], " ")
+            },
             |stage| ready(stage) && view!(stage).get_prefer_rating(),
         ),
         step(
             "the presets",
-            |stage| stage.click("Presets, "),
+            |stage| option(stage, "Presets, "),
             move |stage| menu_open(stage),
         ),
         step(
@@ -646,7 +1175,7 @@ fn presets() -> Vec<Step> {
         step(
             "loading it again",
             |stage| {
-                stage.click("Presets, ")?;
+                option(stage, "Presets, ")?;
                 stage.picture("OPENLIB_SMOKE_SUGGEST_PRESETS_SCREENSHOT")?;
                 let ui = stage.ui();
                 let items = ui.global::<Workspace>().get_menu_items();
@@ -662,7 +1191,7 @@ fn presets() -> Vec<Step> {
         step(
             "renaming it",
             |stage| {
-                stage.click("Presets, ")?;
+                option(stage, "Presets, ")?;
                 stage.choose("preset-rename")?;
                 change_form(stage, "Stars first");
                 Ok(())
@@ -672,7 +1201,7 @@ fn presets() -> Vec<Step> {
         step(
             "deleting asks first",
             |stage| {
-                stage.click("Presets, ")?;
+                option(stage, "Presets, ")?;
                 stage.choose("preset-delete")
             },
             |stage| stage.ui().global::<Workspace>().get_form_title() == "Delete preset?",
@@ -693,7 +1222,7 @@ fn presets() -> Vec<Step> {
             "Escape in the menu closes only that",
             |stage| {
                 stage.click("Reset all rules")?;
-                stage.click("Presets, ")?;
+                option(stage, "Presets, ")?;
                 escape(stage)
             },
             move |stage| ready(stage) && !menu_open(stage) && !view!(stage).get_can_reset(),
@@ -703,6 +1232,15 @@ fn presets() -> Vec<Step> {
 
 fn filling() -> Vec<Step> {
     vec![
+        step(
+            "Done",
+            |stage| stage.click("Done, back"),
+            |stage| {
+                ready(stage)
+                    && !view!(stage).get_options_open()
+                    && voice(&stage.ui()).inside("Matches")
+            },
+        ),
         step(
             "Space plays the chosen track",
             |stage| {
@@ -724,9 +1262,15 @@ fn filling() -> Vec<Step> {
         ),
         step(
             "a surprise is only chosen",
-            |stage| stage.click("Surprise me"),
             |stage| {
-                ready(stage) && note(stage).starts_with("Surprise: ") && slots(stage)[1].is_empty()
+                stage.click("More options")?;
+                option(stage, "Surprise me")
+            },
+            |stage| {
+                ready(stage)
+                    && !view!(stage).get_options_open()
+                    && note(stage).starts_with("Surprise: ")
+                    && slots(stage)[1].is_empty()
             },
         ),
         step(
@@ -734,7 +1278,7 @@ fn filling() -> Vec<Step> {
             |stage| {
                 stage.picture("OPENLIB_SMOKE_SUGGEST_SURPRISE_SCREENSHOT")?;
                 keep_first(stage)?;
-                click_row(stage, 0)?;
+                stage.press(&[], Key::Home)?;
                 stage.press(&[], Key::Return)
             },
             |stage| {
@@ -753,7 +1297,7 @@ fn filling() -> Vec<Step> {
             |stage| {
                 at_slot(stage, "Slot 2 of 6")
                     && slots(stage)[1].is_empty()
-                    && note(stage).starts_with("Undone: ")
+                    && note(stage) == "Slot 2 is empty again."
             },
         ),
         step(
@@ -780,14 +1324,31 @@ fn filling() -> Vec<Step> {
             },
         ),
         step(
-            "a double click",
+            "a double click only plays",
             |stage| {
                 stage.picture("OPENLIB_SMOKE_SUGGEST_CHANGED_SCREENSHOT")?;
                 keep_first(stage)?;
                 click_row(stage, 0)?;
                 click_row(stage, 0)
             },
-            |stage| at_slot(stage, "Slot 5 of 6") && slots(stage)[3] == kept(stage),
+            |stage| {
+                stage.ui().global::<Deck>().get_title() == kept(stage)
+                    && stage.ui().global::<Deck>().get_playing()
+                    && at_slot(stage, "Slot 4 of 6")
+                    && slots(stage)[3].is_empty()
+            },
+        ),
+        step(
+            "Pause, and the primary button",
+            |stage| {
+                stage.click("Pause the chosen match")?;
+                stage.click("Fill slot 4")
+            },
+            |stage| {
+                !stage.ui().global::<Deck>().get_playing()
+                    && at_slot(stage, "Slot 5 of 6")
+                    && slots(stage)[3] == kept(stage)
+            },
         ),
         step(
             "a rule of the set is loosened in the set",
@@ -844,7 +1405,7 @@ fn filling() -> Vec<Step> {
                 at_slot(stage, "Slot 5 of 6")
                     && note(stage).ends_with("No slot is empty.")
                     && slots(stage)[4] == kept(stage)
-                    && view!(stage).get_fill_label().starts_with("Replace ")
+                    && view!(stage).get_put_label().starts_with("Replace ")
             },
         ),
         step(
@@ -862,12 +1423,12 @@ fn filling() -> Vec<Step> {
         step(
             "a new slot at the end",
             |stage| {
-                stage.letter(COMMAND, "]")?;
-                stage.letter(COMMAND, "]")
+                stage.click("Slot after")?;
+                stage.click("Slot after")
             },
             |stage| {
                 at_slot(stage, "New slot 7")
-                    && view!(stage).get_fill_label() == "Add as slot 7"
+                    && view!(stage).get_put_label() == "Add as slot 7"
                     && !view!(stage).get_has_after()
             },
         ),
@@ -882,11 +1443,46 @@ fn filling() -> Vec<Step> {
             |stage| at_slot(stage, "Slot 7 of 7") && slots(stage)[6] == kept(stage),
         ),
         step(
-            "Show in library closes the sheet",
+            "another selected row does not leave the slot",
             |stage| {
+                keep_first(stage)?;
                 click_row(stage, 0)?;
                 stage.press(SHIFT, Key::F10)?;
                 stage.choose("show")
+            },
+            |stage| {
+                let state = stage.controller.state().borrow();
+                let selected = state
+                    .cursor
+                    .as_deref()
+                    .and_then(|id| state.catalog.track(id));
+                selected.is_some_and(|track| track["title"] == kept(stage))
+                    && at_slot(stage, "Slot 7 of 7")
+            },
+        ),
+        step(
+            "the selected track instead",
+            |stage| stage.click("Selected track"),
+            |stage| at_track(stage, &kept(stage)) && find(&stage.ui(), "Add to queue").is_some(),
+        ),
+        step(
+            "stays when the tab is left",
+            |stage| {
+                stage.command("panel:mixes");
+                stage.click("Matches")
+            },
+            |stage| at_track(stage, &kept(stage)),
+        ),
+        step(
+            "and the slot comes back",
+            |stage| stage.click("Set slot"),
+            |stage| at_slot(stage, "Slot 7 of 7"),
+        ),
+        step(
+            "the panel put away",
+            |stage| {
+                stage.command("panel:dismiss");
+                Ok(())
             },
             closed,
         ),
@@ -899,8 +1495,11 @@ fn filling() -> Vec<Step> {
             |stage| ready(stage) && !view!(stage).get_can_reset(),
         ),
         step(
-            "closing with the button",
-            |stage| stage.click("Close suggestions"),
+            "closed again",
+            |stage| {
+                stage.command("panel:dismiss");
+                Ok(())
+            },
             closed,
         ),
     ]
@@ -918,27 +1517,23 @@ fn learning() -> Vec<Step> {
     }
     vec![
         step(
-            "Settings has the suggestions",
+            "Settings has the matches",
             |stage| {
                 let ui = stage.ui();
                 ui.global::<Workspace>()
                     .invoke_open_shelf("settings".into());
                 Ok(())
             },
-            |stage| {
-                find(&stage.ui(), "Suggestions, ")
-                    .or(find(&stage.ui(), "Suggestions"))
-                    .is_some()
-            },
+            |stage| find(&stage.ui(), "Matches").is_some(),
         ),
         step(
             "their page",
             |stage| {
                 stage.picture("OPENLIB_SMOKE_SUGGEST_SETTINGS_SCREENSHOT")?;
-                stage.click("Suggestions")
+                stage.click("Matches")
             },
             |stage| {
-                page(stage, "Suggestions")
+                page(stage, "Matches")
                     && find(&stage.ui(), "Learn from my sets").is_some()
                     && learns(stage)["on"] == false
             },
@@ -949,7 +1544,7 @@ fn learning() -> Vec<Step> {
                 stage.picture("OPENLIB_SMOKE_SUGGEST_LEARNING_SCREENSHOT")?;
                 stage.click("Learn from my sets")
             },
-            |stage| page(stage, "Suggestions") && learns(stage)["on"] == true,
+            |stage| page(stage, "Matches") && learns(stage)["on"] == true,
         ),
         step(
             "and by the keyboard",
@@ -962,13 +1557,13 @@ fn learning() -> Vec<Step> {
                 }
                 stage.letter(&[], " ")
             },
-            |stage| page(stage, "Suggestions") && learns(stage)["on"] == false,
+            |stage| page(stage, "Matches") && learns(stage)["on"] == false,
         ),
         step(
             "which stays on the switch",
             |stage| stage.letter(&[], " "),
             |stage| {
-                page(stage, "Suggestions")
+                page(stage, "Matches")
                     && learns(stage)["on"] == true
                     && voice(&stage.ui()).label == "Learn from my sets"
             },
@@ -985,7 +1580,7 @@ fn learning() -> Vec<Step> {
                 stage.click("Forget and start over")
             },
             |stage| {
-                page(stage, "Suggestions")
+                page(stage, "Matches")
                     && learns(stage)["since"].is_string()
                     && learns(stage)["kept"] == 0
                     && slots(stage).len() == 7
@@ -1013,6 +1608,10 @@ fn id_of(stage: &Stage, title: &str) -> Result<Value> {
     let mut tracks = array(&state["tracks"]).iter();
     let track = tracks.find(|track| track["title"] == title);
     Ok(track.context("There is no such track.")?["id"].clone())
+}
+
+fn track_id(stage: &Stage, title: &str) -> Result<String> {
+    Ok(id_of(stage, title)?.as_str().unwrap_or_default().to_owned())
 }
 
 fn open_set(stage: &Stage, name: &str) {
@@ -1098,10 +1697,10 @@ fn refusals() -> Vec<Step> {
             },
         ),
         step(
-            "both change in one step, and ⌘] waits for that",
+            "both change in one step, and → waits for that",
             |stage| {
                 stage.click("Allow repeats and No artist spacing")?;
-                stage.letter(COMMAND, "]")
+                stage.press(&[], Key::RightArrow)
             },
             |stage| {
                 let rules = &stage.saved(PAIR)["rules"];
@@ -1118,7 +1717,6 @@ fn refusals() -> Vec<Step> {
             |stage| {
                 let rules = &stage.saved(PAIR)["rules"];
                 at_slot(stage, "Slot 2 of 2")
-                    && note(stage).starts_with("Undone: ")
                     && shown(stage).is_empty()
                     && rules["noRepeats"] == true
                     && rules["artistSpacing"] == 1
@@ -1162,7 +1760,6 @@ fn refusals() -> Vec<Step> {
                 let payload = json!({"id": id, "changes": changes});
                 stage.backend.run("updatePlaylist", payload)?;
                 stage.controller.refresh();
-                stage.keep(vec![id]);
                 Ok(())
             },
             |stage| ready(stage) && shown(stage) == ["Clear Water"],
@@ -1189,6 +1786,31 @@ fn refusals() -> Vec<Step> {
                 choose_list(stage, "Any")
             },
             |stage| ready(stage) && shown(stage).len() == 60,
+        ),
+        step(
+            "the second page of a slot",
+            |stage| {
+                view!(stage).invoke_viewport(50, 58);
+                Ok(())
+            },
+            |stage| ready(stage) && shown(stage).len() > FAR,
+        ),
+        step(
+            "a track from there stays chosen for the slot",
+            |stage| {
+                choose_far(stage)?;
+                rename(stage, "Far off 02", "Far away 02")
+            },
+            |stage| ready(stage) && fits(stage, "Far away 02") && chosen(stage) == kept(stage),
+        ),
+        step(
+            "the first one again",
+            |stage| {
+                view!(stage).set_cursor(0);
+                view!(stage).invoke_viewport(0, 8);
+                Ok(())
+            },
+            |stage| ready(stage) && view!(stage).get_cursor() == 0,
         ),
         step(
             "a playlist of all of them",
@@ -1235,8 +1857,11 @@ fn refusals() -> Vec<Step> {
         step(
             "a playlist that another copy deleted",
             |stage| {
-                let payload = json!({"id": kept(stage)});
-                stage.backend.run("deletePlaylist", payload)?;
+                let state = stage.backend.run("state", json!({}))?;
+                let mut lists = array(&state["playlists"]).iter();
+                let list = lists.find(|list| list["name"] == LIST);
+                let id = list.context("The playlist is gone.")?["id"].clone();
+                stage.backend.run("deletePlaylist", json!({"id": id}))?;
                 choose_list(stage, LIST)
             },
             |stage| {
@@ -1260,7 +1885,7 @@ fn refusals() -> Vec<Step> {
         ),
         step(
             "and the way to the next slot",
-            |stage| stage.letter(COMMAND, "]"),
+            |stage| stage.click("Slot after"),
             |stage| {
                 gone(stage)
                     && at_slot(stage, "New slot 3")
@@ -1274,12 +1899,14 @@ fn refusals() -> Vec<Step> {
                 let tracks = [id_of(stage, "Tin Roof")?];
                 let payload = json!({"id": id, "op": "insert", "trackIds": tracks});
                 stage.backend.run("editSet", payload)?;
-                stage.click("Reset all rules")
+                stage.click("More options")?;
+                stage.click("Reset all rules")?;
+                stage.click("Done, back")
             },
             |stage| {
                 at_slot(stage, "New slot 4")
                     && view!(stage).get_around().starts_with("After Tin Roof")
-                    && view!(stage).get_fill_label() == "Add as slot 4"
+                    && view!(stage).get_put_label() == "Add as slot 4"
                     && !shown(stage).is_empty()
             },
         ),
@@ -1297,38 +1924,26 @@ fn refusals() -> Vec<Step> {
     ]
 }
 
-/// Two sheets at once, and a set that can take no more.
+/// A plan over the tab, and a set that can take no more.
 fn limits() -> Vec<Step> {
     fn planning(stage: &Stage) -> bool {
         stage.ui().global::<SetPlan>().get_open()
     }
     vec![
         step(
-            "no plan opens over the suggestions",
+            "a plan opens over the tab",
             |stage| {
                 stage.ui().global::<Sets>().invoke_command("fill".into());
-                stage.keep(Vec::new());
                 Ok(())
             },
-            |stage| after_a_while(stage) && !planning(stage) && ready(stage),
+            |stage| planning(stage) && ready(stage),
         ),
-        step(
-            "and none under a plan that came first",
-            |stage| {
-                escape(stage)?;
-                let gate = hold(stage.controller.jobs())?;
-                stage.command("suggest-tracks");
-                stage.ui().global::<Sets>().invoke_command("fill".into());
-                drop(gate);
-                stage.keep(Vec::new());
-                Ok(())
-            },
-            |stage| after_a_while(stage) && planning(stage) && closed(stage) && stage.settled(),
-        ),
+        step("and leaves it as it was", escape, |stage| {
+            !planning(stage) && at_slot(stage, "Slot 2 of 4")
+        }),
         step(
             "a set with no room",
             |stage| {
-                escape(stage)?;
                 let item = json!({"query": "", "trackId": id_of(stage, "North Pier")?});
                 let items = vec![item; openlib::library::MAX_SLOTS];
                 let payload = json!({"name": FULL, "items": items});
@@ -1358,25 +1973,367 @@ fn limits() -> Vec<Step> {
             "the slot before it",
             |stage| {
                 stage.picture("OPENLIB_SMOKE_SUGGEST_FULL_SCREENSHOT")?;
-                stage.letter(COMMAND, "[")
+                stage.press(&[], Key::LeftArrow)
             },
             |stage| at_slot(stage, "Slot 999 of 1000") && view!(stage).get_has_after(),
         ),
         step(
             "and the last again",
-            |stage| stage.letter(COMMAND, "]"),
+            |stage| stage.press(&[], Key::RightArrow),
             |stage| at_slot(stage, "Slot 1000 of 1000") && note(stage) != NO_ROOM,
         ),
         step(
             "with nothing after it",
-            |stage| stage.letter(COMMAND, "]"),
+            |stage| stage.press(&[], Key::RightArrow),
             |stage| at_slot(stage, "Slot 1000 of 1000") && note(stage) == NO_ROOM,
         ),
         step(
             "the full set put away",
             |stage| {
-                stage.click("Close suggestions")?;
                 stage.controller.close_set();
+                Ok(())
+            },
+            // Without the set it is about the selected track again.
+            |stage| {
+                answered(stage)
+                    && !view!(stage).get_in_slot()
+                    && find(&stage.ui(), "Selected track").is_none()
+                    && stage.ui().global::<Sets>().get_open_id().is_empty()
+            },
+        ),
+        step(
+            "the end",
+            |stage| {
+                stage.command("panel:dismiss");
+                Ok(())
+            },
+            closed,
+        ),
+    ]
+}
+
+/// Goes to a slot, counted from 1, as from elsewhere.
+fn go_to(stage: &Stage, slot: usize) -> Result<()> {
+    let set = stage.saved(LATE);
+    let slot = array(&set["slots"]).get(slot - 1);
+    let id = string(slot.context("There is no such slot.")?, "id").to_owned();
+    stage.controller.open_suggestions(Some(&id));
+    Ok(())
+}
+
+fn set_command(stage: &Stage, command: &str) -> Result<()> {
+    stage.ui().global::<Sets>().invoke_command(command.into());
+    Ok(())
+}
+
+/// Puts the first match in, and leaves before the library can answer.
+fn put_first(stage: &Stage) -> Result<()> {
+    keep_first(stage)?;
+    view!(stage).invoke_put(0);
+    Ok(())
+}
+
+/// Whether the slot, counted from 1, holds the kept track, and is empty otherwise.
+fn holds(stage: &Stage, slot: usize, kept_one: bool) -> bool {
+    let title = if kept_one { kept(stage) } else { String::new() };
+    slots_of(stage, LATE).get(slot - 1) == Some(&title)
+}
+
+/// Saves that end after the tab went on, and undo from wherever it is.
+fn late() -> Vec<Step> {
+    let gate: Rc<RefCell<Option<Sender<()>>>> = Rc::default();
+    let (held, release) = (gate.clone(), gate);
+    let (released, undone) = (Cell::new(false), Cell::new(false));
+    vec![
+        step(
+            "a set for late answers",
+            |stage| {
+                let items = [
+                    id_of(stage, "North Pier")?,
+                    Value::Null,
+                    id_of(stage, "Tin Roof")?,
+                    Value::Null,
+                    Value::Null,
+                ];
+                let items = items.map(|id| json!({"query": "", "trackId": id}));
+                let set = json!({"name": LATE, "items": items});
+                stage.backend.run("createSetFromMatches", set)?;
+                open_set(stage, LATE);
+                Ok(())
+            },
+            |stage| stage.settled() && stage.ui().global::<Sets>().get_name() == LATE,
+        ),
+        step(
+            "its first empty slot",
+            |stage| go_to(stage, 2),
+            |stage| at_slot(stage, "Slot 2 of 5"),
+        ),
+        step(
+            "a fill does not take the tab from a track",
+            |stage| {
+                put_first(stage)?;
+                let id = track_id(stage, "Tin Roof")?;
+                stage.controller.find_matches(Some(&id));
+                Ok(())
+            },
+            |stage| ready(stage) && at_track(stage, "Tin Roof") && holds(stage, 2, true),
+        ),
+        step(
+            "nor does its undo",
+            |stage| set_command(stage, "undo"),
+            |stage| ready(stage) && at_track(stage, "Tin Roof") && holds(stage, 2, false),
+        ),
+        step(
+            "the slot, with another selection meanwhile",
+            |stage| {
+                go_to(stage, 2)?;
+                select(stage, "Clear Water")?;
+                select(stage, "Soft Engine")
+            },
+            |stage| at_slot(stage, "Slot 2 of 5"),
+        ),
+        step(
+            "takes the pin away too",
+            |stage| {
+                view!(stage).invoke_command("track".into());
+                Ok(())
+            },
+            |stage| at_track(stage, "Soft Engine"),
+        ),
+        step(
+            "that slot again",
+            |stage| go_to(stage, 2),
+            |stage| at_slot(stage, "Slot 2 of 5"),
+        ),
+        step(
+            "a fill does not take the tab from a slot chosen elsewhere",
+            |stage| {
+                put_first(stage)?;
+                go_to(stage, 5)
+            },
+            |stage| at_slot(stage, "Slot 5 of 5") && holds(stage, 2, true),
+        ),
+        step(
+            "the slot between",
+            |stage| go_to(stage, 4),
+            |stage| at_slot(stage, "Slot 4 of 5"),
+        ),
+        step(
+            "a first save does not end a second one",
+            |stage| {
+                put_first(stage)?;
+                view!(stage).invoke_command("track".into());
+                view!(stage).invoke_command("slot".into());
+                view!(stage).invoke_put(1);
+                Ok(())
+            },
+            // The second was for the slot as it was before the first.
+            |stage| {
+                at_slot(stage, "Slot 4 of 5")
+                    && holds(stage, 4, true)
+                    && !note(stage).contains(" is in slot ")
+                    && stage.notice().is_empty()
+            },
+        ),
+        step(
+            "undo of the first",
+            |stage| set_command(stage, "undo"),
+            |stage| at_slot(stage, "Slot 4 of 5") && holds(stage, 4, false),
+        ),
+        step(
+            "a fill on its way when the tab is left",
+            move |stage| {
+                held.replace(Some(hold(stage.controller.jobs())?));
+                put_first(stage)?;
+                stage.command("panel:queue");
+                Ok(())
+            },
+            move |stage| {
+                // The library only answers once the tab is gone.
+                if closed(stage) && !released.replace(true) {
+                    release.take();
+                }
+                released.get() && stage.settled() && holds(stage, 4, true)
+            },
+        ),
+        step(
+            "does not move it when it is back",
+            |stage| {
+                stage.command("panel:matches");
+                Ok(())
+            },
+            |stage| at_slot(stage, "Slot 4 of 5"),
+        ),
+        step(
+            "another slot",
+            |stage| go_to(stage, 1),
+            |stage| at_slot(stage, "Slot 1 of 5"),
+        ),
+        step(
+            "undo goes back to the slot that was filled then",
+            |stage| set_command(stage, "undo"),
+            |stage| {
+                at_slot(stage, "Slot 4 of 5")
+                    && holds(stage, 4, false)
+                    && note(stage) == "Slot 4 is empty again."
+            },
+        ),
+        step(
+            "done again",
+            |stage| set_command(stage, "redo"),
+            |stage| at_slot(stage, "Slot 4 of 5") && holds(stage, 4, true),
+        ),
+        step(
+            "from another slot",
+            |stage| go_to(stage, 1),
+            |stage| at_slot(stage, "Slot 1 of 5"),
+        ),
+        step(
+            "the tab left once more",
+            |stage| {
+                stage.command("panel:queue");
+                Ok(())
+            },
+            closed,
+        ),
+        step(
+            "and back",
+            |stage| {
+                stage.command("panel:matches");
+                Ok(())
+            },
+            |stage| at_slot(stage, "Slot 1 of 5"),
+        ),
+        step(
+            "undone again it goes back once more",
+            |stage| set_command(stage, "undo"),
+            |stage| at_slot(stage, "Slot 4 of 5") && holds(stage, 4, false),
+        ),
+        step(
+            "done once more",
+            |stage| {
+                set_command(stage, "redo")?;
+                go_to(stage, 1)
+            },
+            |stage| at_slot(stage, "Slot 1 of 5") && holds(stage, 4, true),
+        ),
+        step(
+            "undone while the tab is away",
+            |stage| {
+                stage.command("panel:queue");
+                Ok(())
+            },
+            move |stage| {
+                if closed(stage) && !undone.replace(true) {
+                    let _ = set_command(stage, "undo");
+                }
+                undone.get() && stage.settled() && holds(stage, 4, false)
+            },
+        ),
+        step(
+            "it stays where it was",
+            |stage| {
+                stage.command("panel:matches");
+                Ok(())
+            },
+            |stage| at_slot(stage, "Slot 1 of 5"),
+        ),
+    ]
+}
+
+/// From the list into the set, and what the library is watched for with a plan beside the tab.
+fn among_the_set() -> Vec<Step> {
+    fn planning(stage: &Stage) -> bool {
+        stage.ui().global::<SetPlan>().get_open()
+    }
+    vec![
+        step(
+            "A adds the chosen match to the set",
+            |stage| {
+                stage.controller.take_keyboard();
+                stage.keep(vec![chosen(stage)]);
+                click_row(stage, view!(stage).get_cursor() as usize)?;
+                stage.letter(&[], "a")
+            },
+            |stage| {
+                at_slot(stage, "Slot 1 of 5")
+                    && slots_of(stage, LATE).contains(&kept(stage))
+                    // It is in the set now, and so no longer among the matches.
+                    && !fits(stage, &kept(stage))
+            },
+        ),
+        step(
+            "a match dragged over the Set tab",
+            |stage| {
+                keep_first(stage)?;
+                let row = view!(stage).get_rows().row_data(0).unwrap_or_default();
+                stage.grab(stage.at(&row.spoken, (0.5, 0.5))?)?;
+                let tab = stage.at("Set, ", (0.5, 0.5))?;
+                stage.point(tab)?;
+                stage.point(LogicalPosition::new(tab.x + 1.0, tab.y))
+            },
+            |stage| {
+                stage.ui().global::<Sets>().get_shown() && find(&stage.ui(), "Empty slot").is_some()
+            },
+        ),
+        step(
+            "drops into an empty slot",
+            |stage| stage.release(stage.at("Empty slot", (0.5, 0.65))?),
+            |stage| stage.settled() && slots_of(stage, LATE).contains(&kept(stage)),
+        ),
+        step(
+            "a playlist for the tab and a plan",
+            |stage| {
+                let list = json!({"name": LIST, "trackIds": [id_of(stage, "Clear Water")?]});
+                stage.backend.run("createPlaylist", list)?;
+                stage.controller.refresh();
+                go_to(stage, 1)
+            },
+            |stage| {
+                let mut lists = view!(stage).get_playlists().iter().collect::<Vec<_>>();
+                lists.retain(|list| list == LIST);
+                at_slot(stage, "Slot 1 of 5") && !lists.is_empty()
+            },
+        ),
+        step(
+            "the tab chooses from it",
+            |stage| choose_list(stage, LIST),
+            |stage| ready(stage) && stage.controller.suggest_playlist().is_some(),
+        ),
+        step(
+            "and so does the plan",
+            |stage| set_command(stage, "fill"),
+            |stage| planning(stage) && ready(stage) && stage.controller.plan_playlist().is_some(),
+        ),
+        step(
+            "without the tab only the plan's playlist counts",
+            |stage| {
+                stage.controller.show_panel("dismiss");
+                Ok(())
+            },
+            |stage| planning(stage) && closed(stage) && stage.controller.suggest_watched(),
+        ),
+        step(
+            "the tab beside the plan again",
+            |stage| {
+                stage.controller.show_panel("matches");
+                Ok(())
+            },
+            |stage| planning(stage) && ready(stage),
+        ),
+        step("without the plan only the tab's", escape, |stage| {
+            !planning(stage) && ready(stage) && stage.controller.suggest_watched()
+        }),
+        step(
+            "any playlist",
+            |stage| choose_list(stage, "Any"),
+            |stage| ready(stage) && stage.controller.suggest_playlist().is_none(),
+        ),
+        step(
+            "all of that put away",
+            |stage| {
+                stage.controller.close_set();
+                stage.command("panel:dismiss");
                 Ok(())
             },
             |stage| closed(stage) && stage.ui().global::<Sets>().get_open_id().is_empty(),

@@ -138,13 +138,15 @@ impl Mixes {
 
 impl Controller {
     /// The loaded deck track, or the cursor track when nothing is loaded.
-    fn mix_reference(&self) -> Option<String> {
+    pub(super) fn mix_reference(&self) -> Option<String> {
         self.playback()
             .and_then(|playback| playback.loaded_track_id())
             .or_else(|| self.state().borrow().cursor.clone())
     }
 
+    /// The selection, the loaded track or the library may be different.
     pub(super) fn refresh_mixes(&self) {
+        self.follow_selection();
         let Some(ui) = self.ui() else { return };
         let reference = self.mix_reference();
         let state = self.state().borrow();
@@ -216,9 +218,10 @@ impl Controller {
             .cloned()
             .context("Track no longer exists.")?;
         match action {
-            "show" => {
-                self.close_suggestions();
-                self.reveal_track(id);
+            "show" => self.reveal_track(id),
+            "matches" => {
+                self.take_keyboard();
+                self.find_matches(Some(id));
             }
             "add-to-set" => self.add_to_set(vec![id.to_owned()]),
             "add-to-playlist" => self.add_to_playlist_form(&[id.to_owned()])?,

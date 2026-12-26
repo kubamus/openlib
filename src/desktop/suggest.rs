@@ -1,27 +1,27 @@
-//! The Suggestions sheet: which of the user's tracks fit a slot of the open set, and why.
-//! See `ui/suggest.slint`.
+//! The Matches tab: which of the user's tracks go after a track, or fit a slot of the open set,
+//! and why. See `ui/suggest.slint`.
 //!
-//! What shows is always one answer of the library, with the slot and the revision it was for. A
-//! changed rule asks again and the old rows stay until the new ones are here.
+//! What shows is always one answer of the library, with the place it was for. A changed rule or
+//! another selected track asks again, and the old rows stay until the new ones are here.
 
 mod words;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, RefCell, RefMut},
     collections::{HashMap, HashSet},
     rc::Rc,
     time::Duration,
 };
 
 use anyhow::Result;
-use openlib::{PlaylistGone, library::MAX_SLOTS};
+use openlib::{library::MAX_SLOTS, wheel_position};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, Timer, TimerMode, VecModel};
 
 use super::{
-    Deck, MainWindow, SpectrogramState, Suggest as View, SuggestList, SuggestLoosen, SuggestRow,
-    TableLayout, TagOption, Workspace,
-    suggest_options::{BPM_MODES, CUSTOM, KEYS, List, SuggestOptions, Typed, accepted_keys},
+    Deck, Focus, MainWindow, Sets as SetsView, Suggest as View, SuggestList, SuggestLoosen,
+    SuggestRow, TagOption,
+    suggest_options::{CUSTOM, KEYS, List, SuggestOptions, Typed, accepted_keys},
     workspace::{Controller, array, fold, model, refill, string},
 };
 use words::Loosen;
@@ -29,6 +29,8 @@ use words::Loosen;
 /// Rows asked for at once, and how close to the end the view comes before there are more.
 const PAGE: usize = 60;
 const AHEAD: usize = 20;
+/// The library gives no more at once.
+const MOST_ROWS: usize = 200;
 /// Rows whose covers are kept ready, from the first one in view.
 const ROWS_WITH_COVERS: usize = 16;
 /// Between a changed rule, or a typed letter, and asking.
@@ -47,7 +49,9 @@ const LISTS: [(List, &str, &str); 4] = [
 
 #[derive(Default)]
 pub(super) struct Suggestions {
+    /// Only while the tab shows.
     open: RefCell<Option<Sheet>>,
+    aim: RefCell<Aim>,
     rows: Rc<VecModel<SuggestRow>>,
     lists: [Rc<VecModel<TagOption>>; 4],
     /// The newest question, so a late answer does not cover a newer one.
@@ -57,6 +61,8 @@ pub(super) struct Suggestions {
     again: Cell<bool>,
     surprise: Cell<bool>,
     more: Cell<bool>,
+    /// The newest edit from here, so one the tab has moved on from no longer moves it.
+    edits: Cell<u64>,
     pause: Timer,
     slow: Timer,
     /// The preset used last, for as long as the app runs.
@@ -66,9 +72,35 @@ pub(super) struct Suggestions {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Place {
+    /// There is no track to match.
+    Nothing,
+    /// What goes after this track.
+    Track(String),
     Slot(String),
     /// A new slot at the end.
     New,
+}
+
+impl Place {
+    fn in_set(&self) -> bool {
+        matches!(self, Place::Slot(_) | Place::New)
+    }
+}
+
+/// What the tab is about, also while it does not show.
+#[derive(Default)]
+struct Aim {
+    /// The open set when this was decided. With another one it starts anew.
+    set: Option<String>,
+    in_slot: bool,
+    /// The slot that showed last.
+    slot: Option<Place>,
+    /// A track to match in place of the selected one, and what was selected then. It counts
+    /// until the selection changes.
+    pinned: Option<(String, Option<String>)>,
+    /// Slots of the set that were empty or new until they were filled from here, and whether
+    /// they still are filled.
+    filled: Vec<(String, bool)>,
 }
 
 /// The library's answer, without its rows, and the rows loaded so far.
@@ -79,16 +111,7 @@ struct Shown {
     loosen: Vec<Loosen>,
 }
 
-/// An edit made here, for ⌘Z.
-struct Step {
-    before: Value,
-    after: Value,
-    /// Where the sheet was.
-    place: Place,
-}
-
 struct Sheet {
-    set: String,
     /// What is asked about. What shows is in `shown`.
     place: Place,
     options: SuggestOptions,
@@ -99,8 +122,8 @@ struct Sheet {
     presets: Vec<Value>,
     genres: Vec<String>,
     shown: Option<Shown>,
-    steps: Vec<Step>,
-    saving: bool,
+    /// The edit that is on its way, and decides where the tab goes.
+    saving: Option<u64>,
     /// The last surprise, so the next one is another.
     surprise: Option<String>,
     /// Goes with the next answer.
@@ -142,7 +165,6 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
     let view = ui.global::<View>();
     let sheet = controller.suggestions();
     view.set_rows(sheet.rows.clone().into());
-    view.set_bpm_modes(model(BPM_MODES.map(Into::into).to_vec()));
     let this = controller.clone();
     view.on_choose(move |name, value| this.choose_rule(&name, value));
     let this = controller.clone();
@@ -156,18 +178,34 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
         this.ask_soon(if finished { Duration::ZERO } else { TYPING });
     });
     let this = controller.clone();
-    view.on_reset(move || this.use_options(SuggestOptions::default(), false));
+    view.on_reset(move || this.use_options(SuggestOptions::default()));
     let this = controller.clone();
     view.on_command(move |command| match command.as_str() {
-        "close" => this.close_suggestions(),
+        "track" => this.match_slots(false),
+        "slot" => this.match_slots(true),
+        "analyze" => this.analyze_match(),
         "presets" => this.preset_menu(),
         "surprise" => {
+            // It is among the matches, and so is the keyboard.
+            if let Some(ui) = this.ui() {
+                ui.global::<View>().set_wants_keys(true);
+                ui.global::<View>().set_options_open(false);
+            }
             this.suggestions().surprise.set(true);
             this.ask_soon(Duration::ZERO);
         }
-        "undo" => this.undo_suggestion(),
         _ => {}
     });
+    let this = controller.clone();
+    view.on_showing(move |showing| {
+        if showing {
+            this.start_matches();
+        } else {
+            this.stop_matches();
+        }
+    });
+    let this = controller.clone();
+    view.on_escape(move |here| this.leave_matches(here));
     let this = controller.clone();
     view.on_go(move |forward| this.go_to_slot(forward));
     let this = controller.clone();
@@ -241,11 +279,53 @@ fn usual_place(slots: &[Value], is_target: impl Fn(&str) -> bool) -> (Place, Opt
     }
 }
 
+/// Of the slots filled from here, one that this set no longer has filled, and its index if there
+/// still is such a slot. A step that can be done again keeps its slot.
+fn emptied(filled: &mut Vec<(String, bool)>, set: &Value) -> Option<(String, Option<usize>)> {
+    let slots = array(&set["slots"]);
+    let mut back = None;
+    for (id, full) in filled.iter_mut() {
+        let at = slots.iter().position(|slot| slot["id"] == id.as_str());
+        let holds = at.is_some_and(|at| !slots[at]["trackId"].is_null());
+        if std::mem::replace(full, holds) && !holds {
+            back = back.or_else(|| Some((id.clone(), at)));
+        }
+    }
+    if set["redo"].is_null() {
+        filled.retain(|(_, full)| *full);
+    }
+    back
+}
+
+/// What asks for the rows after those that are loaded.
+fn next_rows(place: &Place, answer: &Value, loaded: usize) -> Value {
+    let mut payload = json!({
+        "options": answer["options"], "limit": MOST_ROWS, "offset": loaded,
+    });
+    if place.in_set() {
+        payload["expectedRevision"] = answer["revision"].clone();
+    }
+    if *place == Place::New {
+        payload["at"] = answer["at"].clone();
+    }
+    payload
+}
+
+/// The rows of this answer that are not loaded yet.
+fn new_rows(loaded: &[Value], answer: &Value) -> Vec<Value> {
+    let known: HashSet<_> = loaded.iter().map(|row| string(row, "trackId")).collect();
+    let rows = array(&answer["rows"]).iter();
+    rows.filter(|row| !known.contains(string(row, "trackId")))
+        .cloned()
+        .collect()
+}
+
 /// The place before or after this one, if there is any.
 fn beside(slots: &[Value], place: &Place, forward: bool) -> Option<Place> {
     let at = match place {
         Place::Slot(id) => slots.iter().position(|slot| slot["id"] == id.as_str())?,
         Place::New => slots.len(),
+        Place::Nothing | Place::Track(_) => return None,
     };
     let to = if forward { at + 1 } else { at.checked_sub(1)? };
     match slots.get(to) {
@@ -266,24 +346,160 @@ impl Controller {
         !sheet.waiting.get() && !sheet.more.get() && !sheet.pause.running()
     }
 
-    /// Opens the sheet for a slot of the open set. Without one: the target, or the first empty
-    /// slot, or a new one at the end.
+    /// What the library is watched for is what the tab or a plan shows, for the smoke test.
+    #[cfg(debug_assertions)]
+    pub(super) fn suggest_watched(&self) -> bool {
+        self.sets().watches(&self.playlists_in_use())
+    }
+
+    /// Opens the tab for a slot of the open set, with the keyboard on the matches. Without one:
+    /// the target, or the first empty slot, or a new one at the end.
     pub(super) fn open_suggestions(&self, slot: Option<&str>) {
-        let Some(set) = self.sets().open_set() else {
+        if self.sets().open_id().is_none() {
             return;
+        }
+        self.keep_place();
+        let mut aim = self.aim();
+        aim.in_slot = true;
+        aim.slot = slot.map(|slot| Place::Slot(slot.to_owned()));
+        drop(aim);
+        self.take_keyboard();
+        self.show_panel("matches");
+    }
+
+    /// Opens the tab for this track, or for the selected one.
+    pub(super) fn find_matches(&self, track: Option<&str>) {
+        let selected = self.state().borrow().cursor.clone();
+        self.keep_place();
+        let mut aim = self.aim();
+        aim.in_slot = false;
+        aim.pinned = track.map(|track| (track.to_owned(), selected));
+        drop(aim);
+        self.show_panel("matches");
+    }
+
+    /// The matches get the keyboard once they are there.
+    pub(super) fn take_keyboard(&self) {
+        if let Some(ui) = self.ui() {
+            ui.global::<View>().set_wants_keys(true);
+        }
+    }
+
+    /// What the tab is about, for the set that is open now.
+    fn aim(&self) -> RefMut<'_, Aim> {
+        let set = self.sets().open_id();
+        let mut aim = self.suggestions().aim.borrow_mut();
+        if aim.set != set {
+            *aim = Aim {
+                in_slot: set.is_some(),
+                set,
+                slot: None,
+                pinned: aim.pinned.take(),
+                filled: Vec::new(),
+            };
+        }
+        aim
+    }
+
+    /// Remembers the slot that shows for when the tab comes back to the set.
+    fn keep_place(&self) {
+        let place = self.suggestions().with(|open| open.place.clone());
+        let mut aim = self.aim();
+        if let Some(place) = place.filter(|place| place.in_set() && aim.in_slot) {
+            aim.slot = Some(place);
+        }
+    }
+
+    /// The track or slot to match, and what to say about it.
+    fn aimed(&self) -> (Place, Option<&'static str>) {
+        let aim = self.aim();
+        if aim.in_slot {
+            let set = self.sets().open_set().unwrap_or_default();
+            let slots = array(&set["slots"]);
+            let kept = aim.slot.clone().filter(|place| match place {
+                Place::Slot(id) => words::has_slot(&set, id),
+                _ => slots.len() < MAX_SLOTS,
+            });
+            return kept.map_or_else(
+                || usual_place(slots, |id| self.sets().is_target(id)),
+                |place| (place, None),
+            );
+        }
+        let state = self.state().borrow();
+        let pinned = aim.pinned.as_ref().map(|(track, _)| track.clone());
+        let loaded = || {
+            self.playback()
+                .and_then(|playback| playback.loaded_track_id())
         };
-        let (place, note) = slot.map_or_else(
-            || usual_place(array(&set["slots"]), |id| self.sets().is_target(id)),
-            |slot| (Place::Slot(slot.to_owned()), None),
-        );
-        let id = string(&set, "id").to_owned();
+        let track = [pinned, state.cursor.clone()]
+            .into_iter()
+            .flatten()
+            .chain(loaded())
+            .find(|id| state.catalog.track(id).is_some());
+        (track.map_or(Place::Nothing, Place::Track), None)
+    }
+
+    /// The tab is about to show, or something else is to be matched in it.
+    pub(super) fn aim_matches(&self) {
+        // What is being saved no longer decides where the tab goes.
+        self.finish_edit();
+        let (place, note) = self.aimed();
+        let known = self.suggestions().with(|open| {
+            open.place = place.clone();
+            open.note = note.map(Into::into);
+        });
+        if let Some(ui) = self.ui() {
+            ui.global::<View>().set_options_open(false);
+            if known.is_none() {
+                self.clear_answer(&ui.global::<View>());
+            }
+        }
+        if known.is_some() {
+            self.suggest_note("", false);
+            self.ask_soon(Duration::ZERO);
+        } else {
+            self.render_unanswered(&place);
+        }
+    }
+
+    fn match_slots(&self, in_slot: bool) {
+        self.keep_place();
+        self.aim().in_slot = in_slot;
+        self.aim_matches();
+    }
+
+    /// The selection moved on, or the track that is matched is gone. A pinned track goes with
+    /// the first other selection, also while the tab does not show it.
+    pub(super) fn follow_selection(&self) {
+        let cursor = self.state().borrow().cursor.clone();
+        self.aim().pinned.take_if(|(_, at)| *at != cursor);
+        let about = self.suggestions().with(|open| open.place.clone());
+        if about.is_some_and(|place| !place.in_set()) {
+            let (place, _) = self.aimed();
+            let moved = self.suggestions().with(|open| {
+                let before = std::mem::replace(&mut open.place, place);
+                before != open.place
+            });
+            if moved == Some(true) {
+                self.suggest_note("", false);
+                self.ask_soon(PAUSE);
+            }
+        }
+    }
+
+    /// The tab shows.
+    fn start_matches(&self) {
+        if self.suggesting() {
+            return;
+        }
         let request = self.suggestions().request();
+        self.aim_matches();
         let this = self.clone();
         let queued = self.jobs().submit(
             |backend| backend.run("suggestPresets", json!({})),
             move |result| match result {
                 Ok(presets) if this.suggestions().asked.get() == request => {
-                    this.show_suggestions(id, place, note, &presets);
+                    this.begin_matches(&presets);
                 }
                 Ok(_) => {}
                 Err(error) => this.notice(&format!("{error:#}"), true),
@@ -294,32 +510,15 @@ impl Controller {
         }
     }
 
-    fn show_suggestions(
-        &self,
-        set: String,
-        place: Place,
-        note: Option<&'static str>,
-        presets: &Value,
-    ) {
+    fn begin_matches(&self, presets: &Value) {
         let Some(ui) = self.ui() else { return };
-        // Something else has come up since it was asked for.
-        if self.sets().open_id().as_ref() != Some(&set)
-            || !ui.global::<Workspace>().get_form_title().is_empty()
-            || ui.global::<TableLayout>().get_editor_open()
-            || ui.global::<SpectrogramState>().get_open()
-            || ui.global::<super::Curves>().get_open()
-            || self.planning()
-        {
-            return;
-        }
         let view = ui.global::<View>();
         let options = SuggestOptions::from_json(&presets["last"]);
         let genres = genres(&self.state().borrow().catalog.tracks);
+        let (place, note) = self.aimed();
         view.set_open_list(-1);
-        view.set_filters_open(options.filter_count() > 0);
         let sheet = self.suggestions();
         sheet.open.replace(Some(Sheet {
-            set,
             place,
             custom: options.bpm_mode() == CUSTOM,
             remembered: options.to_json(),
@@ -327,19 +526,13 @@ impl Controller {
             presets: array(&presets["presets"]).to_vec(),
             genres,
             shown: None,
-            steps: Vec::new(),
-            saving: false,
+            saving: None,
             surprise: None,
             note: note.map(Into::into),
             playlists: Vec::new(),
         }));
         sheet.surprise.set(false);
-        self.clear_answer(&view);
-        view.set_title("Suggestions".into());
-        view.set_no_energy("".into());
-        view.set_saving(false);
         self.render_rules();
-        view.set_open(true);
         self.watch_library();
         self.ask_now();
     }
@@ -349,26 +542,31 @@ impl Controller {
         self.suggestions().rows.set_vec(Vec::new());
         view.set_cursor(0);
         view.set_loosen(model(Vec::new()));
+        view.set_before(Default::default());
+        view.set_after(Default::default());
         for clear in [
-            View::set_before,
-            View::set_before_key,
-            View::set_after,
-            View::set_after_key,
+            View::set_title,
             View::set_plan,
+            View::set_now,
             View::set_around,
+            View::set_no_energy,
             View::set_count,
             View::set_message,
             View::set_keys,
         ] {
             clear(view, "".into());
         }
-        view.set_fill_label("Fill slot".into());
+        view.set_has_before(false);
+        view.set_has_after(false);
+        view.set_saving(false);
         view.set_note("".into());
         view.set_note_is_error(false);
     }
 
-    pub(super) fn close_suggestions(&self) {
+    /// The tab no longer shows.
+    fn stop_matches(&self) {
         let sheet = self.suggestions();
+        sheet.request();
         if sheet.open.borrow().is_none() {
             return;
         }
@@ -377,16 +575,58 @@ impl Controller {
             self.read_typed();
         }
         self.remember_options();
+        self.keep_place();
         sheet.pause.stop();
-        sheet.slow.stop();
-        sheet.request();
+        self.stop_slow();
         sheet.again.set(false);
         sheet.open.replace(None);
         sheet.rows.set_vec(Vec::new());
+        self.watch_playlist();
         if let Some(ui) = self.ui() {
-            ui.global::<View>().set_slow(false);
-            ui.global::<View>().set_open(false);
-            ui.invoke_return_focus();
+            let view = ui.global::<View>();
+            view.set_options_open(false);
+            view.set_wants_keys(false);
+        }
+    }
+
+    /// Escape, and whether the keyboard is in the panel. False when it has nothing to do here.
+    fn leave_matches(&self, here: bool) -> bool {
+        let Some(ui) = self.ui() else { return false };
+        let view = ui.global::<View>();
+        if view.get_options_open() {
+            view.set_wants_keys(here);
+            view.set_options_open(false);
+            return true;
+        }
+        if !here || !view.get_in_slot() {
+            return false;
+        }
+        // Back to the slot it was opened from.
+        let place = self.suggestions().with(|open| open.place.clone());
+        let sets = ui.global::<SetsView>();
+        let index = match place {
+            Some(Place::Slot(id)) => self.sets().slot(&id).map(|(index, _)| index),
+            _ => self.sets().slot_count().checked_sub(1),
+        };
+        if let Some(index) = index {
+            sets.set_cursor(index as i32);
+        }
+        sets.set_wants_keys(true);
+        self.show_panel("set");
+        true
+    }
+
+    /// The command of the empty state, for the track it names. Nothing happens once another one
+    /// is about to take its place.
+    fn analyze_match(&self) {
+        let place = self.suggestions().with(|open| {
+            let shown = open.shown.as_ref()?;
+            (shown.place == open.place).then(|| shown.place.clone())
+        });
+        if let Some(Some(Place::Track(id))) = place
+            && let Err(error) = self.ask_analysis(vec![id])
+        {
+            self.notice(&format!("{error:#}"), true);
         }
     }
 
@@ -402,9 +642,10 @@ impl Controller {
 
     /// The library is not what the suggestions were made from.
     pub(super) fn suggest_library_changed(&self) {
+        self.follow_selection();
         let ask = self.suggestions().with(|open| {
             open.genres = genres(&self.state().borrow().catalog.tracks);
-            !open.saving
+            open.saving.is_none()
         });
         if ask == Some(true) {
             self.ask_soon(PAUSE);
@@ -414,18 +655,37 @@ impl Controller {
     /// The open set was drawn anew: another edit, a refresh, or it was closed.
     pub(super) fn suggest_set_changed(&self) {
         let sheet = self.suggestions();
+        if self.sets().open_id() != sheet.aim.borrow().set {
+            // Another set, or none.
+            drop(self.aim());
+            if self.suggesting() {
+                self.aim_matches();
+                if let Some(ui) = self.ui() {
+                    ui.global::<Focus>().invoke_settle();
+                }
+            }
+            return;
+        }
         let now = self.sets().open_set().unwrap_or_default();
+        let back = emptied(&mut self.aim().filled, &now);
         let stale = sheet.with(|open| {
-            if now["id"] != open.set.as_str() {
-                return None;
+            if !open.place.in_set() {
+                return false;
+            }
+            // An undo that empties a slot filled from here goes back to it.
+            if let Some((id, slot)) = back {
+                open.place = slot.map_or(Place::New, |_| Place::Slot(id));
+                open.note = Some(match slot {
+                    Some(slot) => format!("Slot {} is empty again.", slot + 1),
+                    None => "The new slot is gone again.".into(),
+                });
+                return true;
             }
             let changed = open.shown.is_some() && open.revision() != now["revision"];
-            Some(changed && !open.saving && !sheet.waiting.get())
+            changed && open.saving.is_none() && !sheet.waiting.get()
         });
-        match stale {
-            Some(None) => self.close_suggestions(),
-            Some(Some(true)) => self.ask_soon(Duration::ZERO),
-            _ => {}
+        if stale == Some(true) {
+            self.ask_soon(Duration::ZERO);
         }
     }
 
@@ -449,6 +709,7 @@ impl Controller {
             return;
         }
         let request = sheet.request();
+        self.keep_place();
         self.read_typed();
         self.watch_playlist();
         if sheet.waiting.replace(true) {
@@ -457,21 +718,23 @@ impl Controller {
         }
         self.remember_options();
         let surprise = sheet.surprise.take();
-        let Some((set, place, payload)) = sheet.with(|open| {
+        let Some((place, mut payload)) = sheet.with(|open| {
             let mut payload = json!({
                 "options": open.options.to_json(), "limit": PAGE, "surprise": surprise,
             });
-            match &open.place {
-                Place::Slot(id) => payload["slotId"] = json!(id),
-                Place::New => payload["at"] = json!("end"),
-            }
             if surprise && let Some(last) = &open.surprise {
                 payload["notTrackId"] = json!(last);
             }
-            (open.set.clone(), open.place.clone(), payload)
+            (open.place.clone(), payload)
         }) else {
             return;
         };
+        payload["keepTrackId"] = json!(self.chosen_match(&place));
+        if self.nothing_to_ask(&place) {
+            sheet.waiting.set(false);
+            self.stop_slow();
+            return self.show_unanswered("");
+        }
         let this = self.clone();
         sheet.slow.start(TimerMode::SingleShot, SLOW, move || {
             // Slint still fires a timer that was stopped in the same round.
@@ -480,24 +743,130 @@ impl Controller {
                 ui.global::<View>().set_slow(true);
             }
         });
-        self.ask_set(&set, "suggestSlot", payload, move |this, result| {
-            let sheet = this.suggestions();
-            sheet.waiting.set(false);
-            if sheet.again.take() {
-                return this.ask_now();
+        let about = place.clone();
+        self.ask_place(&about, payload, move |this, result| {
+            this.take_answer(request, place, None, result);
+        });
+    }
+
+    /// Takes in an answer, or more rows of `first`. The old rows stay until the chosen track is
+    /// among the new ones, or is known to be gone, so that no other one is put in for it.
+    fn take_answer(&self, request: u64, place: Place, first: Option<Value>, result: Result<Value>) {
+        let sheet = self.suggestions();
+        sheet.waiting.set(false);
+        if sheet.again.take() {
+            return self.ask_now();
+        }
+        if sheet.asked.get() != request {
+            return self.stop_slow();
+        }
+        let answer = match (first, result) {
+            (None, Ok(answer)) => answer,
+            (None, Err(error)) => {
+                self.stop_slow();
+                return self.suggest_refused(&error, false);
             }
-            sheet.slow.stop();
-            if let Some(ui) = this.ui() {
-                ui.global::<View>().set_slow(false);
+            // The set or the playlist is not what the first rows were made from.
+            (Some(_), Err(_)) => return self.ask_now(),
+            (Some(mut first), Ok(next)) => {
+                let rows = new_rows(array(&first["rows"]), &next);
+                if rows.is_empty() {
+                    self.stop_slow();
+                    return self.show_answer(place, first);
+                }
+                if let Some(all) = first["rows"].as_array_mut() {
+                    all.extend(rows);
+                }
+                first
             }
-            if sheet.asked.get() != request {
+        };
+        let loaded = array(&answer["rows"]).len();
+        let all = loaded as u64 >= answer["total"].as_u64().unwrap_or_default();
+        if all || !self.misses_chosen(&place, &answer) {
+            self.stop_slow();
+            return self.show_answer(place, answer);
+        }
+        sheet.waiting.set(true);
+        let payload = next_rows(&place, &answer, loaded);
+        let about = place.clone();
+        self.ask_place(&about, payload, move |this, result| {
+            this.take_answer(request, place, Some(answer), result);
+        });
+    }
+
+    /// The chosen track of the rows that show, when they are about this place.
+    fn chosen_match(&self, place: &Place) -> Option<String> {
+        let cursor = self.ui()?.global::<View>().get_cursor();
+        let chosen = self.suggestions().with(|open| {
+            let same = open.shown.as_ref()?.place == *place;
+            let row = open.row(cursor).filter(|_| same)?;
+            Some(string(row, "trackId").to_owned())
+        });
+        chosen.flatten()
+    }
+
+    /// The chosen track fits here, but is not among these rows yet.
+    fn misses_chosen(&self, place: &Place, answer: &Value) -> bool {
+        let mut rows = array(&answer["rows"]).iter();
+        answer["pick"].is_null()
+            && self.chosen_match(place).is_some_and(|id| {
+                answer["gone"] != id.as_str() && rows.all(|row| row["trackId"] != id.as_str())
+            })
+    }
+
+    fn stop_slow(&self) {
+        self.suggestions().slow.stop();
+        if let Some(ui) = self.ui() {
+            ui.global::<View>().set_slow(false);
+        }
+    }
+
+    /// There is no track to match, or none that can be compared.
+    fn nothing_to_ask(&self, place: &Place) -> bool {
+        match place {
+            Place::Nothing => true,
+            Place::Track(id) => self.is_bare(id),
+            _ => false,
+        }
+    }
+
+    /// Whether this track has neither a BPM nor a key to go by.
+    fn is_bare(&self, track: &str) -> bool {
+        let state = self.state().borrow();
+        state.catalog.track(track).is_some_and(|track| {
+            track["bpm"].as_f64().is_none_or(|bpm| bpm <= 0.0)
+                && wheel_position(string(track, "key")).is_none()
+        })
+    }
+
+    /// Asks the library what fits here.
+    fn ask_place(
+        &self,
+        place: &Place,
+        mut payload: Value,
+        done: impl FnOnce(&Controller, Result<Value>) + 'static,
+    ) {
+        match place {
+            Place::Slot(id) => payload["slotId"] = json!(id),
+            Place::New if payload["at"].is_null() => payload["at"] = json!("end"),
+            Place::New | Place::Nothing => {}
+            Place::Track(id) => {
+                payload["afterTrackId"] = json!(id);
+                let this = self.clone();
+                let queued = self.jobs().submit(
+                    move |backend| backend.run("suggestSlot", payload),
+                    move |result| done(&this, result),
+                );
+                if let Err(error) = queued {
+                    self.suggestions().waiting.set(false);
+                    self.suggestions().more.set(false);
+                    self.notice(&format!("{error:#}"), true);
+                }
                 return;
             }
-            match result {
-                Ok(answer) => this.show_answer(place, answer),
-                Err(error) => this.suggest_refused(&error, false),
-            }
-        });
+        }
+        let set = self.sets().open_id().unwrap_or_default();
+        self.ask_set(&set, "suggestSlot", payload, done);
     }
 
     fn show_answer(&self, place: Place, answer: Value) {
@@ -512,7 +881,7 @@ impl Controller {
                 .shown
                 .as_ref()
                 .is_some_and(|shown| shown.place == place);
-            // The chosen track stays chosen as long as it is among the first ones.
+            // The chosen track stays chosen as long as it still fits.
             let wanted = pick.clone().or_else(|| {
                 let row = open.row(cursor).filter(|_| same)?;
                 Some(string(row, "trackId").to_owned())
@@ -554,11 +923,12 @@ impl Controller {
         self.load_more();
         // The panel can be older than the answer, when another copy of the app edited the set.
         let known = self.sets().open_set().unwrap_or_default();
-        let Some((set, revision)) = sheet.with(|open| (open.set.clone(), open.revision())) else {
-            return;
-        };
-        if known["id"] == set.as_str() && known["revision"] != revision {
-            self.ask_set(&set, "getSet", json!({}), |this, result| {
+        let revision = sheet.with(|open| open.place.in_set().then(|| open.revision()));
+        if let Some(Some(revision)) = revision
+            && known.is_object()
+            && known["revision"] != revision
+        {
+            self.ask_set(string(&known, "id"), "getSet", json!({}), |this, result| {
                 if result.is_ok() {
                     this.render_set();
                     this.render_place();
@@ -567,34 +937,42 @@ impl Controller {
         }
     }
 
-    /// Which slot shows and what is beside it.
+    /// The track or slot that is matched, and what is beside it.
     fn render_place(&self) {
         let Some(ui) = self.ui() else { return };
         let view = ui.global::<View>();
         let open = self.suggestions().open.borrow();
-        let Some(shown) = open.as_ref().and_then(|open| open.shown.as_ref()) else {
+        if let Some(shown) = open.as_ref().and_then(|open| open.shown.as_ref()) {
+            self.render_header(&view, &shown.place, &shown.answer);
+        }
+    }
+
+    fn render_header(&self, view: &View, place: &Place, answer: &Value) {
+        view.set_no_track(*place == Place::Nothing);
+        view.set_bare(matches!(place, Place::Track(id) if self.is_bare(id)));
+        view.set_in_slot(place.in_set());
+        if !place.in_set() {
+            let (track, spoken) = words::track(&answer["previous"]);
+            view.set_before(track);
+            view.set_around(spoken.into());
+            view.set_put_label("Add to queue".into());
             return;
-        };
-        let answer = &shown.answer;
+        }
         let slot = answer["slot"].as_u64().unwrap_or(1) as usize;
-        let slots = match shown.place {
-            Place::Slot(_) => {
-                let (filled, empty) = self.sets().filled_and_empty();
-                filled + empty
-            }
-            Place::New => slot,
+        let slots = match place {
+            Place::Slot(_) => self.sets().slot_count(),
+            _ => slot,
         };
         let around = words::around(answer, slots);
         view.set_title(words::heading(answer, slots).into());
-        view.set_before(around.before.into());
-        view.set_before_key(around.before_key.into());
-        view.set_after(around.after.into());
-        view.set_after_key(around.after_key.into());
+        view.set_before(around.before);
+        view.set_after(around.after);
         view.set_plan(around.plan.into());
+        view.set_now(around.now.into());
         view.set_around(around.spoken.into());
         view.set_has_before(slot > 1);
-        view.set_has_after(shown.place != Place::New && (slot < slots || slots < MAX_SLOTS));
-        view.set_fill_label(words::fill_label(answer).into());
+        view.set_has_after(*place != Place::New && (slot < slots || slots < MAX_SLOTS));
+        view.set_put_label(words::fill_label(answer).into());
     }
 
     fn render_answer(&self, ui: &MainWindow) {
@@ -608,11 +986,10 @@ impl Controller {
             return;
         };
         let answer = &shown.answer;
-        let count = [string(answer, "message"), &words::count_text(answer)].join(" ");
-        view.set_count(count.trim().into());
+        view.set_count(words::count_text(answer).into());
         let stuck = shown.rows.is_empty() && shown.loosen.is_empty();
         let stuck = if stuck {
-            "Change a rule on the left to let tracks in."
+            "Change the BPM or key rule, or look in More options, to let tracks in."
         } else {
             ""
         };
@@ -628,7 +1005,7 @@ impl Controller {
                 })
                 .collect(),
         ));
-        view.set_saving(open.saving);
+        view.set_saving(open.saving.is_some());
         view.set_no_energy(
             if answer["target"].is_null() {
                 "This set has no energy curve yet."
@@ -641,17 +1018,22 @@ impl Controller {
         let rows = shown
             .rows
             .iter()
-            .map(|row| self.suggest_row(&state.catalog, row));
+            .map(|row| self.suggest_row(&state.catalog, row, shown.place.in_set()));
         refill(self.suggestions().rows.clone().into(), rows.collect());
     }
 
-    fn suggest_row(&self, catalog: &super::workspace::Catalog, row: &Value) -> SuggestRow {
+    fn suggest_row(
+        &self,
+        catalog: &super::workspace::Catalog,
+        row: &Value,
+        in_set: bool,
+    ) -> SuggestRow {
         let track = catalog.track(string(row, "trackId"));
         let cover = track.and_then(|track| self.table().cached_cover(track));
         SuggestRow {
             has_cover: cover.is_some(),
             cover: cover.unwrap_or_default(),
-            ..words::row(row)
+            ..words::row(row, in_set)
         }
     }
 
@@ -681,27 +1063,20 @@ impl Controller {
         if sheet.waiting.get() || sheet.more.get() || sheet.pause.running() {
             return;
         }
-        let Some(Some((set, payload))) = sheet.with(|open| {
+        let Some(Some((place, payload))) = sheet.with(|open| {
             let shown = open.shown.as_ref()?;
             let (loaded, total) = (shown.rows.len(), shown.answer["total"].as_u64()? as usize);
             if loaded >= total || sheet.in_view.get().1 + AHEAD < loaded {
                 return None;
             }
-            let mut payload = json!({
-                "options": shown.answer["options"], "limit": 2 * PAGE, "offset": loaded,
-                "expectedRevision": shown.answer["revision"],
-            });
-            match &shown.place {
-                Place::Slot(id) => payload["slotId"] = json!(id),
-                Place::New => payload["at"] = shown.answer["at"].clone(),
-            }
-            Some((open.set.clone(), payload))
+            let payload = next_rows(&shown.place, &shown.answer, loaded);
+            Some((shown.place.clone(), payload))
         }) else {
             return;
         };
         sheet.more.set(true);
         let request = sheet.asked.get();
-        self.ask_set(&set, "suggestSlot", payload, move |this, result| {
+        self.ask_place(&place, payload, move |this, result| {
             let sheet = this.suggestions();
             sheet.more.set(false);
             if sheet.asked.get() != request {
@@ -715,16 +1090,11 @@ impl Controller {
             let state = this.state().borrow();
             sheet.with(|open| {
                 if let Some(shown) = &mut open.shown {
-                    let known: HashSet<_> = shown
-                        .rows
-                        .iter()
-                        .map(|row| string(row, "trackId").to_owned())
-                        .collect();
-                    for row in array(&answer["rows"]) {
-                        if !known.contains(string(row, "trackId")) {
-                            sheet.rows.push(this.suggest_row(&state.catalog, row));
-                            shown.rows.push(row.clone());
-                        }
+                    let in_set = shown.place.in_set();
+                    for row in new_rows(&shown.rows, &answer) {
+                        let shows = this.suggest_row(&state.catalog, &row, in_set);
+                        sheet.rows.push(shows);
+                        shown.rows.push(row);
                     }
                 }
             });
@@ -732,33 +1102,57 @@ impl Controller {
     }
 
     /// There is no answer to what is asked now, and why. Rows of an earlier question go, and
-    /// with them what could be put in or loaded after them. The slot is shown as the panel
-    /// knows it.
+    /// with them what could be put in or loaded after them. The track or slot is shown as the
+    /// window knows it.
     fn show_unanswered(&self, why: &str) {
         let Some(ui) = self.ui() else { return };
         let view = ui.global::<View>();
-        let set = self.sets().open_set().unwrap_or_default();
+        let Some(place) = self.suggestions().with(|open| open.place.clone()) else {
+            return;
+        };
         self.clear_answer(&view);
-        view.set_title("Suggestions".into());
-        view.set_has_before(false);
-        view.set_has_after(false);
+        view.set_saving(self.suggestions().with(|open| open.saving.is_some()) == Some(true));
+        let answer = self.render_unanswered(&place);
         self.suggestions().with(|open| {
-            let slot = match &open.place {
-                Place::Slot(id) => Some(id.as_str()),
-                Place::New => None,
-            };
-            let state = self.state().borrow();
-            let answer = words::unanswered(&set, slot, |id| state.catalog.track(id));
             open.shown = answer.map(|answer| Shown {
-                place: open.place.clone(),
+                place,
                 answer,
                 rows: Vec::new(),
                 loosen: Vec::new(),
             });
         });
-        self.render_place();
         self.render_rules_beside();
         view.set_message(why.into());
+        if view.get_no_track() || view.get_bare() {
+            // The list and the options are gone, and the keyboard may have been there.
+            view.set_options_open(false);
+            view.set_wants_keys(false);
+            ui.global::<Focus>().invoke_settle();
+        }
+    }
+
+    /// Shows what is matched before the library has answered.
+    fn render_unanswered(&self, place: &Place) -> Option<Value> {
+        let ui = self.ui()?;
+        let answer = {
+            let state = self.state().borrow();
+            let track = |id: &str| state.catalog.track(id);
+            match place {
+                Place::Nothing => Some(json!({"total": 0})),
+                Place::Track(id) => Some(words::unanswered_track(track(id))),
+                Place::Slot(_) | Place::New => {
+                    let set = self.sets().open_set().unwrap_or_default();
+                    let slot = match place {
+                        Place::Slot(id) => Some(id.as_str()),
+                        _ => None,
+                    };
+                    words::unanswered(&set, slot, track)
+                }
+            }
+        };
+        let view = ui.global::<View>();
+        self.render_header(&view, place, answer.as_ref().unwrap_or(&Value::Null));
+        answer
     }
 
     /// The library would not answer, or not take an edit of what showed.
@@ -767,23 +1161,23 @@ impl Controller {
         if !edit {
             self.show_unanswered(&text);
         }
-        if error.downcast_ref::<PlaylistGone>().is_some()
-            && let Some(ui) = self.ui()
-        {
-            ui.global::<View>().set_filters_open(true);
-        }
-        let Some(set) = self.suggestions().with(|open| open.set.clone()) else {
+        let about = self.suggestions().with(|open| open.place.in_set());
+        let Some(set) = self.sets().open_id().filter(|_| about == Some(true)) else {
+            // A track that is gone goes with the refresh.
             return;
         };
         let request = self.suggestions().asked.get();
         // Whether that is because the set is not what it was, only the set can say.
         self.ask_set(&set, "getSet", json!({}), move |this, result| {
             let Ok(set) = result else {
-                // It is gone. The refresh closes its tab, and the sheet with it.
+                // It is gone. The refresh closes its tab, and this one leaves it.
                 return this.refresh();
             };
             let slots = array(&set["slots"]);
             let Some(note) = this.suggestions().with(|open| {
+                if !open.place.in_set() {
+                    return false;
+                }
                 let lost = match &open.place {
                     Place::Slot(id) if !words::has_slot(&set, id) => {
                         Some("That slot is gone, so this is another one.")
@@ -820,7 +1214,7 @@ impl Controller {
         }
     }
 
-    // The rules on the left
+    // The rules
 
     fn choose_rule(&self, name: &str, value: i32) {
         let index = value.max(0) as usize;
@@ -864,14 +1258,11 @@ impl Controller {
     }
 
     /// Takes over options from elsewhere: a preset, Reset, or a rule that was loosened.
-    fn use_options(&self, options: SuggestOptions, show_filters: bool) {
+    fn use_options(&self, options: SuggestOptions) {
         self.suggestions().with(|open| {
             open.custom = options.bpm_mode() == CUSTOM;
             open.options = options;
         });
-        if show_filters && let Some(ui) = self.ui() {
-            ui.global::<View>().set_filters_open(true);
-        }
         self.render_rules();
         self.ask_soon(Duration::ZERO);
     }
@@ -957,7 +1348,7 @@ impl Controller {
         view.set_key_mode(key.unwrap_or(1) as i32);
         view.set_prefer_energy(options.prefer_energy);
         view.set_prefer_rating(options.prefer_rating);
-        view.set_filter_count(options.filter_count() as i32);
+        view.set_option_count(options.more_count(open.place.in_set()) as i32);
         view.set_can_reset(*options != SuggestOptions::default() || open.custom);
         let state = self.state().borrow();
         let lists = LISTS
@@ -1021,7 +1412,8 @@ impl Controller {
         // The neighbours are known with the first answer.
         if let Some(shown) = &open.shown {
             let key = |side: &str| string(&shown.answer[side], "key");
-            let keys = accepted_keys(open.options.key, key("previous"), key("next"));
+            let (before, after) = (key("previous"), key("next"));
+            let keys = accepted_keys(open.options.key, before, after, shown.place.in_set());
             view.set_keys(keys.into());
         }
     }
@@ -1033,12 +1425,15 @@ impl Controller {
         let open = self.suggestions().open.borrow();
         let Some(open) = open.as_ref() else { return };
         self.render_keys(&view, open);
+        view.set_option_count(open.options.more_count(open.place.in_set()) as i32);
         if view.get_note_is_error() || !view.get_note().is_empty() {
             return;
         }
         if let Some(shown) = &open.shown {
+            let left_out = words::left_out(&shown.answer);
             let notes = array(&shown.answer["notes"]).iter();
-            let notes: Vec<_> = notes.filter_map(Value::as_str).map(words::note).collect();
+            let notes = notes.filter_map(Value::as_str).map(words::note);
+            let notes: Vec<_> = notes.chain(left_out.as_deref()).collect();
             view.set_note(notes.join(" ").into());
         }
     }
@@ -1058,9 +1453,7 @@ impl Controller {
                 options.changed(&change["options"])
             });
         if changed != options {
-            let filters = |options: &SuggestOptions| options.to_json()["filters"].clone();
-            let show = filters(&changed) != filters(&options);
-            self.use_options(changed, show);
+            self.use_options(changed);
         }
         let rules = words::set_rules(&changes);
         if !rules.is_empty() {
@@ -1069,7 +1462,7 @@ impl Controller {
                 _ => "Those rules are changed for the whole set.",
             };
             let payload = json!({"changes": {"rules": rules}});
-            self.edit_from_suggestions("updateSet", payload, |_, _| note.into());
+            self.edit_from_suggestions("updateSet", payload, |_, _| (None, note.into()));
         }
     }
 
@@ -1079,8 +1472,8 @@ impl Controller {
         let set = self.sets().open_set().unwrap_or_default();
         let slots = array(&set["slots"]);
         let Some(Some((moved, no_room))) = self.suggestions().with(|open| {
-            // What is being saved decides where the sheet goes.
-            if open.saving {
+            // What is being saved decides where the tab goes.
+            if open.saving.is_some() {
                 return None;
             }
             let to = beside(slots, &open.place, forward);
@@ -1116,79 +1509,93 @@ impl Controller {
         }
     }
 
+    /// Puts a match into the slot, or into the queue.
     fn put_in(&self, index: i32) {
-        let Some(Some((payload, place, title))) = self.suggestions().with(|open| {
+        let Some(Some((payload, place, answer, track, title))) = self.suggestions().with(|open| {
             let row = open.row(index)?;
             let shown = open.shown.as_ref()?;
-            let track = string(row, "trackId");
+            let track = string(row, "trackId").to_owned();
             let payload = match &shown.place {
                 Place::Slot(id) => json!({"op": "fill", "slotId": id, "trackId": track}),
                 Place::New => {
                     json!({"op": "insert", "at": shown.answer["at"], "trackIds": [track]})
                 }
+                Place::Track(_) | Place::Nothing => Value::Null,
             };
             let title = super::workspace::title(row).to_owned();
-            Some((payload, shown.place.clone(), title))
+            Some((
+                payload,
+                shown.place.clone(),
+                shown.answer.clone(),
+                track,
+                title,
+            ))
         }) else {
             return;
         };
-        self.edit_from_suggestions("editSet", payload, move |open, set| {
-            let answer = open.shown.as_ref().map(|shown| shown.answer.clone());
-            let answer = answer.unwrap_or_default();
+        if !place.in_set() {
+            return match self.mix_command(&track, "queue") {
+                Ok(()) => self.suggest_note(&words::queued_text(&title), false),
+                Err(error) => self.suggest_note(&format!("{error:#}"), true),
+            };
+        }
+        self.edit_from_suggestions("editSet", payload, move |this, set| {
             let at = answer["slot"].as_u64().unwrap_or(1) as usize;
             let slot = match &place {
                 Place::Slot(id) => id.clone(),
-                Place::New => string(&set["slots"][at - 1], "id").to_owned(),
+                _ => string(&set["slots"][at - 1], "id").to_owned(),
             };
             // A track that took another one's place leads nowhere else.
-            let next = answer["current"]
-                .is_null()
-                .then(|| words::next_empty(set, &slot))
-                .flatten();
+            let was_empty = answer["current"].is_null();
+            if was_empty && this.sets().open_id().as_deref() == Some(string(set, "id")) {
+                let filled = &mut this.aim().filled;
+                filled.retain(|(id, _)| *id != slot);
+                filled.push((slot.clone(), true));
+            }
+            let next = was_empty.then(|| words::next_empty(set, &slot)).flatten();
             let note = words::filled_text(&answer, &title, next.as_ref().map(|next| next.1));
-            open.place = Place::Slot(next.map_or(slot, |next| next.0));
-            note
+            (Some(Place::Slot(next.map_or(slot, |next| next.0))), note)
         });
     }
 
-    /// Edits the set as it shows here. `done` moves the sheet on and says what happened.
+    /// Edits the set as it shows here. `done` says where the tab goes and what happened. That is
+    /// only for the tab as it is now, not after it was left or went on to something else.
     fn edit_from_suggestions(
         &self,
         action: &'static str,
         mut payload: Value,
-        done: impl FnOnce(&mut Sheet, &Value) -> String + 'static,
+        done: impl FnOnce(&Controller, &Value) -> (Option<Place>, String) + 'static,
     ) {
+        let edits = &self.suggestions().edits;
+        let edit = edits.get() + 1;
         let Some(Some((set, revision))) = self.suggestions().with(|open| {
-            let ready = !open.saving && open.shown.is_some();
-            ready.then(|| {
-                open.saving = true;
-                (open.set.clone(), open.revision())
-            })
+            let shown = open.shown.as_ref().filter(|_| open.saving.is_none())?;
+            let set = self.sets().open_id().filter(|_| shown.place.in_set())?;
+            open.saving = Some(edit);
+            Some((set, open.revision()))
         }) else {
             return;
         };
+        edits.set(edit);
         if let Some(ui) = self.ui() {
             ui.global::<View>().set_saving(true);
         }
-        payload["expectedRevision"] = revision.clone();
+        payload["expectedRevision"] = revision;
         self.change_shown_set(&set, action, payload, move |this, result| {
+            let done = result.map(|set| done(this, &set));
+            let saving = this.suggestions().with(|open| open.saving).flatten();
+            if saving != Some(edit) {
+                if let Err(error) = done {
+                    this.notice(&format!("{error:#}"), true);
+                }
+                return;
+            }
             this.finish_edit();
-            match result {
-                Ok(set) => {
-                    let sheet = this.suggestions();
-                    sheet.with(|open| {
-                        let place = open
-                            .shown
-                            .as_ref()
-                            .map_or(open.place.clone(), |shown| shown.place.clone());
-                        if set["revision"] != revision {
-                            open.steps.push(Step {
-                                before: revision,
-                                after: set["revision"].clone(),
-                                place,
-                            });
-                        }
-                        open.note = Some(done(open, &set));
+            match done {
+                Ok((place, note)) => {
+                    this.suggestions().with(|open| {
+                        open.place = place.unwrap_or(open.place.clone());
+                        open.note = Some(note);
                     });
                     this.ask_soon(Duration::ZERO);
                 }
@@ -1198,67 +1605,10 @@ impl Controller {
     }
 
     fn finish_edit(&self) {
-        self.suggestions().with(|open| open.saving = false);
+        self.suggestions().with(|open| open.saving = None);
         if let Some(ui) = self.ui() {
             ui.global::<View>().set_saving(false);
         }
-    }
-
-    /// Takes back what was put in from here, last first, as long as nothing came after it.
-    fn undo_suggestion(&self) {
-        let Some(step) = self.suggestions().with(|open| {
-            if open.saving {
-                return Err(None);
-            }
-            let step = open
-                .steps
-                .last()
-                .map(|step| step.after.clone())
-                .ok_or(Some("Nothing was put in from here yet."))?;
-            open.saving = true;
-            Ok((open.set.clone(), step))
-        }) else {
-            return;
-        };
-        let (set, revision) = match step {
-            Ok(step) => step,
-            Err(note) => {
-                if let Some(note) = note {
-                    self.suggest_note(note, false);
-                }
-                return;
-            }
-        };
-        if let Some(ui) = self.ui() {
-            ui.global::<View>().set_saving(true);
-        }
-        let payload = json!({"expectedRevision": revision});
-        self.change_shown_set(&set, "undoSet", payload, move |this, result| {
-            this.finish_edit();
-            match result {
-                Ok(set) => {
-                    this.suggestions().with(|open| {
-                        let Some(step) = open.steps.pop() else { return };
-                        // The one before it can go next: the set is again what it made of it.
-                        if let Some(earlier) = open.steps.last_mut()
-                            && earlier.after == step.before
-                        {
-                            earlier.after = set["revision"].clone();
-                        }
-                        open.place = step.place;
-                        open.note = Some(format!("Undone: {}", string(&set, "redo")));
-                    });
-                    this.ask_soon(Duration::ZERO);
-                }
-                Err(_) => {
-                    this.suggestions().with(|open| open.steps.clear());
-                    this.suggest_note(
-                        "The set has changed since. Undo in the set goes back step by step.",
-                        true,
-                    );
-                }
-            }
-        });
     }
 
     // Presets. Their menu and forms are in `actions/suggest.rs`.
@@ -1284,8 +1634,7 @@ impl Controller {
         if let Some(preset) = presets.iter().find(|preset| preset["id"] == id) {
             self.suggestions().preset.replace(Some(id.to_owned()));
             let options = SuggestOptions::from_json(&preset["options"]);
-            let filters = options.filter_count() > 0;
-            self.use_options(options, filters);
+            self.use_options(options);
         }
     }
 
@@ -1337,6 +1686,36 @@ mod tests {
             .map(|option| (option.name.as_str(), option.state))
             .collect();
         assert_eq!(states, [("Dub", 0), ("House", 2), ("Gone", 2)]);
+    }
+
+    #[test]
+    fn an_undo_leads_back_to_what_was_filled_here() {
+        let set = |tracks: [Option<&str>; 3], redo: Option<&str>| {
+            let slots = tracks.iter().enumerate();
+            let slots: Vec<_> = slots
+                .map(|(id, track)| json!({"id": id.to_string(), "trackId": track}))
+                .collect();
+            json!({"slots": slots, "redo": redo})
+        };
+        let (full, undone) = (
+            set([Some("a"), Some("b"), None], None),
+            set([Some("a"), None, None], Some("Add b")),
+        );
+        let mut filled = vec![("1".to_owned(), true)];
+        let back = Some(("1".to_owned(), Some(1)));
+        assert_eq!(emptied(&mut filled, &full), None);
+        assert_eq!(emptied(&mut filled, &undone), back);
+        // Only once, and again after it was done again.
+        assert_eq!(emptied(&mut filled, &undone), None);
+        assert_eq!(emptied(&mut filled, &full), None);
+        assert_eq!(emptied(&mut filled, &undone), back);
+        // Another edit takes the way to do it again, and the slot is like any other.
+        let edited = set([None, None, None], None);
+        assert_eq!(emptied(&mut filled, &edited), None);
+        assert!(filled.is_empty());
+        // A new slot goes with its track.
+        let mut filled = vec![("7".to_owned(), true)];
+        assert_eq!(emptied(&mut filled, &undone), Some(("7".to_owned(), None)));
     }
 
     #[test]

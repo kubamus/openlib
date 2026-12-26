@@ -165,7 +165,7 @@ impl Stage {
         Ok(LogicalPosition::new(left + width * x, top + height * y))
     }
 
-    fn event(&self, event: WindowEvent) -> Result<()> {
+    pub(super) fn event(&self, event: WindowEvent) -> Result<()> {
         self.ui().window().dispatch_event_with_result(event)?;
         Ok(())
     }

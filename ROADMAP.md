@@ -41,7 +41,7 @@ A complete redesign, before the new features. The design language is in [DESIGN.
 - [x] The loaded track as the stage: cover, waveform, cues and sections in the colour of its key
 - [x] "Mixes next": tracks that fit the loaded one by key and tempo, beside the library
 - [x] Design tokens and shared components
-- [x] App shell: navigation, one side panel (Mixes next, Details, Queue), resizing and window sizes
+- [x] App shell: navigation, one side panel (Mixes next, Matches, Details, Queue, Set), resizing and window sizes
 - [x] Library: track table with cover art and row waveforms, search, filters, selection and bulk actions
 - [x] Track details and editing
 - [x] Deck, waveform, queue and playback
@@ -102,7 +102,7 @@ Energy is a separate field from star ratings. An earlier version of OpenLib had 
 
 ## Phase 4: Suggestions for each slot
 
-This extends **Find mixable tracks**.
+This is the **Matches** tab.
 
 - [x] Rank library tracks for the selected slot, using the tracks on both sides
 - [x] **Must match** rules: BPM ±0, ±3, custom or any; half and double time; key strict, loose or off

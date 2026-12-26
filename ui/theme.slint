@@ -76,6 +76,8 @@ export component ActionButton inherits Rectangle {
     // Off for a control the keyboard has another way to, so Tab passes it.
     in property <bool> tab-stop: true;
     in property <bool> align-start;
+    // A label that may be cut off. Then give the button a `min-width`.
+    in property <bool> elides: root.align-start;
     in property <length> icon-size: 14px;
     // Selected in the colour of the loaded track's key instead of plain white.
     in property <bool> keyed;
@@ -134,7 +136,7 @@ export component ActionButton inherits Rectangle {
             tint: root.icon-tint;
         }
         if root.label != "" : Text {
-            min-width: root.align-start ? 0px : self.preferred-width;
+            min-width: root.elides ? 0px : self.preferred-width;
             text: root.label;
             color: root.ink;
             font-size: root.text-size;

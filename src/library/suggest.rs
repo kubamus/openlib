@@ -313,16 +313,21 @@ fn shown_target(place: &Place) -> Value {
     place.target.map_or(Value::Null, tenth)
 }
 
+/// For a slot of a set, or with `afterTrackId` for what goes after a track outside of sets.
 /// `draw` picks a number below the one it is given.
 fn suggest_slot(
     db: &Connection,
     payload: &Value,
     draw: &dyn Fn(usize) -> Result<usize>,
 ) -> Result<Value> {
-    let mut set = open(db, payload)?;
+    let alone = payload["afterTrackId"].as_str();
+    let mut set = match alone {
+        Some(track) => Set::of_one(track),
+        None => open(db, payload)?,
+    };
     let options = Options::parse(&payload["options"])?;
     ensure!(
-        payload["slotId"].is_null() != payload["at"].is_null(),
+        alone.is_some() || payload["slotId"].is_null() != payload["at"].is_null(),
         "Choose either a position or a slot."
     );
     let limit = match &payload["limit"] {
@@ -333,14 +338,14 @@ fn suggest_slot(
         Value::Null => 0,
         offset => whole(offset, 0..=u32::MAX).context("The offset must be a whole number.")?,
     } as usize;
-    let new = !payload["at"].is_null();
+    let new = alone.is_some() || !payload["at"].is_null();
     let index = if !new {
         sets::position(&set.contents, &payload["slotId"])?
     } else {
         // Judged as the empty slot it will be. The end is where it is now, not where the
         // one who asks last saw it.
         let at = match &payload["at"] {
-            at if at == "end" => set.contents.slots.len(),
+            at if alone.is_some() || at == "end" => set.contents.slots.len(),
             at => sets::insert_at(&set.contents, at)?,
         };
         ensure!(
@@ -351,6 +356,12 @@ fn suggest_slot(
         at
     };
     let mut loaded = Loaded::new(db, &set, &options)?;
+    if let Some(track) = alone {
+        let index = loaded.facts.by_id.get(track);
+        let index = *index.context("That track is no longer in your library.")?;
+        // It does not go after itself, whatever is loosened.
+        loaded.facts.tracks[index].available = false;
+    }
     let plan = loaded.facts.plan(&set.contents);
     let search = loaded.search(&set, &options);
     let place = search.place(&plan, index);
@@ -365,9 +376,16 @@ fn suggest_slot(
         notes.push("There is no track on either side, so BPM and key are not compared.".into());
     }
     let near = |index| neighbour(&loaded.facts, &plan, &set.contents.slots, index);
+    if alone.is_some() {
+        // There are no slots to go by.
+        for note in &mut notes {
+            *note = note.replacen("Slot 1 ", "This track ", 1);
+        }
+    }
     let mut result = json!({
-        "revision": set.revision, "slotId": payload["slotId"], "at": new.then_some(index),
-        "slot": index + 1, "current": near(Some(index)),
+        "revision": alone.is_none().then_some(set.revision), "slotId": payload["slotId"],
+        "afterTrackId": alone, "at": new.then_some(index), "slot": index + 1,
+        "current": near(Some(index)),
         "previous": near(index.checked_sub(1)), "next": near(Some(index + 1)),
         "target": shown_target(&place), "options": options.show(), "rules": set.contents.rules,
         "total": tracks.len(), "offset": offset, "limit": limit,
@@ -377,6 +395,13 @@ fn suggest_slot(
         "unknown": {"bpm": unknown.bpm, "key": unknown.key, "energy": unknown.energy},
         "notes": notes,
     });
+    if let Some(kept) = payload["keepTrackId"].as_str()
+        && !tracks
+            .iter()
+            .any(|&track| loaded.facts.tracks[track].id == kept)
+    {
+        result["gone"] = json!(kept);
+    }
     if payload["surprise"] == true {
         let mut best: Vec<_> = tracks.iter().take(SURPRISES).collect();
         if best.len() > 1

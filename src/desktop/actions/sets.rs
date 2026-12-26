@@ -163,7 +163,7 @@ impl Controller {
         opened["rules"] = set["rules"].clone();
         fields.extend(rule_fields(&set["rules"]));
         let kind = FormKind::SetDetails(string(set, "id").into(), opened);
-        let note = "The last three are rules for suggestions and for filling empty slots. \
+        let note = "The last three are rules for matches and for filling empty slots. \
              What you add by hand is up to you.";
         let mut form = Form::new(kind, "Set details", note, "Save");
         form.fields = fields;
@@ -322,7 +322,7 @@ fn open_menu(filled: usize, empty: usize) -> Vec<MenuOption> {
         item("Add an empty slot", "add-empty"),
         fill,
         reorder,
-        item("Suggest tracks…", "suggest"),
+        item("Find a match…", "suggest"),
         section(item("Energy curve…", "curve")),
         item("Energy, BPM and key…", "timeline"),
         section(item("Duplicate", "duplicate")),
@@ -359,7 +359,7 @@ fn slot_menu(slot: SlotMenu) -> Vec<MenuOption> {
         items.push(enabled(item("Play", "play"), slot.in_library));
         items.push(enabled(item("Show in library", "show"), slot.in_library));
     }
-    items.push(section(with_keys(item("Suggest tracks…", "suggest"), "S")));
+    items.push(section(with_keys(item("Find a match…", "suggest"), "S")));
     items.push(enabled(
         item(&replace, "replace"),
         slot.replacement.is_some(),

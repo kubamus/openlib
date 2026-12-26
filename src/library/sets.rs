@@ -81,6 +81,36 @@ pub(super) struct Set {
     pub(super) deleted: Option<u64>,
 }
 
+impl Set {
+    /// One track and nothing else, never saved: for what goes after a track outside of sets.
+    /// It has no rules, because there is no set to keep them.
+    pub(super) fn of_one(track: &str) -> Self {
+        let mut slot = Slot::empty("");
+        slot.track_id = Some(track.to_owned());
+        Self {
+            id: String::new(),
+            contents: Contents {
+                name: String::new(),
+                date: None,
+                target_seconds: None,
+                overlap_seconds: 0,
+                slots: vec![slot],
+                shelf: Vec::new(),
+                curve: None,
+                rules: Rules {
+                    no_repeats: false,
+                    artist_spacing: 0,
+                    skip_sessions: 0,
+                },
+            },
+            created_at: String::new(),
+            updated_at: String::new(),
+            revision: 0,
+            deleted: None,
+        }
+    }
+}
+
 /// `title` and `artist` are what the track was called when it was added, so a slot stays
 /// readable after the track leaves the library.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

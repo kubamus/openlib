@@ -505,27 +505,6 @@ impl Playback {
         deck.on_stop_audition(move || playback.with(Self::stop_audition));
         self.bind_phrases(&deck);
         let playback = self.downgrade();
-        deck.on_enqueue_id(move |id, next| {
-            playback.with(|this| {
-                let summary = this
-                    .0
-                    .state
-                    .borrow()
-                    .collection
-                    .iter()
-                    .find(|track| track.id == id.as_str())
-                    .cloned();
-                if let Some(summary) = summary {
-                    this.enqueue([summary.stub()], next);
-                } else {
-                    match this.0.backend.run("getTrack", json!({"id": id.as_str()})) {
-                        Ok(track) => this.enqueue([track], next),
-                        Err(error) => this.feedback(&error.to_string(), true),
-                    }
-                }
-            });
-        });
-        let playback = self.downgrade();
         deck.on_step(move |direction| playback.with(|this| this.step(direction)));
         let playback = self.downgrade();
         deck.on_seek_to(move |fraction| {

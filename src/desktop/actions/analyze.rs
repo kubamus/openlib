@@ -50,7 +50,7 @@ fn note(tracks: &[&Value], field: &str) -> String {
 
 impl Controller {
     /// Analyzes at once when there is nothing to replace, and asks otherwise.
-    pub(super) fn ask_analysis(&self, ids: Vec<String>) -> Result<()> {
+    pub(in crate::desktop) fn ask_analysis(&self, ids: Vec<String>) -> Result<()> {
         ensure!(!ids.is_empty(), "Select tracks first.");
         let form = {
             let state = self.state().borrow();

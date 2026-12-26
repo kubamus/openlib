@@ -91,7 +91,7 @@ pub(super) struct Sets {
     maybe: Rc<VecModel<SetSlot>>,
     pub curves: Curves,
     pub planner: Planner,
-    /// What a sheet with suggestions or a plan was made from, while one is open.
+    /// What the matches or a plan were made from, while either shows.
     facts: RefCell<Option<Facts>>,
     pub suggest: Suggestions,
 }
@@ -100,8 +100,8 @@ pub(super) struct Sets {
 struct Facts {
     /// `Catalog::mixing_facts`.
     tracks: u64,
-    /// The playlist the sheet chooses from, and its `Catalog::playlist_facts`.
-    playlist: Option<(String, u64)>,
+    /// The playlists they choose from, and their `Catalog::playlist_facts`.
+    playlists: Vec<(String, u64)>,
 }
 
 /// A slot or a track on the Maybe shelf, being dragged.
@@ -169,9 +169,7 @@ impl Sets {
     pub fn cover_ids(&self) -> Vec<String> {
         let planned = self.planner.cover_ids();
         let open = self.open.borrow();
-        let Some(set) = open.as_ref() else {
-            return planned;
-        };
+        let set = open.as_ref().unwrap_or(&Value::Null);
         array(&set["slots"])
             .iter()
             .skip(self.first_row.get())
@@ -192,6 +190,15 @@ impl Sets {
 
     pub fn open_set(&self) -> Option<Value> {
         self.open.borrow().clone()
+    }
+
+    /// Whether these are the playlists that are watched, for the smoke test.
+    #[cfg(debug_assertions)]
+    pub fn watches(&self, playlists: &[(String, u64)]) -> bool {
+        let facts = self.facts.borrow();
+        facts
+            .as_ref()
+            .is_some_and(|facts| facts.playlists == playlists)
     }
 
     /// Whether every accepted edit is through.
@@ -314,28 +321,34 @@ impl Controller {
         self.library_moved();
     }
 
-    /// Remembers what an open sheet with suggestions or a plan was made from.
+    /// Remembers what the matches or an open plan were made from.
     pub(super) fn watch_library(&self) {
         let tracks = self.state().borrow().catalog.mixing_facts();
-        let playlist = self.playlist_in_use();
-        self.sets().facts.replace(Some(Facts { tracks, playlist }));
+        let playlists = self.playlists_in_use();
+        self.sets().facts.replace(Some(Facts { tracks, playlists }));
     }
 
-    /// The open sheet can choose from another playlist now.
+    /// The matches or the plan can choose from another playlist now.
     pub(super) fn watch_playlist(&self) {
-        let playlist = self.playlist_in_use();
+        let playlists = self.playlists_in_use();
         if let Some(facts) = self.sets().facts.borrow_mut().as_mut() {
-            facts.playlist = playlist;
+            facts.playlists = playlists;
         }
     }
 
-    fn playlist_in_use(&self) -> Option<(String, u64)> {
-        let id = self.suggest_playlist().or_else(|| self.plan_playlist())?;
-        let facts = self.state().borrow().catalog.playlist_facts(&id);
-        Some((id, facts))
+    pub(super) fn playlists_in_use(&self) -> Vec<(String, u64)> {
+        let used = [self.suggest_playlist(), self.plan_playlist()];
+        let state = self.state().borrow();
+        used.into_iter()
+            .flatten()
+            .map(|id| {
+                let facts = state.catalog.playlist_facts(&id);
+                (id, facts)
+            })
+            .collect()
     }
 
-    /// A fresh snapshot. An open sheet asks again if what it goes by is different.
+    /// A fresh snapshot. The matches and an open plan ask again if what they go by is different.
     fn library_moved(&self) {
         let sets = self.sets();
         if !self.planning() && !self.suggesting() {

@@ -185,7 +185,7 @@ fn plan_fill(
         Ok(plan) => json!({"presets": presets, "plan": plan}),
         Err(error) if error.downcast_ref::<openlib::PlaylistGone>().is_some() => json!({
             "presets": presets,
-            "error": "The playlist these rules choose from no longer exists. Change it in a slot’s Suggestions.",
+            "error": "The playlist these rules choose from no longer exists. Change it in Matches, under More options.",
         }),
         Err(error) => json!({"presets": presets, "error": format!("{error:#}")}),
     })
@@ -259,10 +259,6 @@ impl Controller {
     /// Opens the plan of a set: tracks for its empty slots, or another order.
     pub(super) fn open_set_plan(&self, id: &str, name: &str, reorder: bool) {
         let Some(ui) = self.ui() else { return };
-        // They can come up while the menu this was chosen from is open.
-        if self.suggesting() {
-            return;
-        }
         let planner = self.planner();
         planner.opened.set(planner.opened.get() + 1);
         planner.first_row.set(0);
@@ -530,6 +526,7 @@ impl Controller {
         let planner = self.planner();
         planner.opened.set(planner.opened.get() + 1);
         planner.open.replace(None);
+        self.watch_playlist();
         planner.pause.stop();
         self.stop_waiting();
         ui.global::<View>().set_open(false);

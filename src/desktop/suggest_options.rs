@@ -1,5 +1,5 @@
 //! What the user asks of suggestions, between the library's JSON and the controls that show it.
-//! Shared by the Suggestions sheet and the preview that fills a set.
+//! Shared by the Matches tab and the preview that fills a set.
 
 use openlib::{KeyRule, key_relation, wheel_position};
 use serde_json::{Value, json};
@@ -54,8 +54,7 @@ impl Default for SuggestOptions {
     }
 }
 
-/// The choices of the BPM rule, in the order they are listed.
-pub(super) const BPM_MODES: [&str; 4] = ["Same", "Within 3", "Custom…", "Any"];
+/// Which choice of the BPM rule is the typed one. `ui/suggest.slint` lists them.
 pub(super) const CUSTOM: usize = 2;
 pub(super) const KEYS: [KeyRule; 3] = [KeyRule::Strict, KeyRule::Loose, KeyRule::Off];
 
@@ -327,7 +326,7 @@ impl SuggestOptions {
     }
 
     /// How many of the filters are set.
-    pub fn filter_count(&self) -> usize {
+    fn filter_count(&self) -> usize {
         [
             !self.genres.is_empty(),
             !self.tags.is_empty(),
@@ -339,6 +338,20 @@ impl SuggestOptions {
         .into_iter()
         .filter(|set| *set)
         .count()
+    }
+
+    /// How many choices under "More options" are not the usual ones. The energy plan is only one
+    /// of them for a slot.
+    pub fn more_count(&self, for_slot: bool) -> usize {
+        let usual = Self::default();
+        let changed = [
+            self.half_double != usual.half_double,
+            for_slot && self.prefer_energy != usual.prefer_energy,
+            self.prefer_rating,
+            !self.prefer_genres.is_empty(),
+            !self.prefer_tags.is_empty(),
+        ];
+        changed.into_iter().filter(|changed| *changed).count() + self.filter_count()
     }
 
     pub fn typed(&self) -> Typed {
@@ -386,13 +399,14 @@ impl SuggestOptions {
 }
 
 /// What the key rule lets in beside these neighbours, in words. The closest keys come first.
-pub(super) fn accepted_keys(rule: KeyRule, before: &str, after: &str) -> String {
+pub(super) fn accepted_keys(rule: KeyRule, before: &str, after: &str, in_set: bool) -> String {
     if rule == KeyRule::Off {
         return "The key plays no part.".into();
     }
     let sides = [wheel_position(before), wheel_position(after)];
     let Some(nearest) = sides.into_iter().flatten().next() else {
-        return "No key beside this slot to compare with.".into();
+        let beside = if in_set { " beside this slot" } else { "" };
+        return format!("No key{beside} to compare with.");
     };
     let [before, after] = sides;
     let mut fitting: Vec<_> = (1..=12)
@@ -571,7 +585,7 @@ mod tests {
 
     #[test]
     fn keys_that_go_with_the_neighbors() {
-        let loose = |before, after| accepted_keys(KeyRule::Loose, before, after);
+        let loose = |before, after| accepted_keys(KeyRule::Loose, before, after, true);
         assert_eq!(loose("8A", ""), "Accepts 8A, 8B, 7A, 9A");
         assert_eq!(loose("Am", ""), "Accepts 8A, 8B, 7A, 9A");
         assert_eq!(loose("8A", "9A"), "Accepts 8A, 9A");
@@ -581,9 +595,12 @@ mod tests {
             loose("", "unknown"),
             "No key beside this slot to compare with."
         );
-        assert_eq!(accepted_keys(KeyRule::Strict, "8A", ""), "Accepts 8A, 8B");
         assert_eq!(
-            accepted_keys(KeyRule::Off, "8A", ""),
+            accepted_keys(KeyRule::Strict, "8A", "", false),
+            "Accepts 8A, 8B"
+        );
+        assert_eq!(
+            accepted_keys(KeyRule::Off, "8A", "", true),
             "The key plays no part."
         );
     }

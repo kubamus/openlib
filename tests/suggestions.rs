@@ -331,6 +331,45 @@ fn suggests_for_filled_new_and_paged_slots() {
 }
 
 #[test]
+fn suggests_after_a_track_without_a_set() {
+    let app = App::simple();
+    app.add(track("far", 140, "8A"));
+    app.add(track("bare", Value::Null, ""));
+    let before = app.stored();
+    let after = |id: &str, options: Value| {
+        let payload = json!({"afterTrackId": id, "options": options});
+        app.call("suggestSlot", payload)
+    };
+    let found = after("a", json!({}));
+    assert_eq!(ids(&found), ["b", "c", "d", "e"]);
+    assert_eq!(found["afterTrackId"], "a");
+    assert_eq!(found["revision"], Value::Null);
+    assert_eq!(
+        (&found["previous"]["trackId"], &found["next"]),
+        (&json!("a"), &Value::Null)
+    );
+    // Never the track itself, and no rule of a set to loosen.
+    let same = after("a", json!({"filters": {"genres": ["None"]}}));
+    assert_eq!(same["total"], 0);
+    assert_eq!(same["loosen"][0]["label"], "Any genre");
+    assert_eq!(same["loosen"][0]["adds"], 4);
+    assert_eq!(same["loosen"].as_array().unwrap().len(), 1);
+    // The next page, and what cannot be compared.
+    let page = json!({"afterTrackId": "a", "offset": 3, "limit": 2});
+    assert_eq!(ids(&app.call("suggestSlot", page)), ["e"]);
+    assert_eq!(
+        after("bare", json!({}))["notes"],
+        json!(["This track has no BPM and no key, so neither is compared."])
+    );
+    app.fails(
+        "suggestSlot",
+        json!({"afterTrackId": "gone"}),
+        "That track is no longer in your library.",
+    );
+    assert_eq!(app.stored(), before);
+}
+
+#[test]
 fn filters_narrow_the_library() {
     let noon = |day: u32| {
         let local = chrono::NaiveDate::from_ymd_opt(2026, 6, day).unwrap();
@@ -1068,6 +1107,18 @@ fn learning_is_off_until_asked_and_forgets_on_reset() {
         json!({}),
         "Learning must be on or off.",
     );
+}
+
+#[test]
+fn a_kept_track_that_no_longer_fits_is_named() {
+    let app = App::simple();
+    let set = app.set(&["a", "-"]);
+    let kept = |id: &str| {
+        let payload = json!({"at": 2, "limit": 1, "keepTrackId": id});
+        app.on("suggestSlot", &set, payload)["gone"].clone()
+    };
+    assert_eq!(kept("e"), Value::Null, "it is on a later page");
+    assert_eq!(kept("a"), "a");
 }
 
 #[test]

@@ -379,17 +379,7 @@ pub(in crate::desktop) fn run_smoke(
                         (deck.get_volume() - prev_vol).abs() < 0.05,
                         "Deck did not restore previous volume after unmute."
                     );
-                    // Verify workflow aliases open the actual target screens (not Library tools fallback)
-                    view.invoke_command("workflow:mixable".into());
-                    phase.set(14);
-                }
-                14 if workflows.get_open() && !workflows.get_busy() => {
-                    ensure!(
-                        workflows.get_title() == "Find mixable tracks",
-                        "workflow:mixable opened '{}' instead of Find mixable tracks.",
-                        workflows.get_title()
-                    );
-                    workflows.invoke_close();
+                    // Verify a workflow alias opens the actual target screen (not Library tools fallback)
                     view.invoke_command("workflow:file-tags".into());
                     phase.set(15);
                 }

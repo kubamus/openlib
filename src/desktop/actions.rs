@@ -412,6 +412,7 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
                                 | "copy-track-path"
                                 | "load-deck"
                                 | "workflow:phrases"
+                                | "find-matches"
                         ) && state.cursor.as_ref() != Some(*id)
                 })
                 .cloned()
@@ -634,7 +635,7 @@ impl Controller {
     }
 
     /// The only way the right panel changes, so what it opens is always visible:
-    /// "mixes", "details", "queue", "set", "dismiss" (back to its resting state) or "hide".
+    /// "mixes", "matches", "details", "queue", "set", "dismiss" (back to its resting state) or "hide".
     pub(super) fn show_panel(&self, panel: &str) {
         if !self.leave_tools() {
             return;
@@ -651,6 +652,10 @@ impl Controller {
             deck.invoke_toggle_queue();
         }
         view.set_mixes_open(panel == "mixes");
+        if panel == "matches" {
+            self.aim_matches();
+        }
+        ui.global::<super::Suggest>().set_shown(panel == "matches");
         let sets = ui.global::<super::Sets>();
         sets.set_shown(panel == "set" && !sets.get_open_id().is_empty());
         match panel {
@@ -765,6 +770,16 @@ impl Controller {
                 }
             }
             action if action.starts_with("panel:") => self.show_panel(&action["panel:".len()..]),
+            "find-matches" => self.find_matches(None),
+            // From a button that goes with the tab it is in, so the keyboard moves along.
+            "inspected-matches" => {
+                self.take_keyboard();
+                self.find_matches(None);
+            }
+            "mix-matches" => {
+                self.take_keyboard();
+                self.find_matches(self.mix_reference().as_deref());
+            }
             "leave-tools" => {
                 self.leave_tools();
             }

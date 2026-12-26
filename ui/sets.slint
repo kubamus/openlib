@@ -63,6 +63,8 @@ export global Sets {
     in property <string> undo;
     in property <string> redo;
     in-out property <int> cursor;
+    // The list takes the keyboard as soon as it is there.
+    in-out property <bool> wants-keys;
     // Counts up to bring the slot at the cursor into view.
     in property <int> reveal;
     // The target's index, or -1.
@@ -177,7 +179,7 @@ component SlotRow inherits Rectangle {
             VectorIcon { x: 10px; y: 10px; name: root.slot.kind == 1 ? "plus" : "alert"; size: 14px; tint: Theme.muted; }
         }
         Text {
-            x: 84px; y: root.slot.detail == "" ? 14px : 6px; width: parent.width - self.x - (root.slot.kind == 1 ? 140px : 74px); height: 18px;
+            x: 84px; y: root.slot.detail == "" ? 14px : 6px; width: parent.width - self.x - (root.slot.kind == 1 ? 150px : 74px); height: 18px;
             accessible-role: none; text: root.slot.title;
             color: root.slot.kind == 0 ? Theme.fg : Theme.muted;
             font-size: 13.5px; font-weight: root.slot.kind == 1 ? 500 : 600; vertical-alignment: center; overflow: elide;
@@ -209,10 +211,9 @@ component SlotRow inherits Rectangle {
         }
         suggest := ActionButton {
             visible: root.slot.kind == 1;
-            x: parent.width - 66px - self.width; y: 8px; width: 70px; height: 30px; horizontal-padding: 0px;
-            opacity: root.active ? 1 : 0;
-            label: "Suggest"; quiet: true; tab-stop: false;
-            description: "Suggest tracks for " + root.called; tooltip: "Suggest tracks  S";
+            x: parent.width - 66px - self.width; y: 8px; width: 80px; height: 30px; horizontal-padding: 0px;
+            label: "Find match"; quiet: true; tab-stop: false;
+            description: "Find a match for " + root.called; tooltip: "Find a match  S";
             clicked => { Sets.slot-command(root.slot.id, "suggest"); }
             right-clicked(x, y) => { root.menu(x, y); }
         }
@@ -298,6 +299,13 @@ component SlotList inherits Rectangle {
         accessible-label: "Slots of " + Sets.name;
         accessible-item-count: Sets.slots.length;
         accessible-delegate-focus: Focus.row-in-view(Sets.cursor, rows.content-y, rows.visible-height, 66px);
+        init => {
+            if (Sets.wants-keys) {
+                Sets.wants-keys = false;
+                self.too-short = true;
+                self.focus();
+            }
+        }
         function reveal() {
             if (Sets.cursor * 66px < -rows.content-y) { rows.content-y = -Sets.cursor * 66px; }
             else if ((Sets.cursor + 1) * 66px > rows.visible-height - rows.content-y) { rows.content-y = min(0px, rows.visible-height - (Sets.cursor + 1) * 66px); }

@@ -1,21 +1,20 @@
 import { ScrollView, ListView } from "std-widgets.slint";
-import { Theme, Sheet, ActionButton, IconButton, StyledCheckBox, Segments, VectorIcon, TextField, Select, KeyBadge, CoverArt } from "theme.slint";
+import { Theme, ActionButton, IconButton, StyledCheckBox, Segments, VectorIcon, TextField, Select, KeyBadge, CoverArt } from "theme.slint";
 import { Workspace, TagOption } from "workspace-data.slint";
 import { TagGrid } from "tag-grid.slint";
 import { TableLayout } from "table-layout.slint";
 import { Deck } from "deck.slint";
-import { Focus, FocusTrap } from "focus.slint";
+import { Sets } from "sets.slint";
+import { Focus } from "focus.slint";
 
 // A track that fits.
 export struct SuggestRow {
     id: string,
     title: string,
-    artist: string,
+    // The artist, and the energy: "7", or "~7" when it is an estimate.
+    detail: string,
     bpm: string,
     key: string,
-    // "7", "~7" when it is an estimate, or nothing.
-    energy: string,
-    stars: string,
     cover: image,
     has-cover: bool,
     // Why it fits, in the library's words.
@@ -23,6 +22,13 @@ export struct SuggestRow {
     // One of the ways into or out of it is weak.
     weak: bool,
     spoken: string,
+}
+
+// A track to match, or what is beside the slot: "After North Pier", "100" and the key.
+export struct SuggestSide {
+    words: string,
+    bpm: string,
+    key: string,
 }
 
 // Genres or tags to choose from: what is chosen in a few words, and all of them.
@@ -38,26 +44,39 @@ export struct SuggestLoosen {
     spoken: string,
 }
 
-// The Suggestions sheet. The logic is in src/desktop/suggest.rs.
+// The Matches tab. The logic is in src/desktop/suggest.rs.
 export global Suggest {
-    in property <bool> open;
+    // The tab is chosen. Only `show_panel` changes it.
+    in-out property <bool> shown;
+    // The panel really shows it, and nothing covers the panel.
+    callback showing(bool);
+    // The list takes the keyboard as soon as it is there.
+    in-out property <bool> wants-keys;
+    // A slot of the open set is matched, not a track.
+    in property <bool> in-slot;
+    // "Slot 2 of 6".
     in property <string> title;
     in property <bool> has-before;
     in property <bool> has-after;
-    // The slots on both sides, in words and with their keys.
-    in property <string> before;
-    in property <string> before-key;
-    in property <string> after;
-    in property <string> after-key;
+    // The track to match, or the slots on both sides.
+    in property <SuggestSide> before;
+    in property <SuggestSide> after;
     in property <string> plan;
+    // The track the slot holds.
+    in property <string> now;
+    // All of that in one sentence.
     in property <string> around;
+    // There is no track to match.
+    in property <bool> no-track;
+    // The track has neither a BPM nor a key.
+    in property <bool> bare;
 
     in property <[SuggestRow]> rows;
     in-out property <int> cursor;
     // Bumped to bring the row at the cursor into view.
     in property <int> reveal;
     in property <string> count;
-    // What just happened, or what to know about these suggestions.
+    // What just happened, or what to know about these matches.
     in property <string> note;
     in property <bool> note-is-error;
     // In place of the list when it is empty and no rule can be loosened.
@@ -66,10 +85,10 @@ export global Suggest {
     // The answer takes long enough to say so.
     in property <bool> slow;
     in property <bool> saving;
-    in property <string> fill-label;
+    // What the primary button does.
+    in property <string> put-label: "Add to queue";
     in property <string> preset-label;
 
-    in property <[string]> bpm-modes;
     in property <int> bpm-mode;
     in-out property <string> bpm-text;
     in property <bool> half-double;
@@ -83,8 +102,9 @@ export global Suggest {
     in property <[SuggestList]> lists;
     // Which of them is open, or -1.
     in-out property <int> open-list: -1;
-    in-out property <bool> filters-open;
-    in property <int> filter-count;
+    // The options are in place of the matches, and how many of them are not as usual.
+    in-out property <bool> options-open;
+    in property <int> option-count;
     in-out property <string> bpm-from;
     in-out property <string> bpm-to;
     in-out property <string> energy-from;
@@ -102,6 +122,8 @@ export global Suggest {
     callback typed(bool);
     callback reset();
     callback command(string);
+    // Escape, and whether the keyboard is in the panel. False when it means something else.
+    callback escape(bool) -> bool;
     callback go(bool);
     callback play(int);
     callback put(int);
@@ -113,6 +135,11 @@ component Heading inherits Text {
     height: 24px;
     color: Theme.fg; font-size: 13px; font-weight: 650;
     vertical-alignment: center;
+}
+
+component Quiet inherits Text {
+    color: Theme.muted; font-size: 12px;
+    wrap: word-wrap;
 }
 
 component Caption inherits Text {
@@ -127,7 +154,6 @@ component Disclosure inherits Rectangle {
     in property <string> label;
     in property <string> value;
     in property <bool> open;
-    in property <bool> strong;
     callback flip();
     height: 28px;
     border-radius: Theme.radius-nav;
@@ -142,15 +168,14 @@ component Disclosure inherits Rectangle {
     accessible-action-expand => { root.flip(); }
     HorizontalLayout {
         spacing: 8px; padding-right: 6px;
-        padding-left: root.strong ? 0px : 2px;
+        padding-left: 2px;
         Text {
-            text: root.label; color: root.strong ? Theme.fg : Theme.muted;
-            font-size: root.strong ? 13px : 12.5px; font-weight: root.strong ? 650 : 450;
+            text: root.label; color: Theme.muted; font-size: 12.5px;
             vertical-alignment: center; accessible-role: none;
         }
         Text {
             horizontal-stretch: 1; min-width: 0px;
-            text: root.value; color: root.strong ? Theme.muted : Theme.fg; font-size: 12.5px;
+            text: root.value; color: Theme.fg; font-size: 12.5px;
             horizontal-alignment: right; vertical-alignment: center; overflow: elide; accessible-role: none;
         }
         VectorIcon { y: (parent.height - self.height) / 2; size: 12px; name: root.open ? "chevron-down" : "chevron-right"; tint: Theme.muted; }
@@ -202,144 +227,129 @@ component FromTo inherits HorizontalLayout {
     }
 }
 
-component Rules inherits ScrollView {
-    horizontal-scrollbar-policy: always-off;
-    content-width: self.visible-width;
-    // The keyboard went on to something in here that may be out of view.
-    public function show-focus() {
-        Focus.locate();
-        let y = Focus.at-y - root.absolute-position.y;
-        if (Focus.at-x < root.absolute-position.x || Focus.at-x > root.absolute-position.x + root.width) { return; }
-        if (y < 20px) { root.content-y = min(0px, root.content-y - y + 40px); }
-        else if (y > root.visible-height - 20px) { root.content-y -= y - root.visible-height + 40px; }
+// A track in words, with its BPM and key at the end. A long title gives way to them.
+component SideLine inherits HorizontalLayout {
+    in property <SuggestSide> side;
+    in property <bool> strong;
+    height: root.strong ? 22px : 20px; spacing: 6px;
+    Text {
+        min-width: 0px; horizontal-stretch: root.strong ? 1 : 0;
+        text: root.side.words; accessible-role: none;
+        color: root.strong ? Theme.fg : Theme.muted;
+        font-size: root.strong ? 14px : 12.5px; font-weight: root.strong ? 650 : 450;
+        vertical-alignment: center; overflow: elide;
     }
+    if root.side.bpm != "" : Text {
+        text: root.side.bpm; accessible-role: none;
+        color: Theme.fg; font-size: 12.5px; font-weight: 600; vertical-alignment: center;
+    }
+    if root.side.key != "" : VerticalLayout {
+        alignment: center;
+        KeyBadge { width: 34px; height: 18px; key: root.side.key; tint: TableLayout.key-color(root.side.key); }
+    }
+    if !root.strong : Rectangle { horizontal-stretch: 1; }
+}
+
+component TrackHead inherits Rectangle {
+    accessible-role: text;
+    accessible-label: "Matches for " + Suggest.around;
     VerticalLayout {
-        x: 0px; width: root.visible-width - 12px;
-        alignment: start;
-        spacing: 6px;
-        HorizontalLayout {
-            height: 24px;
-            Heading { text: "Must match"; horizontal-stretch: 1; }
-            ActionButton {
-                visible: Suggest.can-reset;
-                min-height: 24px; max-height: 24px; horizontal-padding: 8px; text-size: 12px;
-                label: "Reset"; quiet: true; description: "Reset all rules and preferences";
-                clicked => { Suggest.reset(); }
-            }
-        }
-        HorizontalLayout {
-            height: 30px; spacing: 6px;
-            Caption { text: "BPM"; }
-            Select {
-                accessible-label: "BPM rule";
-                model: Suggest.bpm-modes; current-index: Suggest.bpm-mode;
-                chosen(index, _) => { Suggest.choose("bpm", index); }
-            }
-            // Its place is kept, so the choice beside it stays as wide as it is.
-            Rectangle {
-                width: 50px;
-                if Suggest.bpm-mode == 2 : TextField {
-                    width: 50px; height: 30px; min-width: 0px;
-                    accessible-label: "Largest difference in BPM";
-                    text <=> Suggest.bpm-text;
-                    edited => { Suggest.typed(false); } accepted => { Suggest.typed(true); }
-                }
-            }
-        }
-        StyledCheckBox {
-            text: "Half and double time"; checked: Suggest.half-double;
-            private property <bool> source: Suggest.half-double;
-            changed source => { self.checked = self.source; }
-            toggled => { Suggest.choose("half", self.checked ? 1 : 0); }
-        }
-        HorizontalLayout {
-            height: 30px; spacing: 6px;
-            Caption { text: "Key"; }
-            Segments {
-                label: "Key rule"; labels: ["Strict", "Loose", "Off"]; current: Suggest.key-mode;
-                chosen(index) => { Suggest.choose("key", index); }
-            }
-        }
-        // Two lines, so the longest of them moves nothing.
-        Text { height: 32px; text: Suggest.keys; color: Theme.muted; font-size: 12px; wrap: word-wrap; overflow: elide; }
+        Quiet { text: "Matches for"; accessible-role: none; }
+        SideLine { strong: true; side: Suggest.before; }
+    }
+}
 
-        Heading { text: "Prefer"; }
-        StyledCheckBox {
-            text: "Close to the energy plan"; enabled: Suggest.no-energy == "";
-            checked: Suggest.prefer-energy;
-            private property <bool> source: Suggest.prefer-energy;
-            changed source => { self.checked = self.source; }
-            accessible-description: Suggest.no-energy;
-            toggled => { Suggest.choose("energy", self.checked ? 1 : 0); }
+component SlotHead inherits VerticalLayout {
+    HorizontalLayout {
+        height: 28px; spacing: 2px;
+        Text {
+            horizontal-stretch: 1; min-width: 0px;
+            text: Suggest.title; accessible-live-region: polite;
+            color: Theme.fg; font-size: 14px; font-weight: 650; vertical-alignment: center; overflow: elide;
         }
-        if Suggest.no-energy != "" : Text { text: Suggest.no-energy; color: Theme.faint; font-size: 12px; wrap: word-wrap; }
-        StyledCheckBox {
-            text: "Higher rating"; checked: Suggest.prefer-rating;
-            private property <bool> source: Suggest.prefer-rating;
-            changed source => { self.checked = self.source; }
-            toggled => { Suggest.choose("rating", self.checked ? 1 : 0); }
+        if Suggest.plan != "" : Text { text: Suggest.plan + "  "; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; accessible-role: none; }
+        IconButton {
+            icon: "chevron-left"; width: 28px; min-height: 28px; horizontal-padding: 0px; quiet: true; enabled: Suggest.has-before && !Suggest.saving;
+            description: "Slot before"; tooltip: "Slot before  ←";
+            clicked => { Suggest.go(false); }
         }
-        ListChoice { index: 0; description: "Preferred genres"; }
-        ListChoice { index: 1; description: "Preferred tags"; }
-
-        Rectangle { height: 2px; }
-        Disclosure {
-            strong: true; label: "Only from"; open: Suggest.filters-open;
-            value: Suggest.filter-count == 0 ? "Whole library" : Suggest.filter-count == 1 ? "1 filter" : "\{Suggest.filter-count} filters";
-            flip => { Suggest.filters-open = !Suggest.filters-open; }
+        IconButton {
+            icon: "chevron-right"; width: 28px; min-height: 28px; horizontal-padding: 0px; quiet: true; enabled: Suggest.has-after && !Suggest.saving;
+            description: "Slot after"; tooltip: "Slot after  →";
+            clicked => { Suggest.go(true); }
         }
-        if Suggest.filters-open : VerticalLayout {
-            spacing: 6px;
-            ListChoice { index: 2; description: "Only from genres"; }
-            ListChoice { index: 3; description: "Only with tags"; }
-            FromTo { label: "BPM"; name: "BPM"; hint-from: "From"; hint-to: "To"; from <=> Suggest.bpm-from; to <=> Suggest.bpm-to; }
-            FromTo { label: "Energy"; name: "energy"; hint-from: "From"; hint-to: "To"; from <=> Suggest.energy-from; to <=> Suggest.energy-to; }
-            HorizontalLayout {
-                height: 30px; spacing: 6px;
-                Caption { text: "Playlist"; }
-                Select {
-                    accessible-label: "Only from playlist";
-                    model: Suggest.playlists; current-index: Suggest.playlist;
-                    chosen(index, _) => { Suggest.choose("playlist", index); }
-                }
-            }
-            HorizontalLayout {
-                height: 30px; spacing: 6px;
-                Caption { text: "Added"; }
-                TextField {
-                    min-width: 0px;
-                    accessible-label: "Added from"; placeholder-text: "From, 2026-01-31"; text <=> Suggest.added-from;
-                    edited => { Suggest.typed(false); } accepted => { Suggest.typed(true); }
-                }
-            }
-            HorizontalLayout {
-                height: 30px; spacing: 6px;
-                Caption {}
-                TextField {
-                    min-width: 0px;
-                    accessible-label: "Added until"; placeholder-text: "Until, 2026-12-31"; text <=> Suggest.added-to;
-                    edited => { Suggest.typed(false); } accepted => { Suggest.typed(true); }
-                }
+    }
+    Rectangle {
+        accessible-role: text;
+        accessible-label: Suggest.around;
+        VerticalLayout {
+            SideLine { side: Suggest.before; }
+            if Suggest.after.words != "" : SideLine { side: Suggest.after; }
+            if Suggest.now != "" : Text {
+                height: 20px;
+                text: "Now: " + Suggest.now; accessible-role: none;
+                color: Theme.fg; font-size: 12.5px; vertical-alignment: center; overflow: elide;
             }
         }
     }
 }
 
-component SuggestItem inherits Rectangle {
+// How well a track must fit. Always there, so it explains itself.
+component Rules inherits VerticalLayout {
+    spacing: 6px;
+    HorizontalLayout {
+        height: 30px; spacing: 6px;
+        Select {
+            horizontal-stretch: 1; preferred-width: 0px; horizontal-padding: 9px;
+            accessible-label: "BPM rule";
+            model: ["Same BPM", "Within 3 BPM", "Within … BPM", "Any BPM"]; current-index: Suggest.bpm-mode;
+            chosen(index, _) => { Suggest.choose("bpm", index); }
+        }
+        Select {
+            horizontal-stretch: 1; preferred-width: 0px; horizontal-padding: 9px;
+            accessible-label: "Key rule";
+            model: ["Closest keys", "Keys that mix", "Any key"]; current-index: Suggest.key-mode;
+            chosen(index, _) => { Suggest.choose("key", index); }
+        }
+    }
+    if Suggest.bpm-mode == 2 : HorizontalLayout {
+        height: 30px; spacing: 8px;
+        Text { text: "Up to"; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; accessible-role: none; }
+        TextField {
+            width: 54px;
+            accessible-label: "Largest difference in BPM";
+            text <=> Suggest.bpm-text;
+            edited => { Suggest.typed(false); } accepted => { Suggest.typed(true); }
+        }
+        Text { horizontal-stretch: 1; text: "BPM apart"; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; accessible-role: none; }
+    }
+}
+
+component Note inherits Text {
+    text: Suggest.note; color: Suggest.note-is-error ? Theme.danger : Theme.muted;
+    accessible-live-region: Suggest.note-is-error ? assertive : polite;
+    font-size: 12px; wrap: word-wrap;
+}
+
+component MatchRow inherits Rectangle {
     in property <SuggestRow> track;
     in property <int> index;
     in property <bool> chosen;
     in property <bool> ring;
     callback reached();
-    private property <bool> pointed: hover.has-hover || play.hovered;
+    private property <bool> pointed: hover.has-hover || play.hovered || put.hovered;
     private property <bool> playing: Deck.playing && Deck.track-id == root.track.id;
-    height: 60px;
+    height: 62px;
     accessible-role: list-item;
     accessible-label: root.track.spoken;
     accessible-item-index: root.index;
     accessible-item-selectable: true;
     accessible-item-selected: root.chosen;
     accessible-action-default => { root.reached(); }
+    function menu(x: length, y: length) {
+        root.reached();
+        Workspace.open-context-menu("mix", root.track.id, 0, x, y);
+    }
     // VoiceOver puts the keyboard on a row; it belongs to the list.
     FocusScope {
         width: 0px; height: 0px;
@@ -347,100 +357,116 @@ component SuggestItem inherits Rectangle {
         changed has-focus => { if (self.has-focus) { root.reached(); } }
     }
     Rectangle {
-        y: 1px; height: parent.height - 2px;
+        x: 6px; width: parent.width - 12px; y: 1px; height: parent.height - 2px;
         border-radius: Theme.radius;
         background: root.chosen ? Theme.selection : root.pointed ? Theme.hover : transparent;
         border-width: root.ring ? 2px : 0px; border-color: Theme.focus;
     }
-    hover := TouchArea {
-        pointer-event(event) => {
-            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                root.reached();
-                Workspace.open-context-menu("mix", root.track.id, 0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+    DragArea {
+        allow-copy: true;
+        allow-move: true;
+        // -1: this track alone, whatever is selected in the table.
+        data: Workspace.transfer-for-track(root.track.id, -1);
+        hover := TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
             }
+            clicked => { root.reached(); }
+            double-clicked => { Suggest.play(root.index); }
         }
-        clicked => { root.reached(); }
-        double-clicked => { Suggest.put(root.index); }
     }
-    CoverArt { x: 8px; y: 10px; width: 40px; height: 40px; cover: root.track.cover; has-cover: root.track.has-cover; }
+    CoverArt { x: 14px; y: 6px; width: 34px; height: 34px; cover: root.track.cover; has-cover: root.track.has-cover; }
     Text {
-        x: 58px; y: 6px; width: parent.width - self.x - 150px; height: 18px;
+        x: 57px; y: 5px; width: parent.width - self.x - 62px; height: 18px;
         accessible-role: none; text: root.track.title; color: Theme.fg;
         font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
     }
     Text {
-        x: 58px; y: 24px; width: parent.width - self.x - (root.track.stars == "" ? 14px : 94px); height: 15px;
-        accessible-role: none; text: root.track.artist; color: Theme.muted;
+        x: 57px; y: 23px; width: parent.width - self.x - 62px; height: 16px;
+        accessible-role: none; text: root.track.detail; color: Theme.muted;
         font-size: 12px; vertical-alignment: center; overflow: elide;
     }
-    if root.track.weak : VectorIcon { x: 58px; y: 42px; size: 12px; name: "alert"; tint: Theme.fg; }
+    // For a slot it says how the track goes in and out, which needs the whole width.
+    if root.track.weak : VectorIcon { x: Suggest.in-slot ? 14px : 57px; y: 43px; size: 12px; name: "alert"; tint: Theme.fg; }
     Text {
-        x: root.track.weak ? 75px : 58px; y: 40px; width: parent.width - self.x - 14px; height: 15px;
-        accessible-role: none; text: root.track.reason; color: root.track.weak ? Theme.muted : Theme.faint;
+        x: (Suggest.in-slot ? 14px : 57px) + (root.track.weak ? 17px : 0px); y: 41px; width: parent.width - self.x - 14px; height: 16px;
+        accessible-role: none; text: root.track.reason; color: Theme.muted;
         font-size: 12px; vertical-alignment: center; overflow: elide;
     }
-    Text {
-        x: parent.width - 146px; y: 6px; width: 44px; height: 18px;
-        accessible-role: none; text: root.track.energy; color: Theme.muted; font-size: 13px;
-        horizontal-alignment: right; vertical-alignment: center;
-    }
-    Text {
-        x: parent.width - 98px; y: 6px; width: 44px; height: 18px;
+    if !root.pointed : Text {
+        x: parent.width - 70px; y: 5px; width: 56px; height: 18px;
         accessible-role: none; text: root.track.bpm; color: Theme.fg; font-size: 13px; font-weight: 600;
         horizontal-alignment: right; vertical-alignment: center;
     }
-    if root.track.key != "" && root.track.key != "—" : KeyBadge {
-        x: parent.width - self.width - 10px; y: 6px; width: 34px; height: 18px;
+    if !root.pointed && root.track.key != "" && root.track.key != "—" : KeyBadge {
+        x: parent.width - self.width - 14px; y: 23px; width: 34px; height: 17px;
         key: root.track.key; tint: TableLayout.key-color(root.track.key);
     }
-    if root.track.stars != "" : Text {
-        x: parent.width - 90px; y: 25px; width: 80px; height: 14px;
-        accessible-role: none; text: root.track.stars; color: Theme.star; font-size: 11.5px;
-        horizontal-alignment: right; vertical-alignment: center;
-    }
     play := IconButton {
-        x: 13px; y: 15px; width: 30px; height: 30px; horizontal-padding: 0px;
+        x: 16px; y: 8px; width: 30px; height: 30px; horizontal-padding: 0px;
         opacity: root.pointed || root.playing || root.ring ? 1 : 0;
         icon: root.playing ? "pause" : "play"; icon-size: 14px;
         background: Theme.art-scrim;
         tab-stop: false;
         description: (root.playing ? "Pause " : "Play ") + root.track.title;
         clicked => { root.reached(); Suggest.play(root.index); }
+        right-clicked(x, y) => { root.menu(x, y); }
+    }
+    put := IconButton {
+        x: parent.width - 44px; y: 8px; width: 30px; height: 30px; horizontal-padding: 0px;
+        opacity: root.pointed ? 1 : 0;
+        icon: "plus"; icon-size: 14px;
+        enabled: !Suggest.saving;
+        tab-stop: false;
+        description: root.track.title + ", " + Suggest.put-label; tooltip: Suggest.put-label;
+        clicked => { root.reached(); Suggest.put(root.index); }
+        right-clicked(x, y) => { root.menu(x, y); }
     }
 }
 
 component Results inherits Rectangle {
-    // One stop. The keys work on the row at the cursor.
-    public function take-keyboard() { keys.focus(); }
+    private property <length> pitch: 62px;
     private property <length> loosen-height: Suggest.rows.length == 0 || Suggest.loosen.length == 0 ? 0px : 34px + Suggest.loosen.length * 36px;
+    private property <bool> wants-keys: Suggest.wants-keys;
+    changed wants-keys => { root.take-keyboard(); }
+    init => { root.take-keyboard(); }
+    function take-keyboard() {
+        if (Suggest.wants-keys) {
+            Suggest.wants-keys = false;
+            keys.focus();
+        }
+    }
+    // One stop. The keys work on the row at the cursor.
     keys := FocusScope {
-        y: 0px; height: Suggest.rows.length == 0 ? parent.height : min(Suggest.rows.length * 60px, parent.height - root.loosen-height);
+        y: 0px; height: Suggest.rows.length == 0 ? parent.height : min(Suggest.rows.length * root.pitch, max(root.pitch, parent.height - root.loosen-height));
         private property <int> last: Suggest.rows.length - 1;
-        private property <int> first: max(0, floor(-rows.content-y / 60px));
-        private property <int> end: ceil((rows.visible-height - rows.content-y) / 60px);
+        private property <int> first: max(0, floor(-rows.content-y / root.pitch));
+        private property <int> end: ceil((rows.visible-height - rows.content-y) / root.pitch);
         private property <int> wanted: Suggest.reveal;
         // The list only grows at its next layout, and scrolls no further than it is tall.
         private property <bool> too-short;
         private property <length> tall: rows.content-height;
-        changed wanted => { self.too-short = rows.content-height < Suggest.rows.length * 60px; self.show(); }
+        changed wanted => { self.too-short = rows.content-height < Suggest.rows.length * root.pitch; self.show(); }
         changed tall => { if (self.too-short) { self.too-short = false; self.show(); } }
         changed first => { Suggest.viewport(self.first, self.end); }
         changed end => { Suggest.viewport(self.first, self.end); }
         accessible-role: AccessibleRole.list;
-        accessible-label: "Tracks that fit";
+        accessible-label: "Matches";
         accessible-item-count: Suggest.rows.length;
-        accessible-delegate-focus: Focus.row-in-view(Suggest.cursor, rows.content-y, rows.visible-height, 60px);
+        accessible-delegate-focus: Focus.row-in-view(Suggest.cursor, rows.content-y, rows.visible-height, root.pitch);
         // After a long jump Slint starts the list at a whole row, at its next layout, and can cut
         // the last one. Then the row is brought into view once more.
         private property <length> at: rows.content-y;
         changed at => {
-            if (landing.running && (Suggest.cursor + 1) * 60px > rows.visible-height - rows.content-y) { landing.running = false; self.show(); }
+            if (landing.running && (Suggest.cursor + 1) * root.pitch > rows.visible-height - rows.content-y) { landing.running = false; self.show(); }
         }
         landing := Timer { interval: 500ms; running: false; triggered => { self.running = false; } }
         function show() {
             let before = rows.content-y;
-            if (Suggest.cursor * 60px < -rows.content-y) { rows.content-y = -Suggest.cursor * 60px; }
-            else if ((Suggest.cursor + 1) * 60px > rows.visible-height - rows.content-y) { rows.content-y = min(0px, rows.visible-height - (Suggest.cursor + 1) * 60px); }
+            if (Suggest.cursor * root.pitch < -rows.content-y) { rows.content-y = -Suggest.cursor * root.pitch; }
+            else if ((Suggest.cursor + 1) * root.pitch > rows.visible-height - rows.content-y) { rows.content-y = min(0px, rows.visible-height - (Suggest.cursor + 1) * root.pitch); }
             if (abs(rows.content-y - before) > rows.visible-height) { landing.running = true; }
         }
         function go(to: int) {
@@ -448,28 +474,38 @@ component Results inherits Rectangle {
             self.show();
         }
         key-pressed(event) => {
+            if (Suggest.in-slot && !event.modifiers.control && !event.modifiers.meta && !event.modifiers.alt && !event.modifiers.shift
+                && (event.text == Key.LeftArrow || event.text == Key.RightArrow)) {
+                Suggest.go(event.text == Key.RightArrow);
+                return accept;
+            }
             if (Suggest.rows.length == 0) { return reject; }
             if (Focus.asks-menu(event.text, event.modifiers.shift, event.modifiers.meta)) {
                 self.show();
-                Workspace.open-context-menu("mix", Suggest.rows[Suggest.cursor].id, 0, self.absolute-position.x + 58px,
-                    self.absolute-position.y + rows.content-y + (Suggest.cursor + 1) * 60px - 4px);
+                Workspace.open-context-menu("mix", Suggest.rows[Suggest.cursor].id, 0, self.absolute-position.x + 57px,
+                    self.absolute-position.y + rows.content-y + (Suggest.cursor + 1) * root.pitch - 4px);
                 return accept;
             }
             if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) { return reject; }
             if (event.text == Key.UpArrow) { self.go(Suggest.cursor - 1); return accept; }
             if (event.text == Key.DownArrow) { self.go(Suggest.cursor + 1); return accept; }
-            if (event.text == Key.PageUp) { self.go(Suggest.cursor - 6); return accept; }
-            if (event.text == Key.PageDown) { self.go(Suggest.cursor + 6); return accept; }
+            if (event.text == Key.PageUp) { self.go(Suggest.cursor - 5); return accept; }
+            if (event.text == Key.PageDown) { self.go(Suggest.cursor + 5); return accept; }
             if (event.text == Key.Home) { self.go(0); return accept; }
             if (event.text == Key.End) { self.go(self.last); return accept; }
             if (event.text == " ") { if (!event.repeat) { self.show(); Suggest.play(Suggest.cursor); } return accept; }
             if (event.text == Key.Return) { if (!event.repeat) { self.show(); Suggest.put(Suggest.cursor); } return accept; }
+            if ((event.text == "a" || event.text == "A") && !event.repeat && Sets.open-id != "") {
+                self.show();
+                Workspace.mix-command(Suggest.rows[Suggest.cursor].id, "add-to-set");
+                return accept;
+            }
             return reject;
         }
         rows := ListView {
             accessible-role: none;
             opacity: Suggest.slow ? 0.5 : 1;
-            for row[index] in Suggest.rows : SuggestItem {
+            for row[index] in Suggest.rows : MatchRow {
                 track: row; index: index;
                 chosen: index == Suggest.cursor;
                 ring: index == Suggest.cursor && keys.has-focus && Focus.by-keys;
@@ -477,155 +513,264 @@ component Results inherits Rectangle {
             }
         }
         if Suggest.rows.length == 0 && keys.has-focus && Focus.by-keys : Rectangle {
-            x: -10px; y: 2px; width: parent.width + 20px; height: 44px + Suggest.loosen.length * 36px;
+            x: 6px; y: 2px; width: parent.width - 12px; height: 44px + Suggest.loosen.length * 36px;
             border-radius: Theme.radius; border-width: 2px; border-color: Theme.focus;
         }
     }
     if Suggest.rows.length == 0 && Suggest.slow : Text {
-        x: 0px; y: 12px; text: "Looking through your library…"; color: Theme.muted; font-size: 13px;
+        x: 14px; y: 12px; text: "Looking through your library…"; color: Theme.muted; font-size: 12.5px;
     }
-    if !Suggest.slow && (Suggest.loosen.length > 0 || Suggest.message != "") : VerticalLayout {
-        x: 0px; width: parent.width;
-        y: Suggest.rows.length == 0 ? 10px : keys.height + 6px;
-        spacing: 6px;
-        alignment: start;
-        Text {
-            min-height: 22px;
-            text: Suggest.message != "" ? Suggest.message : "To let in more tracks:";
-            color: Theme.muted; font-size: 12.5px;
-            vertical-alignment: center; wrap: word-wrap;
-            accessible-live-region: polite;
-        }
-        for change[index] in Suggest.loosen : HorizontalLayout {
-            alignment: start;
-            ActionButton {
-                label: change.label; description: change.spoken; enabled: !Suggest.saving;
-                clicked => { Suggest.use-loosen(index); }
+    if !Suggest.slow && (Suggest.loosen.length > 0 || Suggest.message != "") : offers := Rectangle {
+        private property <length> top: Suggest.rows.length == 0 ? 10px : keys.height + 6px;
+        // With little room the buttons come first, and scroll.
+        private property <bool> tight: Suggest.message == "" && self.height < 28px + Suggest.loosen.length * 36px;
+        y: self.top; height: max(0px, parent.height - self.top);
+        clip: true;
+        more := ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            VerticalLayout {
+                width: more.visible-width;
+                padding-left: 14px; padding-right: 14px;
+                spacing: 6px;
+                alignment: start;
+                if !offers.tight : Text {
+                    min-height: 22px;
+                    text: Suggest.message != "" ? Suggest.message : "To let in more tracks:";
+                    color: Theme.muted; font-size: 12.5px;
+                    vertical-alignment: center; wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
+                for change[index] in Suggest.loosen : HorizontalLayout {
+                    alignment: start;
+                    ActionButton {
+                        min-width: 0px; max-width: root.width - 28px; elides: true;
+                        label: change.label; description: change.spoken; tooltip: change.spoken; enabled: !Suggest.saving;
+                        changed keyboard-focus => {
+                            if (self.keyboard-focus) { more.content-y = clamp(-index * 36px, min(0px, more.visible-height - more.content-height), 0px); }
+                        }
+                        clicked => { keys.focus(); Suggest.use-loosen(index); }
+                    }
+                }
             }
         }
     }
 }
 
-export component SuggestSheet inherits Rectangle {
-    background: Theme.scrim;
-    accessible-role: groupbox;
-    accessible-label: Suggest.title;
-    init => { trap.enter(); results.take-keyboard(); }
-    TouchArea {
-        clicked => { Suggest.command("close"); }
-        scroll-event(event) => { return accept; }
+component Options inherits VerticalLayout {
+    // `Done` is where the keyboard goes: the button that opened this is gone.
+    init => { done.focus(); }
+    padding-left: 14px; padding-right: 2px;
+    spacing: 4px;
+    HorizontalLayout {
+        height: 30px; spacing: 6px; padding-right: 12px;
+        Text {
+            horizontal-stretch: 1; min-width: 0px;
+            text: Suggest.count; accessible-live-region: polite;
+            color: Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide;
+        }
+        ActionButton {
+            visible: Suggest.can-reset;
+            label: "Reset"; quiet: true; horizontal-padding: 8px; description: "Reset all rules and preferences";
+            clicked => { Suggest.reset(); done.focus(); }
+        }
+        done := ActionButton { label: "Done"; description: "Done, back to the matches"; clicked => { Suggest.escape(true); } }
     }
-    trap := FocusTrap {
-        FocusScope {
-            focus-on-click: false;
-            focus-on-tab-navigation: false;
-            capture-key-released(event) => {
-                if (event.text == Key.Tab || event.text == Key.Backtab) { rules.show-focus(); }
-                return reject;
+    if Suggest.note != "" : Note {}
+    FocusScope {
+        vertical-stretch: 1;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-released(event) => {
+            if (event.text == Key.Tab || event.text == Key.Backtab) { scroll.show-focus(); }
+            return reject;
+        }
+        scroll := ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            // The keyboard went on to something in here that may be out of view.
+            public function show-focus() {
+                Focus.locate();
+                let y = Focus.at-y - self.absolute-position.y;
+                if (Focus.at-x < self.absolute-position.x || Focus.at-x > self.absolute-position.x + self.width || (y < 0px && self.content-y == 0px)) { return; }
+                if (y < 20px) { self.content-y = min(0px, self.content-y - y + 40px); }
+                else if (y > self.visible-height - 20px) { self.content-y -= y - self.visible-height + 40px; }
             }
-            // Window shortcuts rest while a dialog is open, so the sheet has its own.
-            key-pressed(event) => {
-                if (Focus.typing()) { return reject; }
-                if (event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift) {
-                    if (event.text == "[" || event.text == "]") { Suggest.go(event.text == "]"); return accept; }
-                    if (event.text == "z" || event.text == "Z") { if (!event.repeat) { Suggest.command("undo"); } return accept; }
+            VerticalLayout {
+                x: 0px; width: scroll.visible-width - 12px;
+                padding-bottom: 14px;
+                alignment: start;
+                spacing: 6px;
+                StyledCheckBox {
+                    text: "Half and double time"; checked: Suggest.half-double;
+                    private property <bool> source: Suggest.half-double;
+                    changed source => { self.checked = self.source; }
+                    toggled => { Suggest.choose("half", self.checked ? 1 : 0); }
                 }
-                if (event.text == " " && !event.repeat && !event.modifiers.control && !event.modifiers.meta && !event.modifiers.alt) { Deck.toggle(); return accept; }
-                return reject;
-            }
-            Sheet {
-                width: min(root.width - 48px, 1100px);
-                height: min(root.height - 48px, 660px);
-                TouchArea {}
-                VerticalLayout {
-                    padding: 20px;
-                    spacing: 10px;
-                    HorizontalLayout {
-                        height: 30px; spacing: 4px;
-                        IconButton {
-                            icon: "chevron-left"; width: 30px; horizontal-padding: 0px; quiet: true; enabled: Suggest.has-before && !Suggest.saving;
-                            description: "Slot before"; tooltip: "Slot before  ⌘[";
-                            clicked => { Suggest.go(false); }
-                        }
-                        IconButton {
-                            icon: "chevron-right"; width: 30px; horizontal-padding: 0px; quiet: true; enabled: Suggest.has-after && !Suggest.saving;
-                            description: "Slot after"; tooltip: "Slot after  ⌘]";
-                            clicked => { Suggest.go(true); }
-                        }
-                        Rectangle { width: 4px; }
-                        Text {
-                            horizontal-stretch: 1; min-width: 0px;
-                            text: Suggest.title; accessible-live-region: polite;
-                            color: Theme.fg; font-size: 16px; font-weight: 650; vertical-alignment: center; overflow: elide;
-                        }
+                if Suggest.keys != "" : Quiet { text: Suggest.keys; }
+
+                Heading { text: "Prefer"; }
+                if Suggest.in-slot : StyledCheckBox {
+                    text: "Close to the energy plan"; enabled: Suggest.no-energy == "";
+                    checked: Suggest.prefer-energy;
+                    private property <bool> source: Suggest.prefer-energy;
+                    changed source => { self.checked = self.source; }
+                    accessible-description: Suggest.no-energy;
+                    toggled => { Suggest.choose("energy", self.checked ? 1 : 0); }
+                }
+                if Suggest.in-slot && Suggest.no-energy != "" : Quiet { text: Suggest.no-energy; }
+                StyledCheckBox {
+                    text: "Higher rating"; checked: Suggest.prefer-rating;
+                    private property <bool> source: Suggest.prefer-rating;
+                    changed source => { self.checked = self.source; }
+                    toggled => { Suggest.choose("rating", self.checked ? 1 : 0); }
+                }
+                ListChoice { index: 0; description: "Preferred genres"; }
+                ListChoice { index: 1; description: "Preferred tags"; }
+
+                Heading { text: "Only from"; }
+                ListChoice { index: 2; description: "Only from genres"; }
+                ListChoice { index: 3; description: "Only with tags"; }
+                FromTo { label: "BPM"; name: "BPM"; hint-from: "From"; hint-to: "To"; from <=> Suggest.bpm-from; to <=> Suggest.bpm-to; }
+                FromTo { label: "Energy"; name: "energy"; hint-from: "From"; hint-to: "To"; from <=> Suggest.energy-from; to <=> Suggest.energy-to; }
+                HorizontalLayout {
+                    height: 30px; spacing: 6px;
+                    Caption { text: "Playlist"; }
+                    Select {
+                        accessible-label: "Only from playlist";
+                        model: Suggest.playlists; current-index: Suggest.playlist;
+                        chosen(index, _) => { Suggest.choose("playlist", index); }
                     }
-                    Rectangle {
-                        height: 20px;
-                        accessible-role: text;
-                        accessible-label: Suggest.around;
-                        HorizontalLayout {
-                            spacing: 6px; alignment: start;
-                            Text { min-width: 0px; text: Suggest.before; color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; accessible-role: none; }
-                            if Suggest.before-key != "" : KeyBadge { width: 34px; height: 20px; key: Suggest.before-key; tint: TableLayout.key-color(Suggest.before-key); }
-                            if Suggest.after != "" : Text { min-width: 0px; text: "· " + Suggest.after; color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; accessible-role: none; }
-                            if Suggest.after-key != "" : KeyBadge { width: 34px; height: 20px; key: Suggest.after-key; tint: TableLayout.key-color(Suggest.after-key); }
-                            if Suggest.plan != "" : Text { text: "· " + Suggest.plan; color: Theme.fg; font-size: 13px; vertical-alignment: center; accessible-role: none; }
-                        }
+                }
+                HorizontalLayout {
+                    height: 30px; spacing: 6px;
+                    Caption { text: "Added"; }
+                    TextField {
+                        min-width: 0px;
+                        accessible-label: "Added from"; placeholder-text: "From, 2026-01-31"; text <=> Suggest.added-from;
+                        edited => { Suggest.typed(false); } accepted => { Suggest.typed(true); }
                     }
-                    HorizontalLayout {
-                        vertical-stretch: 1;
-                        spacing: 20px;
-                        rules := Rules { width: root.width < 1000px ? 232px : 262px; horizontal-stretch: 0; }
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            Text {
-                                height: 22px;
-                                text: Suggest.count; accessible-live-region: polite;
-                                color: Theme.fg; font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
-                            }
-                            Rectangle {
-                                height: 22px;
-                                Text {
-                                    x: 0px; width: parent.width - (Suggest.rows.length == 0 || Suggest.note-is-error ? 0px : 154px); height: 18px;
-                                    text: Suggest.note; color: Suggest.note-is-error ? Theme.danger : Theme.muted;
-                                    accessible-live-region: Suggest.note-is-error ? assertive : polite;
-                                    font-size: 12.5px; vertical-alignment: center; overflow: elide;
-                                }
-                                if Suggest.rows.length > 0 && !Suggest.note-is-error : Rectangle {
-                                    for caption[index] in ["Energy", "BPM", "Key"] : Text {
-                                        x: parent.width - (index == 0 ? 146px : index == 1 ? 98px : 44px); width: index == 2 ? 34px : 44px; height: 18px;
-                                        text: caption; color: Theme.faint; font-size: 11.5px; accessible-role: none;
-                                        horizontal-alignment: index == 2 ? center : right; vertical-alignment: center;
-                                    }
-                                }
-                            }
-                            results := Results { vertical-stretch: 1; }
-                        }
+                }
+                HorizontalLayout {
+                    height: 30px; spacing: 6px;
+                    Caption {}
+                    TextField {
+                        min-width: 0px;
+                        accessible-label: "Added until"; placeholder-text: "Until, 2026-12-31"; text <=> Suggest.added-to;
+                        edited => { Suggest.typed(false); } accepted => { Suggest.typed(true); }
                     }
-                    HorizontalLayout {
-                        height: 30px; spacing: 8px;
-                        presets := ActionButton {
-                            label: Suggest.preset-label; description: "Presets, " + Suggest.preset-label;
-                            clicked => {
-                                Workspace.menu-anchor-x = presets.absolute-position.x;
-                                Workspace.menu-anchor-y = presets.absolute-position.y + presets.height + 4px;
-                                Workspace.menu-align-end = false;
-                                Suggest.command("presets");
-                            }
-                        }
-                        ActionButton {
-                            icon: "smart"; label: "Surprise me"; enabled: Suggest.rows.length > 0;
-                            tooltip: "Choose one of the best ten for me to look at";
-                            clicked => { Suggest.command("surprise"); }
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        ActionButton { label: "Close"; description: "Close suggestions"; clicked => { Suggest.command("close"); } }
-                        ActionButton {
-                            label: Suggest.fill-label; primary: true; enabled: Suggest.rows.length > 0 && !Suggest.saving;
-                            clicked => { Suggest.put(Suggest.cursor); }
+                }
+
+                Heading { text: "Presets"; }
+                HorizontalLayout {
+                    alignment: start; spacing: 6px;
+                    presets := ActionButton {
+                        label: Suggest.preset-label; description: "Presets, " + Suggest.preset-label;
+                        clicked => {
+                            Workspace.menu-anchor-x = presets.absolute-position.x;
+                            Workspace.menu-anchor-y = presets.absolute-position.y + presets.height + 4px;
+                            Workspace.menu-align-end = false;
+                            Suggest.command("presets");
                         }
                     }
                 }
+                HorizontalLayout {
+                    alignment: start;
+                    ActionButton {
+                        icon: "smart"; label: "Surprise me"; enabled: Suggest.rows.length > 0;
+                        tooltip: "Choose one of the best ten for me to look at";
+                        clicked => { Suggest.command("surprise"); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component MatchesPanel inherits VerticalLayout {
+    private property <bool> asks: !Suggest.no-track && !Suggest.bare;
+    padding-top: 8px;
+    spacing: 8px;
+    alignment: stretch;
+    VerticalLayout {
+        padding-left: 14px; padding-right: 14px;
+        spacing: 8px;
+        vertical-stretch: 0;
+        if Sets.open-id != "" : Segments {
+            label: "What to match"; labels: ["Selected track", "Set slot"];
+            current: Suggest.in-slot ? 1 : 0;
+            chosen(index) => { Suggest.command(index == 0 ? "track" : "slot"); }
+        }
+        if Suggest.in-slot : SlotHead {}
+        if !Suggest.in-slot && !Suggest.no-track : TrackHead {}
+        if root.asks && Suggest.rows.length > 0 && !Suggest.options-open : Quiet {
+            text: Suggest.in-slot ? "Listen to a match, then put it in the slot." :
+                "Listen to a match, then add it to the queue. Select another track to match that one.";
+        }
+        if root.asks : Rules {}
+    }
+    if Suggest.no-track : VerticalLayout {
+        padding-left: 14px; padding-right: 14px; padding-top: 10px;
+        spacing: 6px;
+        alignment: start;
+        vertical-stretch: 1;
+        Text { text: "Find tracks that mix well"; color: Theme.fg; font-size: 13.5px; font-weight: 600; }
+        for line[index] in ["Select a track in the table.", "Listen to its matches here.", "Add the one you like to the queue or your set."] : HorizontalLayout {
+            spacing: 10px;
+            Text { width: 10px; text: index + 1; color: Theme.fg; font-size: 12.5px; font-weight: 600; }
+            Text { horizontal-stretch: 1; text: line; color: Theme.muted; font-size: 12.5px; wrap: word-wrap; }
+        }
+    }
+    if Suggest.bare : VerticalLayout {
+        padding-left: 14px; padding-right: 14px; padding-top: 10px;
+        spacing: 4px;
+        alignment: start;
+        vertical-stretch: 1;
+        Text { text: "Analyze this track first"; color: Theme.fg; font-size: 13.5px; font-weight: 600; }
+        Text { text: "OpenLib matches by BPM and key, and it has neither yet."; color: Theme.muted; font-size: 12.5px; wrap: word-wrap; }
+        HorizontalLayout {
+            padding-top: 8px; alignment: start;
+            ActionButton { label: "Analyze…"; clicked => { Suggest.command("analyze"); } }
+        }
+    }
+    if root.asks && Suggest.options-open : Options { vertical-stretch: 1; }
+    if root.asks && !Suggest.options-open : VerticalLayout {
+        vertical-stretch: 1;
+        spacing: 4px;
+        VerticalLayout {
+            padding-left: 14px; padding-right: 14px;
+            spacing: 2px;
+            HorizontalLayout {
+                height: 28px; spacing: 6px;
+                Text {
+                    horizontal-stretch: 1; min-width: 0px;
+                    text: Suggest.count; accessible-live-region: polite;
+                    color: Theme.fg; font-size: 12.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
+                }
+                ActionButton {
+                    min-height: 28px; max-height: 28px; horizontal-padding: 8px; text-size: 12px; quiet: true;
+                    label: Suggest.option-count == 0 ? "More options" : "More options · \{Suggest.option-count}";
+                    description: Suggest.option-count == 0 ? "More options" : "More options, \{Suggest.option-count} set";
+                    clicked => { Suggest.options-open = true; }
+                }
+            }
+            if Suggest.note != "" : Note {}
+        }
+        Results { vertical-stretch: 1; min-height: 0px; }
+        if Suggest.rows.length > 0 : HorizontalLayout {
+            private property <string> chosen: Suggest.rows[Suggest.cursor].id;
+            private property <bool> playing: Deck.playing && Deck.track-id == self.chosen;
+            height: 46px; spacing: 8px;
+            padding-left: 14px; padding-right: 14px; padding-top: 6px; padding-bottom: 10px;
+            ActionButton {
+                icon: parent.playing ? "pause" : "play"; label: parent.playing ? "Pause" : "Listen"; width: 88px;
+                description: parent.playing ? "Pause the chosen match" : "Listen to the chosen match";
+                clicked => { Suggest.play(Suggest.cursor); }
+            }
+            ActionButton {
+                horizontal-stretch: 1; min-width: 0px; elides: true;
+                label: Suggest.put-label; primary: true; enabled: !Suggest.saving;
+                clicked => { Suggest.put(Suggest.cursor); }
             }
         }
     }

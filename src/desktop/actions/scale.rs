@@ -482,22 +482,22 @@ fn script() -> VecDeque<Step> {
     add(Step::Screenshot);
     add(Step::Set("compare the orders", |_, ui| ui.global::<super::super::SetPlan>().invoke_set_before(true)));
     add(Step::Set("close the preview", |_, ui| ui.global::<super::super::SetPlan>().invoke_cancel()));
-    add(Step::Set("open suggestions", |controller, _| controller.open_suggestions(None)));
+    add(Step::Set("open matches", |controller, _| controller.open_suggestions(None)));
     add(Step::Set("change a rule", |_, ui| {
         ui.global::<super::super::Suggest>().invoke_choose("bpm".into(), 3);
         ui.global::<super::super::Suggest>().invoke_choose("key".into(), 2);
     }));
     for _ in 0..30 {
-        add(Step::Set("suggestions wheel", |_, ui| {
+        add(Step::Set("matches wheel", |_, ui| {
             let _ = ui.window().dispatch_event_with_result(WindowEvent::PointerScrolled {
-                position: LogicalPosition::new(WINDOW.0 * 0.6, WINDOW.1 * 0.5),
+                position: LogicalPosition::new(WINDOW.0 - 150.0, WINDOW.1 * 0.7),
                 delta_x: 0.0,
                 delta_y: -400.0,
             });
         }));
     }
     add(Step::Screenshot);
-    add(Step::Set("close suggestions", |controller, _| controller.close_suggestions()));
+    add(Step::Set("close matches", |controller, _| controller.show_panel("dismiss")));
     steps
 }
 
@@ -927,8 +927,8 @@ fn report(measures: &Measures, frames: &[Duration]) -> Vec<&'static str> {
         "open", "add", "remove the first slot", "covers", "wheel", "open the timeline",
         "timeline key", "close the timeline", "open the curve", "choose a shape", "curve key",
         "apply the curve", "open the reorder preview", "wheel over the preview", "compare the orders",
-        "close the preview", "open suggestions", "change a rule", "suggestions wheel",
-        "close suggestions",
+        "close the preview", "open matches", "change a rule", "matches wheel",
+        "close matches",
     ] {
         let times = measures.set.iter().filter(|(of, _)| *of == name);
         println!(

@@ -12,7 +12,8 @@ pub(super) fn icon(command: &str) -> &'static str {
         "bulk-edit" | "edit-playlist" | "edit" | "preset-rename" => "edit",
         "inspect" | "panel:details" => "info",
         "load-deck" | "load" => "record",
-        "workflow:mix" | "panel:mixes" | "suggest" | "suggest-tracks" | "workflow:suggestions" => "mix",
+        "find-matches" | "matches" | "panel:mixes" | "panel:matches" | "suggest" | "suggest-tracks"
+        | "workflow:suggestions" => "mix",
         "analyze" | "analyze-unanalyzed" | "waveform-look" => "waveform",
         "missing-keys" | "workflow:key" => "key",
         "workflow:phrases" => "phrases",

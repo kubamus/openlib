@@ -327,7 +327,7 @@ fn advice(tried: &[Value]) -> String {
             let place = if *of_set {
                 "the set’s details"
             } else {
-                "a slot’s Suggestions"
+                "Matches"
             };
             let reach = if left.len() == 1 {
                 String::new()
@@ -336,7 +336,7 @@ fn advice(tried: &[Value]) -> String {
             };
             format!("{label} would help{reach}. Change it in {place}.")
         }
-        None => "No single change helps. Try other rules in a slot’s Suggestions.".into(),
+        None => "No single change helps. Try other rules in Matches.".into(),
     }
 }
 
@@ -609,7 +609,7 @@ mod tests {
         };
         assert_eq!(
             words(json!([{"loosen": [key, any]}, {"loosen": [any]}])),
-            "“Any BPM” would help, in 2 of 2 slots. Change it in a slot’s Suggestions."
+            "“Any BPM” would help, in 2 of 2 slots. Change it in Matches."
         );
         assert_eq!(
             words(json!([{"loosen": [rule]}])),
@@ -618,7 +618,7 @@ mod tests {
         let pair = json!({"labels": ["Any BPM", "Any key"], "adds": 4, "changes": [{"options": {}}, {"options": {}}]});
         assert_eq!(
             words(json!([{"loosen": [], "loosenPair": pair}])),
-            "“Any BPM” with “Any key” would help. Change it in a slot’s Suggestions."
+            "“Any BPM” with “Any key” would help. Change it in Matches."
         );
         assert!(words(json!([{"loosen": []}])).starts_with("No single change helps."));
 

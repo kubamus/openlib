@@ -82,7 +82,8 @@ impl Controller {
         }
         add("Manage tags…", "Create, rename, or delete library vocabulary tags", "Library", "vocabulary tags rename delete", "manage-tags");
         add("Show track details", "Open or focus the Track details inspector (⌘I)", "Library", "inspector metadata info", "inspect");
-        add("Show mixes next", "What mixes with the loaded or selected track", "Library", "harmonic compatible suggestions panel", "panel:mixes");
+        add("Show mixes next", "What mixes with the loaded or selected track", "Library", "harmonic compatible panel", "panel:mixes");
+        add("Show matches", "Your tracks that fit, best first", "Library", "mixable suggest suggestions panel", "panel:matches");
         add("Show playback queue", "Tracks lined up to play", "Library", "queue up next panel", "panel:queue");
         add("Search all tracks", "Jump to All tracks collection", "Library", "all tracks library", "library");
         add("Show incoming tracks", "Review newly watched or imported tracks", "Library", "incoming watch review", "incoming");
@@ -103,7 +104,7 @@ impl Controller {
         add("New set from a tracklist…", "Paste a tracklist or choose a file, and match it to your library", "Sets", "import match paste m3u csv txt setlist", "workflow:tracklist");
         if self.sets().open_id().is_some() {
             add("Show the open set", "Back to the set in the side panel", "Sets", "panel plan", "panel:set");
-            add("Suggest tracks…", "Tracks of yours that fit the marked or the next empty slot", "Sets", "suggestions fit find fill mix recommend", "suggest-tracks");
+            add("Find a match for a slot…", "Tracks of yours that fit the marked or the next empty slot", "Sets", "suggest tracks suggestions mixable fit find fill mix recommend", "suggest-tracks");
             add("Energy curve…", "Plan how the energy of the open set rises and falls", "Sets", "shape target draw build peak", "set-curve");
             add("Energy, BPM and key of the open set…", "The whole set on one time line", "Sets", "timeline chart graph", "set-timeline");
             let (filled, empty) = self.sets().filled_and_empty();
@@ -132,7 +133,7 @@ impl Controller {
         }
 
         // Track prep & Health
-        add("Find mixable tracks…", "Discover harmonically and tempo-compatible tracks", "Track prep", "harmonic mixing camelot key bpm compatible", "workflow:mix");
+        add("Find matches", "Tracks that go well after the selected one", "Track prep", "mixable tracks suggest suggestions harmonic mixing camelot key bpm compatible", "find-matches");
         add("Generate cues from a template…", "Batch-create intro, drop, break, and outro cues or loops", "Track prep", "cue template loops batch markers", "workflow:cues");
         add("Match a set list…", "Paste a tracklist and match it against your library", "Track prep", "setlist tracklist match playlist", "workflow:setlist");
         add("Clean up metadata…", "Run batch text cleanup recipes on titles, artists, genres", "Track prep", "batch recipe cleanup titlecase regex split", "workflow:recipes");
@@ -152,7 +153,7 @@ impl Controller {
         add("Waveform look…", "Style, shape, and colors of every waveform", "Settings & help", "waveform style colors theme bars outline appearance", "waveform-look");
         add("Key analysis settings…", "Switch between Drone-v2 and KeyMyna key detection engines", "Settings & help", "drone keymyna key engine", "workflow:key");
         add("Tune energy estimates…", "Fit the estimates to tracks you know", "Settings & help", "energy scale reference calibrate", "workflow:energy");
-        add("Suggestion settings…", "Learn from your sets, or start over", "Settings & help", "suggestions learning learn reset", "workflow:suggestions");
+        add("Match settings…", "Learn from your sets, or start over", "Settings & help", "matches suggestions suggestion learning learn reset", "workflow:suggestions");
         add("Local API settings…", "Enable and inspect the local HTTP API and bearer token", "Settings & help", "http api token curl automation", "workflow:api");
         add("Keyboard shortcuts", "View all keyboard shortcuts", "Settings & help", "hotkeys keybindings help", "shortcuts");
 
@@ -452,16 +453,16 @@ const SHORTCUTS: &[ShortcutGroup] = &[
     ("Set", 0, &[
         ("Return", "Add the next track at this slot"),
         ("⌥↑  ⌥↓", "Move the slot"),
-        ("S", "Suggest tracks for the slot"),
+        ("S", "Find a match for the slot"),
         ("M", "Move to Maybe, or put back"),
         ("P", "Pin, so automatic changes leave it alone"),
         ("⌫", "Remove"),
     ]),
-    ("Suggestions", 0, &[
+    ("Matches", 0, &[
         ("Space", "Play the chosen track"),
-        ("Return", "Put it in the slot"),
-        ("⌘[  ⌘]", "Slot before and after"),
-        ("⌘Z", "Take the last one out again"),
+        ("Return", "Add it to the queue, or put it in the slot"),
+        ("←  →", "Slot before and after"),
+        ("A", "Add to the open set"),
     ]),
     ("Fill and reorder", 0, &[
         ("Space", "Play the track"),

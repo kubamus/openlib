@@ -66,7 +66,6 @@ enum Page {
     Cues,
     Phrases,
     PhraseCues,
-    Mix,
     SetList,
     Tracklist,
     Key,
@@ -95,7 +94,6 @@ impl Page {
             "cues" => Self::Cues,
             "phrases" => Self::Phrases,
             "phrase-cues" => Self::PhraseCues,
-            "mix" | "mixable" => Self::Mix,
             "setlist" => Self::SetList,
             "tracklist" => Self::Tracklist,
             "key" => Self::Key,
@@ -177,10 +175,6 @@ impl Page {
                 "Analyze or edit song structure, vocal timing, and mix anchors for the focused track.",
             ),
             Self::PhraseCues => ("Cue suggestions", "Preview and add suggested hot cues."),
-            Self::Mix => (
-                "Find mixable tracks",
-                "Find matches for a reference track by tempo and musical key.",
-            ),
             Self::SetList => (
                 "Match a set list",
                 "Find track requests in your library and save the matched tracks as a playlist.",
@@ -198,8 +192,8 @@ impl Page {
                 "Set the energy of tracks you know well and use them as references. The estimates of all other tracks then follow your scale.",
             ),
             Self::Suggestions => (
-                "Suggestions",
-                "Suggestions fit your tracks to a slot by BPM, key and your energy plan. They can also learn from what you keep and play.",
+                "Matches",
+                "Matches are the tracks that fit after another one, or in a slot of a set. They can also learn from what you keep and play.",
             ),
             Self::Api => (
                 "Local API",
@@ -223,7 +217,6 @@ impl Page {
                 Self::Recipes,
                 Self::Cues,
                 Self::Phrases,
-                Self::Mix,
                 Self::SetList,
                 Self::Incoming,
                 Self::Duplicates,
@@ -253,7 +246,7 @@ impl Page {
                 backend,
                 context.focused.context("Load a track to review its cue suggestions.")?,
             ),
-            Self::Recipes | Self::Cues | Self::Mix | Self::SetList | Self::Tracklist => {
+            Self::Recipes | Self::Cues | Self::SetList | Self::Tracklist => {
                 prepare::open(self, backend, context)
             }
             Self::Energy => energy::open(backend),
@@ -724,12 +717,6 @@ impl Picker {
     }
 }
 
-#[derive(Clone, Copy)]
-enum TrackTarget {
-    SetList(usize),
-    Reference,
-}
-
 enum CommandResult {
     Cancelled,
     Message(String),
@@ -741,9 +728,9 @@ enum CommandResult {
     PhrasePairPreview { from: String, out: f64, to: String, enter: f64 },
     CopyApiToken,
     Navigate(String),
-    Queue(String, bool),
     ChooseTrack {
-        target: TrackTarget,
+        /// The row it is for.
+        row: usize,
         label: String,
         id: String,
     },
@@ -1206,32 +1193,15 @@ impl Session {
             Ok(CommandResult::PhrasePairPreview { from, out, to, enter }) => {
                 ui.global::<Deck>().invoke_phrase_pair_preview(from.into(), out as f32, to.into(), enter as f32)
             }
-            Ok(CommandResult::Queue(id, next)) => {
-                ui.global::<Deck>().invoke_enqueue_id(id.into(), next)
-            }
-            Ok(CommandResult::ChooseTrack { target, label, id }) => {
+            Ok(CommandResult::ChooseTrack { row, label, id }) => {
                 let Some(previous) = self.back.last_mut() else {
                     return;
                 };
-                match target {
-                    TrackTarget::SetList(row) => {
-                        let Some(item) = previous.rows.get_mut(row) else {
-                            return;
-                        };
-                        item.options.select_value(label, id);
-                        item.detail = "Library match selected".into();
-                    }
-                    TrackTarget::Reference => {
-                        let Some(field) = previous
-                            .fields
-                            .iter_mut()
-                            .find(|field| field.key == "reference")
-                        else {
-                            return;
-                        };
-                        field.options.select_value(label, id);
-                    }
-                }
+                let Some(item) = previous.rows.get_mut(row) else {
+                    return;
+                };
+                item.options.select_value(label, id);
+                item.detail = "Library match selected".into();
                 self.screen = self.back.pop().expect("previous results exist");
                 self.render(ui);
             }

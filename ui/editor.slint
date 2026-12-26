@@ -157,9 +157,9 @@ export component Inspector inherits Rectangle {
                             }
                             ActionButton {
                                 icon: "mix";
-                                description: "Find mixable tracks";
+                                description: "Find matches";
                                 tooltip: "Find tracks that mix with this one";
-                                clicked => { Workspace.command("workflow:mix"); }
+                                clicked => { Workspace.command("inspected-matches"); }
                             }
                             ActionButton {
                                 icon: "spectrum";

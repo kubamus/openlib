@@ -11,7 +11,6 @@ use unicode_normalization::{UnicodeNormalization, char::canonical_combining_clas
 pub const ACTIONS: &[&str] = &[
     "previewRecipe",
     "applyRecipe",
-    "mixableTracks",
     "matchSetList",
     "saveMatchedPlaylist",
     "matchTracklist",
@@ -317,79 +316,8 @@ pub fn tempo_match(reference: f64, bpm: f64, tolerance: f64) -> Option<(f64, f64
     (offset <= tolerance).then_some((effective, offset))
 }
 
-fn key_compatibility(
-    first: Option<(i32, bool)>,
-    second: Option<(i32, bool)>,
-) -> (&'static str, u8) {
-    let (Some(first), Some(second)) = (first, second) else {
-        return ("Key unavailable", 3);
-    };
-    match key_relation(first, second) {
-        KeyRelation::Same => ("Same key", 0),
-        KeyRelation::Relative => ("Relative key", 1),
-        KeyRelation::Up | KeyRelation::Down => ("Adjacent key", 1),
-        KeyRelation::Other => ("Different key", 4),
-    }
-}
-
-fn number(value: &Value) -> Option<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_str()?.trim().parse().ok())
-}
-
 fn round(value: f64) -> f64 {
     (value * 100.).round_ties_even() / 100.
-}
-
-fn mixable_tracks(tracks: &[Value], payload: &Value) -> Result<Value> {
-    let seed = tracks
-        .iter()
-        .find(|item| item["id"] == payload["id"])
-        .context("Choose a reference track with a BPM.")?;
-    let tempo = number(&seed["bpm"])
-        .filter(|tempo| *tempo != 0.)
-        .context("Choose a reference track with a BPM.")?;
-    let threshold = payload
-        .get("tolerance")
-        .map_or(Some(MIX_TOLERANCE), number)
-        .filter(|value| *value > 0. && *value <= 100.)
-        .context("Enter a BPM tolerance between 0 and 100%.")?;
-    ensure!(
-        tempo.is_finite() && tempo > 0.,
-        "Enter a BPM tolerance between 0 and 100%."
-    );
-    let seed_key = camelot(field(seed, "key"));
-    let harmonic = payload.get("harmonicOnly").is_none_or(truthy);
-    let mut candidates = Vec::new();
-    for track in tracks {
-        if track["id"] == seed["id"] || truthy(&track["archived"]) || truthy(&track["missing"]) {
-            continue;
-        }
-        let Some((effective, offset)) =
-            number(&track["bpm"]).and_then(|bpm| tempo_match(tempo, bpm, threshold))
-        else {
-            continue;
-        };
-        let (reason, rank) = key_compatibility(seed_key, camelot(field(track, "key")));
-        if harmonic && rank > 1 {
-            continue;
-        }
-        let title: String = field(track, "title").case_fold().collect();
-        candidates.push((rank, offset, title, json!({"track": track, "keyMatch": reason, "tempoDifference": round(offset), "effectiveBpm": round(effective)})));
-    }
-    candidates.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.total_cmp(&b.1))
-            .then_with(|| a.2.cmp(&b.2))
-    });
-    Ok(Value::Array(
-        candidates
-            .into_iter()
-            .take(100)
-            .map(|(_, _, _, item)| item)
-            .collect(),
-    ))
 }
 
 fn normalize(value: &str) -> String {
@@ -731,7 +659,7 @@ pub fn dispatch(library: &Library, action: &str, payload: &Value) -> Result<Valu
             "createPlaylist",
             &json!({"name": payload["name"], "trackIds": payload["trackIds"]}),
         ),
-        "previewRecipe" | "mixableTracks" | "matchSetList" | "matchTracklist" => {
+        "previewRecipe" | "matchSetList" | "matchTracklist" => {
             let tracks = library.lightweight_tracks()?;
             if action == "previewRecipe" {
                 return recipe_preview(&tracks, payload);
@@ -748,7 +676,6 @@ pub fn dispatch(library: &Library, action: &str, payload: &Value) -> Result<Valu
                 })
                 .collect();
             match action {
-                "mixableTracks" => mixable_tracks(&summary, payload),
                 "matchTracklist" => match_tracklist(&summary, payload),
                 _ => match_set_list(&summary, payload),
             }
@@ -858,16 +785,6 @@ mod tests {
         );
         assert!(match_tracklist(&[], &json!({"text": 5})).is_err());
         assert!(match_tracklist(&[], &json!({"text": "a\n".repeat(301)})).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn finds_relative_keys_at_double_time() -> Result<()> {
-        let matches = mixable_tracks(&tracks(), &json!({"id":"first","tolerance":4}))?;
-        assert_eq!(matches.as_array().unwrap().len(), 1);
-        assert_eq!(matches[0]["track"]["id"], "second");
-        assert_eq!(matches[0]["keyMatch"], "Relative key");
-        assert_eq!(matches[0]["effectiveBpm"].as_f64(), Some(122.));
         Ok(())
     }
 }

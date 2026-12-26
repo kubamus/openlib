@@ -1,4 +1,4 @@
-//! Settings for suggestions: whether they learn from the user's sets, and from what.
+//! Settings for matches: whether they learn from the user's sets, and from what.
 
 use super::*;
 
@@ -34,7 +34,7 @@ fn screen(state: &Value) -> Screen {
 fn ask() -> Screen {
     let mut screen = Screen::titled(
         "Start over?",
-        "Suggestions forget what they know about your tracks and count from now on. Your sets and your play history stay as they are.",
+        "Matches forget what they know about your tracks and count from now on. Your sets and your play history stay as they are.",
     );
     screen
         .actions

@@ -23,7 +23,7 @@ pub(in crate::desktop) enum MenuTarget {
     Slot(String),
     /// A track on the Maybe shelf of the open set.
     Maybe(String),
-    /// Presets of the Suggestions sheet.
+    /// Presets of the Matches tab.
     Presets,
 }
 
@@ -110,7 +110,7 @@ fn track_menu(menu: TrackMenu<'_>) -> (Vec<MenuOption>, Vec<MenuOption>) {
         });
     }
     if one {
-        items.push(section(item("Find mixes", "workflow:mix")));
+        items.push(section(item("Find matches", "find-matches")));
         items.push(enabled(item("Analyze…", "analyze"), found));
         items.push(item("Phrases…", "workflow:phrases"));
         items.push(enabled(item("Spectrogram", "spectrogram"), found));
@@ -368,6 +368,7 @@ impl Controller {
                     item("Add to queue", "queue"),
                     item("Load without playing", "load"),
                     section(item("Add to playlist…", "add-to-playlist")),
+                    section(item("Find matches", "matches")),
                     item("Show in library", "show"),
                 ];
                 if self.sets().open_id().is_some() {
@@ -436,6 +437,7 @@ impl Controller {
                     item("Track columns…", "track-columns"),
                     item("More filters…", "filters"),
                     section(item("Show mixes next", "panel:mixes")),
+                    item("Show matches", "panel:matches"),
                     item("Show track details", "panel:details"),
                     item("Show playback queue", "panel:queue"),
                     section(item("Library activity", "activity")),
@@ -548,7 +550,7 @@ mod tests {
     #[test]
     fn several_tracks_leave_out_what_needs_one() {
         let (items, files) = track_menu(TrackMenu { count: 3, manual: true, ..Default::default() });
-        for action in ["play", "inspect", "spectrogram", "workflow:phrases", "workflow:mix"] {
+        for action in ["play", "inspect", "spectrogram", "workflow:phrases", "find-matches"] {
             assert!(!actions(&items).contains(&action), "{action}");
         }
         for action in ["reveal", "copy-track-path", "load-deck", "relink"] {
