@@ -16,7 +16,7 @@ use slint::{
 };
 
 use super::super::{
-    Focus, Sets, Workflows,
+    Focus, Sets, Suggest, Workflows,
     focus::{find, voice},
     jobs::Jobs,
 };
@@ -496,7 +496,7 @@ fn steps() -> Vec<(&'static str, Act, Check)> {
                     && stage.ui().global::<Sets>().get_redo().starts_with("Add ")
             },
         ),
-        // From Mixes next, over the Set tab, into the set.
+        // From Matches, over the Set tab, into the set.
         step(
             "an empty slot below",
             |stage| {
@@ -514,29 +514,29 @@ fn steps() -> Vec<(&'static str, Act, Check)> {
             },
         ),
         step(
-            "Mixes next",
+            "Matches",
             |stage| {
-                stage.command("panel:mixes");
+                stage.command("panel:matches");
                 Ok(())
             },
             |stage| {
                 let ui = stage.ui();
-                ui.global::<Workspace>().get_mixes().row_count() > 0
+                ui.global::<Suggest>().get_rows().row_count() > 0
                     && !ui.global::<Sets>().get_shown()
                     && find(&ui, "Set, Friday").is_some()
             },
         ),
         step(
-            "a mix dragged over the Set tab opens it",
+            "a match dragged over the Set tab opens it",
             |stage| {
                 let mix = stage
                     .ui()
-                    .global::<Workspace>()
-                    .get_mixes()
+                    .global::<Suggest>()
+                    .get_rows()
                     .row_data(0)
-                    .context("No mixes.")?;
+                    .context("No matches.")?;
                 stage.keep(vec![mix.title.to_string()]);
-                stage.grab(stage.at(&format!("Play {}, ", mix.title), (0.4, 0.5))?)?;
+                stage.grab(stage.at(&mix.spoken, (0.5, 0.5))?)?;
                 let tab = stage.at("Set, Friday", (0.5, 0.5))?;
                 stage.point(tab)?;
                 stage.point(LogicalPosition::new(tab.x + 1.0, tab.y))

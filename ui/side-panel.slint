@@ -1,168 +1,11 @@
 import { ScrollView, ListView } from "std-widgets.slint";
-import { ActionButton, IconButton, Theme, VectorIcon, UnderlineTab, KeyBadge, CoverArt } from "theme.slint";
-import { Workspace, MixRow } from "workspace-data.slint";
-import { TableLayout } from "table-layout.slint";
+import { ActionButton, IconButton, Theme, VectorIcon, UnderlineTab } from "theme.slint";
+import { Workspace } from "workspace-data.slint";
 import { Deck, QueueTrack, TrackDropZone } from "deck.slint";
 import { Inspector } from "editor.slint";
 import { Sets, SetPanel } from "sets.slint";
 import { MatchesPanel } from "suggest.slint";
 import { Focus, FocusEntry, ChoiceKeys } from "focus.slint";
-
-component MixTrack inherits Rectangle {
-    in property <MixRow> entry;
-    in property <bool> first;
-    in property <bool> last;
-    private property <bool> active: hit.has-hover || play.hovered || add.hovered || add-to-set.hovered || focus.has-focus || play.keyboard-focus || add.keyboard-focus;
-    // With a set open there is a second button.
-    private property <length> aside: root.active && Sets.open-id != "" ? 74px : 56px;
-    height: 46px;
-    accessible-role: button;
-    accessible-label: "Play " + root.entry.title + ", " + root.entry.artist + ", " + root.entry.bpm + " BPM, " + root.entry.key;
-    accessible-action-default => { root.act("play"); }
-    forward-focus: focus;
-    function act(action: string) { Workspace.mix-command(root.entry.id, action); }
-
-    Rectangle {
-        x: -8px; y: 1px; width: parent.width + 16px; height: parent.height - 2px;
-        border-radius: Theme.radius;
-        background: hit.has-hover || play.hovered || add.hovered || add-to-set.hovered ? Theme.hover : transparent;
-        border-width: focus.has-focus && Focus.by-keys ? 2px : 0px;
-        border-color: Theme.focus;
-    }
-    Rectangle {
-        focus := FocusScope {
-            key-pressed(event) => {
-                if (Focus.asks-menu(event.text, event.modifiers.shift, event.modifiers.meta)) {
-                    Workspace.open-context-menu("mix", root.entry.id, 0, root.absolute-position.x + 45px, root.absolute-position.y + root.height - 4px);
-                    return accept;
-                }
-                if (event.modifiers.alt || event.modifiers.control || event.modifiers.meta) { return reject; }
-                if (event.text == Key.DownArrow) { if (!root.last) { Focus.step(true); } return accept; }
-                if (event.text == Key.UpArrow) { if (!root.first) { Focus.step(false); } return accept; }
-                if (event.text == " " || event.text == Key.Return) { root.act("play"); return accept; }
-                if ((event.text == "a" || event.text == "A") && !event.repeat && Sets.open-id != "") { root.act("add-to-set"); return accept; }
-                return reject;
-            }
-        }
-        DragArea {
-            allow-copy: true;
-            allow-move: true;
-            // -1: this track alone, whatever is selected in the table.
-            data: Workspace.transfer-for-track(root.entry.id, -1);
-            hit := TouchArea {
-                clicked => { focus.focus(); }
-                double-clicked => { root.act("play"); }
-                pointer-event(event) => {
-                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                        Workspace.open-context-menu("mix", root.entry.id, 0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                    }
-                }
-            }
-        }
-        CoverArt { x: 0px; y: 6px; width: 34px; height: 34px; cover: root.entry.cover; has-cover: root.entry.has-cover; }
-        Text {
-            x: 45px; y: 6px; width: parent.width - 45px - root.aside; height: 18px;
-            text: root.entry.title; color: Theme.fg; font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
-            accessible-role: none;
-        }
-        Text {
-            x: 45px; y: 24px; width: parent.width - 45px - root.aside; height: 16px;
-            accessible-role: none; text: root.entry.artist; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
-        }
-        Text {
-            visible: !root.active;
-            x: parent.width - 70px; y: 6px; width: 70px; height: 18px;
-            accessible-role: none; text: root.entry.bpm; color: Theme.fg; font-size: 14px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center;
-        }
-        Text {
-            visible: !root.active;
-            x: parent.width - 80px; y: 24px; width: 80px; height: 16px;
-            accessible-role: none; text: root.entry.delta; color: Theme.faint; font-size: 12px; horizontal-alignment: right; vertical-alignment: center;
-        }
-        play := IconButton {
-            x: 2px; y: 8px; width: 30px; height: 30px; horizontal-padding: 0px;
-            opacity: root.active ? 1 : 0;
-            icon: "play"; icon-size: 14px;
-            background: Theme.art-scrim;
-            description: "Play " + root.entry.title;
-            tab-stop: false;
-            clicked => { root.act("play"); }
-            right-clicked(x, y) => { Workspace.open-context-menu("mix", root.entry.id, 0, x, y); }
-        }
-        add := IconButton {
-            x: parent.width - 30px; y: 8px; width: 30px; height: 30px; horizontal-padding: 0px;
-            opacity: root.active ? 1 : 0;
-            icon: "queue"; icon-size: 15px;
-            description: "Add " + root.entry.title + " to the queue";
-            tooltip: "Add to queue";
-            tab-stop: false;
-            clicked => { root.act("queue"); }
-            right-clicked(x, y) => { Workspace.open-context-menu("mix", root.entry.id, 0, x, y); }
-        }
-        add-to-set := IconButton {
-            visible: Sets.open-id != "";
-            x: parent.width - 60px; y: 8px; width: 30px; height: 30px; horizontal-padding: 0px;
-            opacity: root.active ? 1 : 0;
-            icon: "plus"; icon-size: 14px;
-            description: "Add " + root.entry.title + " " + Sets.add-hint;
-            tooltip: "Add " + Sets.add-hint;
-            tab-stop: false;
-            clicked => { root.act("add-to-set"); }
-            right-clicked(x, y) => { Workspace.open-context-menu("mix", root.entry.id, 0, x, y); }
-        }
-    }
-}
-
-// To where there are more of them. The button goes with this tab, so the keyboard moves along.
-component MoreMatches inherits HorizontalLayout {
-    in property <string> label;
-    alignment: start;
-    ActionButton { icon: "mix"; label: root.label; clicked => { Workspace.command("mix-matches"); } }
-}
-
-component MixesPanel inherits Rectangle {
-    if Workspace.mixes.length == 0 : VerticalLayout {
-        padding: 18px; padding-top: 24px;
-        spacing: 4px;
-        alignment: start;
-        Text { text: Workspace.mix-label == "" ? "Nothing to match yet" : "No matches"; color: Theme.fg; font-size: 13.5px; font-weight: 600; }
-        Text {
-            text: Workspace.mix-label != "" ? "No other track fits the key and tempo of " + Workspace.mix-title + "." :
-                Workspace.mix-title != "" ? Workspace.mix-title + " needs a BPM and a key. Analyze it to see what mixes with it." :
-                "Load or select a track to see what mixes with it.";
-            color: Theme.muted; font-size: 12.5px; wrap: word-wrap;
-        }
-        MoreMatches { padding-top: 10px; label: "Find matches"; }
-    }
-    if Workspace.mixes.length > 0 : scroll := ScrollView {
-        horizontal-scrollbar-policy: always-off;
-        content-width: self.visible-width;
-        VerticalLayout {
-            width: scroll.visible-width;
-            padding-left: 18px; padding-right: 18px; padding-top: 6px; padding-bottom: 18px;
-            alignment: start;
-            // Without a loaded track the matches follow the selection, so say for which one.
-            if Deck.track-id == "" || Deck.auditioning : Text {
-                height: 24px;
-                text: "After " + Workspace.mix-title;
-                color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
-            }
-            for row[index] in Workspace.mixes : VerticalLayout {
-                if row.heading != "" : Rectangle {
-                    height: index > 0 ? 42px : 34px;
-                    Text {
-                        y: parent.height - 30px; height: 30px; width: parent.width - 48px; x: 0px;
-                        accessible-label: row.heading + ", key " + row.badge;
-                        text: row.heading; color: Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center;
-                    }
-                    KeyBadge { x: parent.width - self.width; y: parent.height - 26px; key: row.badge; tint: TableLayout.key-color(row.badge); }
-                }
-                MixTrack { entry: row; first: index == 0; last: index == Workspace.mixes.length - 1; }
-            }
-            MoreMatches { padding-top: 14px; label: "Find more matches"; }
-        }
-    }
-}
 
 component QueueRow inherits Rectangle {
     in property <QueueTrack> track;
@@ -351,24 +194,23 @@ export component SidePanel inherits Rectangle {
         HorizontalLayout {
             x: 14px; width: self.preferred-width;
             spacing: 14px;
-            UnderlineTab { index: 0; text-size: 12.5px; label: "Mixes next"; active: root.tab == 0; ring: tabs.ring; chosen => { root.show("mixes"); } }
-            UnderlineTab { index: 1; text-size: 12.5px; label: "Matches"; active: root.tab == 1; ring: tabs.ring; chosen => { root.show("matches"); } }
-            UnderlineTab { index: 2; text-size: 12.5px; label: "Details"; description: "Track details"; active: root.tab == 2; ring: tabs.ring; chosen => { root.show("details"); } }
+            UnderlineTab { index: 0; text-size: 12.5px; label: "Matches"; active: root.tab == 0; ring: tabs.ring; chosen => { root.show("matches"); } }
+            UnderlineTab { index: 1; text-size: 12.5px; label: "Details"; description: "Track details"; active: root.tab == 1; ring: tabs.ring; chosen => { root.show("details"); } }
             queue-tab := UnderlineTab {
-                index: 3; text-size: 12.5px;
+                index: 2; text-size: 12.5px;
                 label: Deck.queue.length > 0 ? "Queue \{Deck.queue.length}" : "Queue";
                 description: Deck.queue.length > 0 ? "Queue, \{Deck.queue.length} " + (Deck.queue.length == 1 ? "track" : "tracks") : "Queue";
-                active: root.tab == 3; ring: tabs.ring;
+                active: root.tab == 2; ring: tabs.ring;
                 chosen => { root.show("queue"); }
             }
             if Sets.open-id != "" : UnderlineTab {
-                index: 4; text-size: 12.5px; label: "Set"; description: "Set, " + Sets.name;
-                active: root.tab == 4; ring: tabs.ring;
+                index: 3; text-size: 12.5px; label: "Set"; description: "Set, " + Sets.name;
+                active: root.tab == 3; ring: tabs.ring;
                 chosen => { root.show("set"); }
                 Rectangle {
                     x: -8px; width: parent.width + 16px;
                     background: over-set.has-drag ? Theme.key-fill : transparent;
-                    // Tracks come from Mixes next too, so the tab opens for what is dragged over it.
+                    // Tracks come from Matches too, so the tab opens for what is dragged over it.
                     over-set := DropArea {
                         can-drop(event) => {
                             if (!Sets.can-drop-at-end(event.data)) { return DragAction.none; }
@@ -386,17 +228,16 @@ export component SidePanel inherits Rectangle {
             drop := TrackDropZone { queue: true; }
         }
         tabs := ChoiceKeys {
-            count: Sets.open-id != "" ? 5 : 4;
+            count: Sets.open-id != "" ? 4 : 3;
             current: root.tab;
-            chosen(index) => { root.show(index == 0 ? "mixes" : index == 1 ? "matches" : index == 2 ? "details" : index == 3 ? "queue" : "set"); }
+            chosen(index) => { root.show(index == 0 ? "matches" : index == 1 ? "details" : index == 2 ? "queue" : "set"); }
         }
     }
     Rectangle {
         y: 42px; height: parent.height - 42px;
-        if root.tab == 0 : MixesPanel {}
-        if root.tab == 1 : MatchesPanel {}
-        if root.tab == 2 : Inspector { width: 100%; height: 100%; }
-        if root.tab == 3 : QueuePanel {}
-        if root.tab == 4 : SetPanel {}
+        if root.tab == 0 : MatchesPanel {}
+        if root.tab == 1 : Inspector { width: 100%; height: 100%; }
+        if root.tab == 2 : QueuePanel {}
+        if root.tab == 3 : SetPanel {}
     }
 }

@@ -29,7 +29,7 @@ Select a track and open the **Matches** tab in the side panel, or right-click th
 
 - Choose how close BPM and key must be. **More options** has the rest, such as genres, tags, energy and presets.
 - **Listen** plays the chosen match, and **Add to queue** lines it up.
-- Select another track to match that one. With a set open, **Set slot** finds tracks for a slot instead.
+- Select another track to match that one, or choose **Match loaded track**. With a set open, **Set slot** finds tracks for a slot instead.
 
 ## Sets
 

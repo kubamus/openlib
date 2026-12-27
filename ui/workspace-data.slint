@@ -36,20 +36,6 @@ export struct TrackRow {
     energy-estimated: bool,
 }
 
-export struct MixRow {
-    id: string,
-    title: string,
-    artist: string,
-    bpm: string,
-    delta: string,
-    key: string,
-    cover: image,
-    has-cover: bool,
-    // Set on the first row of each group only.
-    heading: string,
-    badge: string,
-}
-
 export struct NavigationRow {
     id: string,
     name: string,
@@ -174,13 +160,10 @@ export global Workspace {
     callback open-shelf(string);
     callback save-pane-sizes();
     in-out property <bool> panel-open: true;
-    // Mixes asked for where the panel does not stay open on its own; not remembered.
-    in-out property <bool> mixes-open;
-    // "Mixes next": what follows the loaded track, or the cursor track when nothing is loaded.
-    in property <[MixRow]> mixes;
+    // The key and title of the loaded track, or of the cursor track when nothing is loaded.
     in property <string> mix-label;
     in property <string> mix-title;
-    callback refresh-mixes();
+    callback refresh-mix();
     callback mix-command(string, string);
     // Non-empty while the "Mixes with" filter is on, pinned to the track it started from.
     in property <string> mix-filter-label;

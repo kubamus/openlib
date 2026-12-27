@@ -635,7 +635,7 @@ impl Controller {
     }
 
     /// The only way the right panel changes, so what it opens is always visible:
-    /// "mixes", "matches", "details", "queue", "set", "dismiss" (back to its resting state) or "hide".
+    /// "matches", "details", "queue", "set", "dismiss" (back to its resting state, with Matches) or "hide".
     pub(super) fn show_panel(&self, panel: &str) {
         if !self.leave_tools() {
             return;
@@ -651,7 +651,6 @@ impl Controller {
         if (panel == "queue") != deck.get_queue_open() {
             deck.invoke_toggle_queue();
         }
-        view.set_mixes_open(panel == "mixes");
         if panel == "matches" {
             self.aim_matches();
         }
@@ -663,9 +662,12 @@ impl Controller {
                 view.set_inspector_open(true);
                 self.render_inspector(true);
             }
-            "mixes" | "hide" => {
-                view.set_panel_open(panel == "mixes");
-                view.invoke_save_pane_sizes();
+            "matches" | "hide" => {
+                let open = panel == "matches";
+                if view.get_panel_open() != open {
+                    view.set_panel_open(open);
+                    view.invoke_save_pane_sizes();
+                }
             }
             _ => {}
         }

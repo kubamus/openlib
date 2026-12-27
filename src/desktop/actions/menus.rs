@@ -436,8 +436,7 @@ impl Controller {
                 let mut items = vec![
                     item("Track columns…", "track-columns"),
                     item("More filters…", "filters"),
-                    section(item("Show mixes next", "panel:mixes")),
-                    item("Show matches", "panel:matches"),
+                    section(item("Show matches", "panel:matches")),
                     item("Show track details", "panel:details"),
                     item("Show playback queue", "panel:queue"),
                     section(item("Library activity", "activity")),

@@ -20,12 +20,12 @@
 | Preparation | Under the stage | Cues, Beatgrid, Phrases and Timeline. Opening it hides nothing: the side panel stays beside it, search and filters stay above the table, and its waveform gets shorter before the stage does. |
 | Filter row | 30 px controls | Search, then filters, then the count, then adding music on the right. |
 | Table | Rows 48 px, compact 29 px | Runs from edge to edge and fades at the right edge when more columns follow. Spare width goes to the waveform and the title. |
-| Side panel | Resizable | A raised card, 8 px from the window edge. Mixes next, Matches, Details, Queue and, while a set is open, Set. At least 290 px wide, 330 px with a set. Docked when it fits, beside the table and the cue editor; over the table when it does not. The button beside **Add music** opens and closes it, and never moves. |
+| Side panel | Resizable | A raised card, 8 px from the window edge. Matches, Details, Queue and, while a set is open, Set. At least 290 px wide, 330 px with a set. Docked when it fits, beside the table and the cue editor; over the table when it does not. The button beside **Add music** opens and closes it, and never moves. |
 | Sets page | In place of the table | Opened from the "Sets" heading in the sidebar. Search, **From a tracklist…**, **New set**, then one row per set: name, date and tracks, and its length against the target. Opening a set goes back to the library with the set in the side panel. |
 
 Everything in the content column starts and ends on `Theme.gutter` (24 px). The window works down to 820 × 620: labels shorten first, then secondary actions move into a menu. A control never disappears without another way to reach it.
 
-Escape closes the front-most thing: a menu or dialog, then the waveform look or library activity, then the options in Matches or, from a slot's matches, back to the slot, then a side panel that lies over the table. After that it clears the search, leaves a tool page, closes preparation, then the side panel's Matches, Details, Queue or Set, and last the message at the bottom.
+Escape closes the front-most thing: a menu or dialog, then the waveform look or library activity, then the options in Matches or, from a slot's matches, back to the slot, then a side panel that lies over the table. After that it clears the search, leaves a tool page, closes preparation, then the side panel's Details, Queue or Set, back to Matches, and last the message at the bottom.
 
 ## Tokens
 
@@ -85,7 +85,7 @@ Waveforms are drawn in Rust by one painter, [`src/desktop/wave_image.rs`](src/de
 - **Slots are numbered rows, with the way in above each.** A smooth transition is faint, a workable one muted. A weak one is white, bold and has a mark, so it never depends on colour. The count at the top steps through the weak ones and keeps its line when there are none.
 - **An empty slot is an outline** with its number and "Choose a track", or the tracklist line it came from.
 - **One slot can be the target.** A click or Return marks it, and again takes the mark away. An added track fills it when it is empty and goes after it when it is not; without a target it goes to the end. After a fill the next empty slot is the target. The add button says which: "Add to slot 3".
-- **A drop says where it lands:** a line between slots, a fill on a slot. Dragging over the Set tab opens it, because Mixes next is in the same panel.
+- **A drop says where it lands:** a line between slots, a fill on a slot. Dragging over the Set tab opens it, because Matches is in the same panel.
 - **Maybe stays at the bottom** and never moves, so there is always somewhere to drop a track. It opens when it holds any.
 - **⌘Z has two histories.** It is the set's while the Set tab shows and the set was edited last, or the keyboard is in the panel. Otherwise it is the library's. An edit counts from the moment it is accepted, not when it is saved, and stops counting if it turns out to change nothing. An edit made outside the panel says so in a message with Undo, which only takes back that edit.
 - **An accepted edit is never lost.** Edits wait in a queue that belongs to their set (`src/desktop/sets/queue.rs`), also after the set is closed or another one opened, and on quit. Each is worked out on the set as it is by then and carries its revision. Duplicate, Save as playlist, the details and Delete wait for the edits before them.
@@ -115,7 +115,7 @@ Waveforms are drawn in Rust by one painter, [`src/desktop/wave_image.rs`](src/de
 
 ## Matches
 
-- **One tab answers one question: what goes well here?** Without a set it is about the selected track, and follows the selection. With a set open, two segments choose between that and a slot. The slot's "Find match" button, S, the menus and ⌘K open it. "Mixes next" stays the quick look for the track that plays, and leads to this tab.
+- **One tab answers one question: what goes well here?** Without a set it is about the selected track, and follows the selection. With a set open, two segments choose between that and a slot. The slot's "Find match" button, S, the menus and ⌘K open it. It is the panel's first tab, and the one it rests on. While another track is loaded, "Match loaded track" goes to that one, until the selection changes.
 - **It explains itself.** One line says what to do while there are matches. Without a track three short lines say how to begin, and a track with neither BPM nor key offers to be analyzed. The two rules are always in view, in full words.
 - **What must match is on top, everything else is under "More options",** in place of the matches, with a number when something there is not as usual. A changed rule or another track asks again after a short pause. The old rows stay until the new ones come, and dim only when that takes longer than 0.3 s.
 - **Every row says why it is there,** in words. For a slot that is the way in and the way out, with the energy beside the artist. It never shows a score or promises a perfect track. A weak mix has a sign and words.

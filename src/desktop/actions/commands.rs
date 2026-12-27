@@ -82,8 +82,7 @@ impl Controller {
         }
         add("Manage tags…", "Create, rename, or delete library vocabulary tags", "Library", "vocabulary tags rename delete", "manage-tags");
         add("Show track details", "Open or focus the Track details inspector (⌘I)", "Library", "inspector metadata info", "inspect");
-        add("Show mixes next", "What mixes with the loaded or selected track", "Library", "harmonic compatible panel", "panel:mixes");
-        add("Show matches", "Your tracks that fit, best first", "Library", "mixable suggest suggestions panel", "panel:matches");
+        add("Show matches", "Your tracks that fit, best first", "Library", "mixes next harmonic compatible mixable suggest suggestions panel", "panel:matches");
         add("Show playback queue", "Tracks lined up to play", "Library", "queue up next panel", "panel:queue");
         add("Search all tracks", "Jump to All tracks collection", "Library", "all tracks library", "library");
         add("Show incoming tracks", "Review newly watched or imported tracks", "Library", "incoming watch review", "incoming");

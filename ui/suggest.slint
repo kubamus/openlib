@@ -46,7 +46,8 @@ export struct SuggestLoosen {
 
 // The Matches tab. The logic is in src/desktop/suggest.rs.
 export global Suggest {
-    // The tab is chosen. Only `show_panel` changes it.
+    // The tab was asked for, which opens the panel where it does not stay open on its own.
+    // Without another tab it is the one that shows. `show_panel` sets this.
     in-out property <bool> shown;
     // The panel really shows it, and nothing covers the panel.
     callback showing(bool);
@@ -67,7 +68,9 @@ export global Suggest {
     // All of that in one sentence.
     in property <string> around;
     // There is no track to match.
-    in property <bool> no-track;
+    in property <bool> no-track: true;
+    // The track that is matched.
+    in property <string> track-id;
     // The track has neither a BPM nor a key.
     in property <bool> bare;
 
@@ -250,13 +253,22 @@ component SideLine inherits HorizontalLayout {
     if !root.strong : Rectangle { horizontal-stretch: 1; }
 }
 
-component TrackHead inherits Rectangle {
-    accessible-role: text;
-    accessible-label: "Matches for " + Suggest.around;
-    VerticalLayout {
-        Quiet { text: "Matches for"; accessible-role: none; }
-        SideLine { strong: true; side: Suggest.before; }
+component TrackHead inherits VerticalLayout {
+    HorizontalLayout {
+        height: 24px; spacing: 6px;
+        Text {
+            horizontal-stretch: 1; min-width: 0px;
+            text: "Matches for"; accessible-label: "Matches for " + Suggest.around;
+            color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
+        }
+        if Deck.track-id != "" && !Deck.auditioning && Deck.track-id != Suggest.track-id : ActionButton {
+            min-height: 24px; max-height: 24px; horizontal-padding: 8px; text-size: 12px; quiet: true;
+            label: "Match loaded track"; description: "Match the loaded track, " + Deck.title;
+            tooltip: Deck.title;
+            clicked => { Workspace.command("mix-matches"); }
+        }
     }
+    SideLine { strong: true; side: Suggest.before; }
 }
 
 component SlotHead inherits VerticalLayout {
@@ -337,7 +349,10 @@ component MatchRow inherits Rectangle {
     in property <bool> chosen;
     in property <bool> ring;
     callback reached();
-    private property <bool> pointed: hover.has-hover || play.hovered || put.hovered;
+    private property <bool> pointed: hover.has-hover || play.hovered || put.hovered || add-to-set.hovered;
+    // Without a slot to put it in, an open set has a button of its own.
+    private property <bool> sets-too: Sets.open-id != "" && !Suggest.in-slot;
+    private property <length> aside: root.pointed && root.sets-too ? 78px : 62px;
     private property <bool> playing: Deck.playing && Deck.track-id == root.track.id;
     height: 62px;
     accessible-role: list-item;
@@ -379,12 +394,12 @@ component MatchRow inherits Rectangle {
     }
     CoverArt { x: 14px; y: 6px; width: 34px; height: 34px; cover: root.track.cover; has-cover: root.track.has-cover; }
     Text {
-        x: 57px; y: 5px; width: parent.width - self.x - 62px; height: 18px;
+        x: 57px; y: 5px; width: parent.width - self.x - root.aside; height: 18px;
         accessible-role: none; text: root.track.title; color: Theme.fg;
         font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
     }
     Text {
-        x: 57px; y: 23px; width: parent.width - self.x - 62px; height: 16px;
+        x: 57px; y: 23px; width: parent.width - self.x - root.aside; height: 16px;
         accessible-role: none; text: root.track.detail; color: Theme.muted;
         font-size: 12px; vertical-alignment: center; overflow: elide;
     }
@@ -417,11 +432,21 @@ component MatchRow inherits Rectangle {
     put := IconButton {
         x: parent.width - 44px; y: 8px; width: 30px; height: 30px; horizontal-padding: 0px;
         opacity: root.pointed ? 1 : 0;
-        icon: "plus"; icon-size: 14px;
+        icon: Suggest.in-slot ? "plus" : "queue"; icon-size: 14px;
         enabled: !Suggest.saving;
         tab-stop: false;
         description: root.track.title + ", " + Suggest.put-label; tooltip: Suggest.put-label;
         clicked => { root.reached(); Suggest.put(root.index); }
+        right-clicked(x, y) => { root.menu(x, y); }
+    }
+    add-to-set := IconButton {
+        visible: root.sets-too;
+        x: parent.width - 74px; y: 8px; width: 30px; height: 30px; horizontal-padding: 0px;
+        opacity: root.pointed ? 1 : 0;
+        icon: "plus"; icon-size: 14px;
+        tab-stop: false;
+        description: "Add " + root.track.title + " " + Sets.add-hint; tooltip: "Add " + Sets.add-hint;
+        clicked => { root.reached(); Workspace.mix-command(root.track.id, "add-to-set"); }
         right-clicked(x, y) => { root.menu(x, y); }
     }
 }

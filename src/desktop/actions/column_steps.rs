@@ -110,12 +110,12 @@ pub(super) fn steps() -> Vec<(&'static str, Act, Check)> {
             "the panel's button opens it",
             |stage| {
                 let ui = stage.ui();
-                let docked = find(&ui, "Mixes next").is_some();
+                let docked = find(&ui, "Matches").is_some();
                 stage.keep(vec![docked.to_string()]);
                 stage.click("Side panel")
             },
             |stage| {
-                let open = find(&stage.ui(), "Mixes next").is_some();
+                let open = find(&stage.ui(), "Matches").is_some();
                 open.to_string() != stage.kept.borrow()[0]
             },
         ),
@@ -123,7 +123,7 @@ pub(super) fn steps() -> Vec<(&'static str, Act, Check)> {
             "and closes it in the same place",
             |stage| stage.click("Side panel"),
             |stage| {
-                let open = find(&stage.ui(), "Mixes next").is_some();
+                let open = find(&stage.ui(), "Matches").is_some();
                 open.to_string() == stage.kept.borrow()[0]
             },
         ),

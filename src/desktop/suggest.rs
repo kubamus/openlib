@@ -469,11 +469,19 @@ impl Controller {
     }
 
     /// The selection moved on, or the track that is matched is gone. A pinned track goes with
-    /// the first other selection, also while the tab does not show it.
+    /// the first other selection, also while the tab does not show it. Without a selection the
+    /// tab keeps its track, so that listening to a match does not replace the list.
     pub(super) fn follow_selection(&self) {
         let cursor = self.state().borrow().cursor.clone();
         self.aim().pinned.take_if(|(_, at)| *at != cursor);
         let about = self.suggestions().with(|open| open.place.clone());
+        if cursor.is_none()
+            && let Some(Place::Track(id)) = &about
+            && let Some(track) = self.state().borrow().catalog.track(id)
+            && track["archived"] != true
+        {
+            return;
+        }
         if about.is_some_and(|place| !place.in_set()) {
             let (place, _) = self.aimed();
             let moved = self.suggestions().with(|open| {
@@ -951,6 +959,11 @@ impl Controller {
         view.set_no_track(*place == Place::Nothing);
         view.set_bare(matches!(place, Place::Track(id) if self.is_bare(id)));
         view.set_in_slot(place.in_set());
+        let track = match place {
+            Place::Track(id) => id.as_str(),
+            _ => "",
+        };
+        view.set_track_id(track.into());
         if !place.in_set() {
             let (track, spoken) = words::track(&answer["previous"]);
             view.set_before(track);

@@ -441,7 +441,6 @@ struct Inner {
     analysis: Jobs,
     rows: Rc<VecModel<TrackRow>>,
     table: super::table::Table,
-    mixes: mixes::Mixes,
     sets: Sets,
     energy: Energy,
     metadata: Rc<VecModel<EditorField>>,
@@ -485,7 +484,6 @@ impl Controller {
             analysis: Jobs::new(backend, "openlib-analysis")?,
             rows: Rc::new(VecModel::default()),
             table,
-            mixes: mixes::Mixes::default(),
             sets: Sets::default(),
             energy: Energy::default(),
             metadata: Rc::new(VecModel::default()),
@@ -504,9 +502,8 @@ impl Controller {
         }
         let view = ui.global::<Workspace>();
         view.set_tracks(controller.0.rows.clone().into());
-        view.set_mixes(controller.0.mixes.rows.clone().into());
         let this = controller.clone();
-        view.on_refresh_mixes(move || this.refresh_mixes());
+        view.on_refresh_mix(move || this.refresh_mix());
         let this = controller.clone();
         view.on_mix_command(move |id, action| {
             if let Err(error) = this.mix_command(&id, &action) {
@@ -651,10 +648,6 @@ impl Controller {
             .collect()
     }
 
-    pub(super) fn mixes(&self) -> &mixes::Mixes {
-        &self.0.mixes
-    }
-
     pub(super) fn sets(&self) -> &Sets {
         &self.0.sets
     }
@@ -780,8 +773,7 @@ impl Controller {
 
     /// Lets go of covers far from the view, in the cache and in the rows.
     fn trim_covers(&self) {
-        let mut keep = self.0.mixes.ids();
-        keep.extend(self.0.sets.cover_ids());
+        let mut keep = self.0.sets.cover_ids();
         let state = self.state().borrow();
         let dropped = self.table().trim_covers(&mut keep, &state.visible);
         if dropped.is_empty() {
@@ -802,11 +794,10 @@ impl Controller {
 
     pub(super) fn schedule_table_covers(&self) {
         self.schedule_table_waves();
-        let mut mix_ids = self.0.mixes.ids();
-        mix_ids.extend(self.0.sets.cover_ids());
+        let panel_ids = self.0.sets.cover_ids();
         let state = self.state().borrow();
         let batch = self.table().cover_batch(
-            mix_ids.iter().filter_map(|id| state.catalog.track(id)),
+            panel_ids.iter().filter_map(|id| state.catalog.track(id)),
             state
                 .visible
                 .iter()
@@ -862,17 +853,6 @@ impl Controller {
                             row.cover = img;
                             row.has_cover = true;
                             this.0.rows.set_row_data(index, row);
-                        }
-                    }
-                    let mixes = &this.0.mixes.rows;
-                    for (index, mut row) in mixes.iter().enumerate().collect::<Vec<_>>() {
-                        if updated.contains(row.id.as_str())
-                            && let Some(track) = state.catalog.track(&row.id)
-                            && let Some(img) = this.table().cached_cover(track)
-                        {
-                            row.cover = img;
-                            row.has_cover = true;
-                            mixes.set_row_data(index, row);
                         }
                     }
                     drop(state);
@@ -1147,7 +1127,7 @@ impl Controller {
                 playback.unload();
             }
         }
-        self.refresh_mixes();
+        self.refresh_mix();
         if let Some(id) = recovered {
             self.show_panel("details");
             self.select_id(&id);
@@ -1549,7 +1529,7 @@ impl Controller {
         }
         drop(state);
         self.render_inspector(false);
-        self.refresh_mixes();
+        self.refresh_mix();
     }
 
     pub fn set_quick_filter(&self, kind: &str, value: &str) {

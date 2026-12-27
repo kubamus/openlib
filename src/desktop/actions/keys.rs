@@ -115,7 +115,7 @@ impl Keys {
             ("the whole library", Do(|ui| {
                 command(ui, "clear-filters");
                 ui.global::<Workspace>().invoke_navigate("library".into());
-                command(ui, "panel:mixes");
+                command(ui, "panel:matches");
             }), |ui, _| ui.global::<Workspace>().get_tracks().row_count() >= 10),
             // The table.
             ("the table takes the keyboard", Do(|ui| {
