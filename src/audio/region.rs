@@ -253,10 +253,7 @@ fn read_native(
                 &samples[(begin - position) as usize * count..(stop - position) as usize * count];
             for (side, output) in sides.iter_mut().enumerate() {
                 output.resize(offset, 0.0);
-                output.extend(chunk.chunks_exact(count).map(|frame| {
-                    let sum: f32 = frame.iter().zip(&*gains).map(|(x, g)| x * g[side]).sum();
-                    if sum.is_finite() { sum } else { 0.0 }
-                }));
+                openlib_dsp::mix_down(chunk, &gains, side, output);
             }
         }
         Ok(position + frames < to)
@@ -405,20 +402,15 @@ impl Kernel {
         let row = phase as usize * width;
         let share = phase.fract() as f32;
         let begin = index - (self.half as i64 - 1);
-        let weights = self.table[row..row + width]
-            .iter()
-            .zip(&self.table[row + width..row + width * 2]);
+        let (left, right) = self.table[row..row + width * 2].split_at(width);
         let inside = usize::try_from(begin)
             .ok()
             .and_then(|begin| input.get(begin..begin + width));
         if let Some(span) = inside {
-            span.iter()
-                .zip(weights)
-                .map(|(sample, (a, b))| sample * (a + (b - a) * share))
-                .sum()
+            openlib_dsp::interpolated(span, left, right, share)
         } else {
             (begin..)
-                .zip(weights)
+                .zip(left.iter().zip(right))
                 .map(|(index, (a, b))| {
                     let index = usize::try_from(index).unwrap_or(usize::MAX);
                     input.get(index).unwrap_or(&0.0) * (a + (b - a) * share)

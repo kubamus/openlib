@@ -1,7 +1,7 @@
 use super::open_audio_container;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use rustfft::{FftPlanner, num_complex::Complex32};
+use rustfft::num_complex::Complex32;
 use serde_json::{Value, json};
 use std::{f32::consts::TAU, path::Path};
 use symphonia::core::{
@@ -92,7 +92,7 @@ fn compute(
         .context("The audio codec is unknown.")?;
     let mut decoder =
         symphonia::default::get_codecs().make_audio_decoder(params, &Default::default())?;
-    let fft = FftPlanner::new().plan_fft_forward(WINDOW);
+    let fft = openlib_dsp::forward_fft(WINDOW);
     let window: Vec<_> = (0..WINDOW)
         .map(|i| 0.5 - 0.5 * (TAU * i as f32 / WINDOW as f32).cos())
         .collect();

@@ -1,0 +1,15 @@
+[package]
+name = "openlib-dsp"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "The innermost audio loops of OpenLib, optimised in every build"
+publish = false
+
+[lib]
+path = "lib.rs"
+doctest = false
+test = false
+
+[dependencies]
+rustfft = "6"

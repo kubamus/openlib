@@ -1,5 +1,5 @@
 [workspace]
-members = ["ui"]
+members = ["dsp", "ui"]
 
 [workspace.dependencies]
 slint = { version = "=1.18.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "accessibility", "compat-1-2", "unstable-winit-030"] }
@@ -21,6 +21,7 @@ form_urlencoded = "1"
 getrandom = "0.4"
 httparse = "1"
 lofty = "0.25.5"
+openlib-dsp = { path = "dsp" }
 percent-encoding = "2"
 plist = "1"
 rayon = "1"
@@ -71,4 +72,32 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.rten-vecmath]
+opt-level = 3
+
+# Reading, resampling and measuring audio, in the app and in most of the slow tests.
+[profile.dev.package.openlib-dsp]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
+
+[profile.dev.package.symphonia-core]
+opt-level = 3
+
+[profile.dev.package.symphonia-bundle-flac]
+opt-level = 3
+
+[profile.dev.package.symphonia-bundle-mp3]
+opt-level = 3
+
+[profile.dev.package.symphonia-codec-aac]
+opt-level = 3
+
+[profile.dev.package.symphonia-codec-alac]
+opt-level = 3
+
+[profile.dev.package.symphonia-codec-pcm]
+opt-level = 3
+
+[profile.dev.package.symphonia-codec-vorbis]
 opt-level = 3

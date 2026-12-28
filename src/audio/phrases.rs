@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use anyhow::{Result, ensure};
-use rustfft::{FftPlanner, num_complex::Complex32};
+use rustfft::num_complex::Complex32;
 use serde_json::{Value, json};
 
 use super::{DecodePurpose, decode, number};
@@ -84,7 +84,7 @@ fn nearby_downbeat(grid: &[GridPoint], time: f64) -> Option<f64> {
 
 fn frames(audio: &[f32], rate: f64) -> Vec<Frame> {
     let step = (rate * HOP).round().max(1.0) as usize;
-    let fft = FftPlanner::new().plan_fft_forward(FFT);
+    let fft = openlib_dsp::forward_fft(FFT);
     let mut scratch = vec![Complex32::default(); fft.get_inplace_scratch_len()];
     let mut spectrum = vec![Complex32::default(); FFT];
     let hann: Vec<_> = (0..FFT)

@@ -5,7 +5,7 @@
 
 use super::{DecodePurpose, MAX_ANALYSIS_SECONDS, decode_while, round};
 use anyhow::{Context, Result, ensure};
-use rustfft::{Fft, FftPlanner, num_complex::Complex32};
+use rustfft::{Fft, num_complex::Complex32};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
 
@@ -90,7 +90,7 @@ impl EnergyBuilder {
         let window: Vec<f32> = (0..length)
             .map(|index| 0.5 - 0.5 * (std::f32::consts::TAU * index as f32 / length as f32).cos())
             .collect();
-        let fft = FftPlanner::new().plan_fft_forward(size);
+        let fft = openlib_dsp::forward_fft(size);
         let bins = (0..size / 2)
             .map(|index| {
                 let hz = index as f64 * rate / size as f64;
