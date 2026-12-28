@@ -1,6 +1,8 @@
 mod actions;
 mod curve;
 mod drag;
+#[cfg(debug_assertions)]
+mod drive;
 mod focus;
 mod jobs;
 mod legacy_storage;
@@ -19,6 +21,8 @@ mod wave_image;
 mod workflows;
 mod workspace;
 
+#[cfg(debug_assertions)]
+use std::ffi::OsString;
 use std::{
     env,
     fs::{self, File, OpenOptions, TryLockError},
@@ -53,13 +57,70 @@ pub fn launch() -> ExitCode {
     }
 }
 
-fn has_arg(flag: &str) -> bool {
-    env::args_os().any(|arg| arg == flag)
+/// Whether a native check was asked for on the command line. OpenLib has no other options, so a
+/// misspelled one counts too: it must not open the user's own library.
+fn test_flag() -> bool {
+    env::args_os().skip(1).any(|arg| is_option(arg.as_encoded_bytes()))
 }
 
-/// Whether a native check was asked for on the command line.
-fn test_flag() -> bool {
-    has_arg("--smoke-test") || has_arg("--scale-test") || has_arg("--playback-test")
+/// macOS has options of its own, as in `-NSDocumentRevisionsDebugMode YES`.
+fn is_option(arg: &[u8]) -> bool {
+    let system: [&[u8]; 3] = [b"-NS", b"-Apple", b"-psn_"];
+    arg.starts_with(b"-") && !system.iter().any(|start| arg.starts_with(start))
+}
+
+/// What a debug build can do in place of opening the user's library.
+#[cfg(debug_assertions)]
+enum Check {
+    Smoke(actions::Parts),
+    Scale,
+    Playback,
+    Drive { socket: PathBuf, seed: Option<PathBuf> },
+}
+
+#[cfg(debug_assertions)]
+impl Check {
+    fn parse(args: impl Iterator<Item = OsString>) -> Result<Self> {
+        let args = args
+            .map(|arg| arg.into_string().map_err(|arg| anyhow::anyhow!("{arg:?} is not readable.")))
+            .collect::<Result<Vec<_>>>()?;
+        let args: Vec<_> = args
+            .iter()
+            .map(|arg| arg.split_once('=').map_or((arg.as_str(), None), |(name, value)| (name, Some(value))))
+            .collect();
+        Ok(match args[..] {
+            [("--smoke-test", None)] => Self::Smoke(actions::Parts::parse("all")?),
+            [("--smoke-test", Some(parts))] => Self::Smoke(actions::Parts::parse(parts)?),
+            [("--scale-test", None)] => Self::Scale,
+            [("--playback-test", None)] => Self::Playback,
+            [("--drive", Some(socket))] if !socket.is_empty() => {
+                Self::Drive { socket: std::path::absolute(socket)?, seed: None }
+            }
+            [("--drive", Some(socket)), ("--seed", Some(seed))] if !socket.is_empty() && !seed.is_empty() => {
+                Self::Drive { socket: std::path::absolute(socket)?, seed: Some(Path::new(seed).canonicalize()?) }
+            }
+            _ => anyhow::bail!(
+                "Use one of --smoke-test, --smoke-test=<parts>, --scale-test, --playback-test and \
+                 --drive=<socket> [--seed=<folder>]."
+            ),
+        })
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+#[test]
+fn a_misspelled_check_is_refused() {
+    let parse = |args: &str| Check::parse(args.split_whitespace().map(OsString::from));
+    assert!(matches!(parse("--smoke-test"), Ok(Check::Smoke(_))));
+    assert!(matches!(parse("--smoke-test=sets"), Ok(Check::Smoke(_))));
+    assert!(matches!(parse("--drive=/tmp/a"), Ok(Check::Drive { seed: None, .. })));
+    for args in [
+        "--smoke-test=", "--smoke-test=nope", "--smoke-test sets", "--smoke-test --smoke-test=sets",
+        "--smoke-tests", "-smoke-test", "-drive=/tmp/a", "--scale-test=1", "--drive", "--drive=", "--drive /tmp/a", "--seed=/tmp",
+        "--drive=/tmp/a --seed", "--drive=/tmp/a --scale-test",
+    ] {
+        assert!(parse(args).is_err() && is_option(args.as_bytes()), "{args} was taken");
+    }
 }
 
 /// Native checks run on a throwaway library. Release builds do not have them.
@@ -74,6 +135,8 @@ fn run() -> Result<()> {
         isolated || !test_flag(),
         "This build has no native checks. Use a debug build or `--profile scale`."
     );
+    #[cfg(debug_assertions)]
+    let check = isolated.then(|| Check::parse(env::args_os().skip(1))).transpose()?;
     let temporary = isolated.then(tempfile::tempdir).transpose()?;
     let directory = temporary
         .as_ref()
@@ -85,17 +148,21 @@ fn run() -> Result<()> {
         .with_context(|| format!("Could not create {}", directory.display()))?;
     let directory = directory.canonicalize()?;
     let _instance_lock = lock_catalog(&directory)?;
+    #[cfg(debug_assertions)]
+    if let Some(Check::Drive { socket, seed }) = &check {
+        drive::write_nowhere_else(&directory, socket, seed.as_deref())?;
+        if let Some(seed) = seed {
+            anyhow::ensure!(!directory.starts_with(seed), "The seed holds the temporary folders.");
+            drive::copy_library(seed, &directory)?;
+        }
+    }
     let backend = Backend::open(&directory.join("library.sqlite"))?;
     #[cfg(debug_assertions)]
-    let scale = has_arg("--scale-test");
-    #[cfg(debug_assertions)]
-    if scale {
+    if matches!(check, Some(Check::Scale)) {
         actions::generate_scale_library(&directory)?;
     }
     #[cfg(debug_assertions)]
-    let steady = has_arg("--playback-test");
-    #[cfg(debug_assertions)]
-    if steady {
+    if matches!(check, Some(Check::Playback)) {
         actions::generate_playback_library(&directory)?;
     }
     let ui = MainWindow::new()?;
@@ -144,13 +211,12 @@ fn run() -> Result<()> {
     workspace.refresh();
 
     #[cfg(debug_assertions)]
-    if isolated {
-        return if scale {
-            workspace.run_scale(&ui, &directory)
-        } else if steady {
-            workspace.run_playback(&ui, &directory)
-        } else {
-            workspace.run_smoke(&ui)
+    if let Some(check) = check {
+        return match check {
+            Check::Smoke(parts) => workspace.run_smoke(&ui, parts),
+            Check::Scale => workspace.run_scale(&ui, &directory),
+            Check::Playback => workspace.run_playback(&ui, &directory),
+            Check::Drive { socket, .. } => drive::run(&ui, &socket),
         };
     }
 

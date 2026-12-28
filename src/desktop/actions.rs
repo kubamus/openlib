@@ -41,7 +41,9 @@ pub(super) use playback::{generate as generate_playback_library, run_playback};
 #[cfg(debug_assertions)]
 pub(super) use scale::{generate as generate_scale_library, run_scale};
 #[cfg(debug_assertions)]
-pub(super) use smoke::run_smoke;
+pub(super) use keys::send;
+#[cfg(debug_assertions)]
+pub(super) use smoke::{Parts, run_smoke};
 
 use std::path::{Path, PathBuf};
 

@@ -112,6 +112,10 @@ cargo run --locked -- --smoke-test
 
 The smoke test opens a real macOS window and checks search, playback, seeking, metadata saves, playlist creation, and the export workflow against a disposable demo library.
 
+After a change to one area, run only its part: `cargo run --locked -- --smoke-test=matches`, or several as in `--smoke-test=sets,curves`. The parts are `app`, `keys`, `energy`, `sets`, `curves`, `columns`, `plans`, `matches` and `transitions`. `scripts/smoke` runs them all, three windows at a time, and `scripts/smoke 820` does so in a narrow window. The plain `--smoke-test` runs them one after another in one window, which also shows whether they get in each other's way.
+
+To use the app from a script, build it and run `scripts/gui start`. It opens on a throwaway library and stays open for commands such as `scripts/gui 'click Sets' 'click New set' 'type Friday' 'wait Create set'`. Each command says what it changed in the window. `scripts/gui` alone lists the commands, and `scripts/gui stop` closes the app. Only debug builds can be driven.
+
 To time the library table on 10,000 generated tracks, run `cargo run --locked --profile scale -- --scale-test`. It opens a real window on a disposable library, prints each measurement against its budget, and exits with an error if one is missed.
 
 To check that the zoomed waveform moves steadily and with the sound, run `cargo run --locked --profile scale -- --playback-test`. It plays a generated track in silence for about half a minute. Leave the window in view, and keep the computer otherwise idle.

@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Uses the real app, for people and agents that check the interface.
+
+  scripts/gui start [--seed FOLDER] [--app BINARY]    opens target/debug/openlib and leaves it open
+  scripts/gui 'click Sets' 'click New set' 'type Friday' 'key return' 'wait Set, Friday'
+  scripts/gui stop
+
+The app works on a throwaway library: the demo tracks, or a copy of FOLDER, whose tracks stay
+the original files. It can write in its library and its folder of screenshots only, so it cannot
+change them. Each argument is a command. They run in order up to the first that fails, and each
+says what it changed. With the single argument -, the commands come from the standard input, one
+per line.
+
+  see [NAME]            what is in view, all of it or what has NAME in its name or around it
+  click|double|right|hover NAME
+  drag NAME -> NAME     scroll NAME 300
+  key cmd+z             also tab, return, esc, up, home, f6 and so on, with cmd ctrl shift opt
+  type TEXT             into what has the keyboard
+  wait NAME             until it is in view, for at most 10 s, or wait:30 NAME
+  gone NAME             until it is not; also to check that something is not there
+  size 820 720
+  shot editor           a screenshot, and where it is; shot panel @ Side panel is that part only
+
+NAME is what VoiceOver reads: all of it, its start or a part. `Set @ Side panel` is the one in
+the side panel. What does not fit in a narrow window is under ⌘K. Several apps can be open at
+once, each with its own OPENLIB_GUI name.
+"""
+import fcntl, os, re, signal, socket, subprocess, sys, tempfile, threading, time, zlib
+from contextlib import contextmanager
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# One session for each checkout, unless it has a name.
+NAME = os.environ.get("OPENLIB_GUI") or f"{zlib.crc32(ROOT.encode()):x}"
+if not re.fullmatch(r"[A-Za-z0-9-]{1,30}", NAME):
+    sys.exit("OPENLIB_GUI is up to 30 letters, digits and hyphens.")
+SOCKET = os.path.join(tempfile.gettempdir(), f"openlib-gui-{NAME}")
+LOG, PID, LOCK = SOCKET + ".log", SOCKET + ".pid", SOCKET + ".lock"
+
+
+@contextmanager
+def alone():
+    """Keeps a second start or stop of this session out."""
+    lock = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(lock)
+
+
+def connect():
+    link = socket.socket(socket.AF_UNIX)
+    try:
+        link.connect(SOCKET)
+        return link
+    except OSError:
+        link.close()
+
+
+def is_open():
+    link = connect()
+    if link:
+        link.close()
+    return bool(link)
+
+
+def log():
+    try:
+        with open(LOG, errors="replace") as file:
+            return file.read()[-1500:]
+    except OSError:
+        return ""
+
+
+def clear():
+    """Removes the files of the last session. The screenshots stay."""
+    for path in (SOCKET, LOG, PID):
+        if os.path.lexists(path):
+            os.unlink(path)
+
+
+def start(options):
+    app, extra = os.path.join(ROOT, "target/debug/openlib"), []
+    while options:
+        option = options.pop(0)
+        if option not in ("--seed", "--app") or not options:
+            sys.exit(__doc__)
+        value = os.path.abspath(options.pop(0))
+        if option == "--app":
+            app = value
+        else:
+            extra = [f"--seed={value}"]
+    if not os.path.exists(app):
+        sys.exit(f"There is no app at {app}. Run cargo build --locked first.")
+    with alone():
+        if is_open():
+            sys.exit("It is open already. Stop it first for a fresh library or a new build.")
+        clear()
+        began = time.time()
+        with open(LOG, "x") as out:
+            process = subprocess.Popen([app, f"--drive={SOCKET}", *extra], stdin=subprocess.DEVNULL,
+                                       stdout=out, stderr=out, start_new_session=True)
+        with open(PID, "x") as file:
+            file.write(str(process.pid))
+        while not is_open():
+            if process.poll() is not None or time.time() - began > 60:
+                process.kill()
+                sys.exit(f"The app did not start.\n{log()}")
+            time.sleep(0.05)
+    print(f"The app is open, after {time.time() - began:.1f} s. It closes after 15 idle minutes.")
+
+
+def tell(commands):
+    if any("\n" in command for command in commands):
+        sys.exit("A command is one line.")
+    link = connect()
+    if not link:
+        sys.exit(f"The app is not open. Run {sys.argv[0]} start.\n{log()}")
+
+    def send():
+        try:
+            link.sendall(("\n".join(commands) + "\n").encode())
+            link.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass  # The answer says what went wrong.
+
+    # At the same time as reading: a long list of commands has answers before its end.
+    threading.Thread(target=send, daemon=True).start()
+    last = ""
+    try:
+        for last in link.makefile(encoding="utf-8"):
+            print(last, end="", flush=True)
+    except OSError:
+        last = ""
+    if not last.startswith(("ok", "failed")) and commands != ["quit"]:
+        sys.exit(f"The app closed.\n{log()}")
+    return last.startswith("failed")
+
+
+def stop():
+    with alone():
+        if is_open():
+            tell(["quit"])
+            limit = time.time() + 5
+            while is_open() and time.time() < limit:
+                time.sleep(0.05)
+            if is_open():
+                # It has the socket still, so the number is its own.
+                with open(PID) as file:
+                    os.kill(int(file.read()), signal.SIGKILL)
+        clear()
+
+
+arguments = sys.argv[1:]
+if not arguments or arguments[0] in ("-h", "--help"):
+    print(__doc__)
+elif arguments[0] == "start":
+    start(arguments[1:])
+elif arguments == ["stop"]:
+    stop()
+elif arguments == ["-"]:
+    sys.exit(tell(sys.stdin.read().splitlines()))
+else:
+    sys.exit(tell(arguments))

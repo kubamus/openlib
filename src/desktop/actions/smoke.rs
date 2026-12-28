@@ -6,10 +6,59 @@ use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use slint::ComponentHandle;
 
+/// The parts of the smoke test, in their order. Each one also runs on its own.
+const PARTS: [&str; 9] = [
+    "app", "keys", "energy", "sets", "curves", "columns", "plans", "matches", "transitions",
+];
+
+/// The parts that were asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::desktop) struct Parts(Vec<&'static str>);
+
+impl Parts {
+    /// From names with commas between them, or `all`.
+    pub(in crate::desktop) fn parse(names: &str) -> Result<Self> {
+        if names == "all" {
+            return Ok(Self(PARTS.into()));
+        }
+        let asked: Vec<_> = names.split(',').map(str::trim).collect();
+        for name in &asked {
+            ensure!(
+                PARTS.contains(name),
+                "The smoke test has no part “{name}”. Its parts are {}.",
+                PARTS.join(", ")
+            );
+        }
+        let wanted = |part: &&str| asked.contains(part);
+        Ok(Self(PARTS.into_iter().filter(wanted).collect()))
+    }
+
+    pub(super) fn has(&self, part: &str) -> bool {
+        self.0.contains(&part)
+    }
+}
+
+/// Says how long a part took, so that a slow one shows.
+pub(super) fn passed(part: &str, since: std::time::Instant) {
+    println!("Smoke: {part} passed in {:.1} s.", since.elapsed().as_secs_f64());
+}
+
+/// A curated marker gives the test fixed times regardless of what the local detector finds in
+/// the demo's steady groove.
+fn save_sections(backend: &openlib::Backend, id: &str, duration: f64) -> Result<()> {
+    let edited = json!({"duration":duration,"algorithm":"smoke fixture",
+        "sections":[{"start":0.0,"end":2.123,"label":"intro","confidence":0.6},
+                    {"start":2.123,"end":duration,"label":"chorus","confidence":0.9}],
+        "phrases":[{"start":2.123,"end":duration,"confidence":0.85}],"vocalEvents":[]});
+    backend.run("savePhraseMap", json!({"id":id,"map":edited}))?;
+    Ok(())
+}
+
 pub(in crate::desktop) fn run_smoke(
     controller: &Controller,
     ui: &MainWindow,
     backend: openlib::Backend,
+    parts: Parts,
 ) -> Result<()> {
     use slint::{Model, Timer, TimerMode};
     use std::{
@@ -28,11 +77,12 @@ pub(in crate::desktop) fn run_smoke(
     let timer = Rc::new(Timer::default());
     let pace = Rc::downgrade(&timer);
     let keys = RefCell::new(Keys::new());
-    let set_steps = RefCell::new(SetSteps::new(controller.clone(), ui, backend.clone()));
+    let set_steps = RefCell::new(SetSteps::new(controller.clone(), ui, backend.clone(), &parts));
     let energy_steps = RefCell::new(EnergySteps::new(controller.clone(), ui, backend.clone()));
     let weak = ui.as_weak();
     let phase = Cell::new(0);
     let started = Instant::now();
+    let since = Cell::new(started);
     let target = RefCell::new(String::new());
     let cues_before_phrase_apply = RefCell::new(Vec::new());
     let phrase_cue_row = Cell::new(0);
@@ -61,6 +111,29 @@ pub(in crate::desktop) fn run_smoke(
                     );
                     view.invoke_command("demo".into());
                     phase.set(1);
+                }
+                1 if view.get_tracks().row_count() >= 10 && !parts.has("app") => {
+                    // What the app part leaves behind, which the others start from: a compact
+                    // table, and an analyzed track with two sections on the deck.
+                    crate::desktop::table::smoke_layout(&ui)?;
+                    let first = view.get_tracks().row_data(0).context("Demo track not rendered.")?;
+                    target.replace(first.id.to_string());
+                    view.invoke_play(0);
+                    backend.run("analyzeTrack", json!({"id": first.id.as_str()}))?;
+                    phase.set(30);
+                }
+                30 if deck.get_playing() && deck.get_duration() > 5.0 => {
+                    deck.invoke_toggle();
+                    save_sections(&backend, &target.borrow(), deck.get_duration().into())?;
+                    deck.invoke_reload_phrases();
+                    phase.set(31);
+                }
+                31 if !deck.get_phrase_loading() && deck.get_phrase_sections().row_count() == 2 => {
+                    if let Some(timer) = pace.upgrade() {
+                        timer.set_interval(Duration::from_millis(20));
+                    }
+                    passed("setup", since.replace(Instant::now()));
+                    phase.set(24);
                 }
                 1 if view.get_tracks().row_count() >= 10 => {
                     let tracks = view.get_tracks();
@@ -543,13 +616,7 @@ pub(in crate::desktop) fn run_smoke(
                     cues_before_phrase_apply.replace(
                         track["cues"].as_array().cloned().unwrap_or_default(),
                     );
-                    // A curated marker gives the native test fixed times regardless of
-                    // what the local detector finds in the demo's steady groove.
-                    let edited = json!({"duration":duration,"algorithm":"smoke fixture",
-                        "sections":[{"start":0.0,"end":2.123,"label":"intro","confidence":0.6},
-                                    {"start":2.123,"end":duration,"label":"chorus","confidence":0.9}],
-                        "phrases":[{"start":2.123,"end":duration,"confidence":0.85}],"vocalEvents":[]});
-                    backend.run("savePhraseMap", json!({"id":id.as_str(),"map":edited}))?;
+                    save_sections(&backend, &id, duration)?;
                     workflows.invoke_close();
                     deck.invoke_reload_phrases();
                     phase.set(20);
@@ -612,15 +679,20 @@ pub(in crate::desktop) fn run_smoke(
                     if let Some(timer) = pace.upgrade() {
                         timer.set_interval(Duration::from_millis(20));
                     }
+                    passed("app", since.replace(Instant::now()));
                     phase.set(24);
                 }
+                24 if !parts.has("keys") => phase.set(25),
                 24 => {
                     if keys.borrow_mut().tick(&ui)? {
+                        passed("keys", since.replace(Instant::now()));
                         phase.set(25);
                     }
                 }
+                25 if !parts.has("energy") => phase.set(26),
                 25 => {
                     if energy_steps.borrow_mut().tick()? {
+                        passed("energy", since.replace(Instant::now()));
                         phase.set(26);
                     }
                 }
@@ -646,4 +718,19 @@ pub(in crate::desktop) fn run_smoke(
     result?;
     println!("Native desktop smoke passed.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Parts;
+
+    #[test]
+    fn parts_are_asked_for_by_name() {
+        let parts = |names| Parts::parse(names).map(|parts| parts.0);
+        assert_eq!(parts("matches, sets").unwrap(), ["sets", "matches"]);
+        assert_eq!(parts("all").unwrap(), super::PARTS);
+        let error = parts("sets,match").unwrap_err().to_string();
+        assert!(error.contains("no part “match”") && error.contains("transitions"));
+        assert!(parts("sets,").is_err() && parts("").is_err());
+    }
 }
