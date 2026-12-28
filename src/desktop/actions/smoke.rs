@@ -54,21 +54,6 @@ fn save_sections(backend: &openlib::Backend, id: &str, duration: f64) -> Result<
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::Parts;
-
-    #[test]
-    fn parts_are_asked_for_by_name() {
-        let parts = |names| Parts::parse(names).map(|parts| parts.0);
-        assert_eq!(parts("matches, sets").unwrap(), ["sets", "matches"]);
-        assert_eq!(parts("all").unwrap(), super::PARTS);
-        let error = parts("sets,match").unwrap_err().to_string();
-        assert!(error.contains("no part “match”") && error.contains("transitions"));
-        assert!(parts("sets,").is_err() && parts("").is_err());
-    }
-}
-
 pub(in crate::desktop) fn run_smoke(
     controller: &Controller,
     ui: &MainWindow,
@@ -733,4 +718,19 @@ pub(in crate::desktop) fn run_smoke(
     result?;
     println!("Native desktop smoke passed.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Parts;
+
+    #[test]
+    fn parts_are_asked_for_by_name() {
+        let parts = |names| Parts::parse(names).map(|parts| parts.0);
+        assert_eq!(parts("matches, sets").unwrap(), ["sets", "matches"]);
+        assert_eq!(parts("all").unwrap(), super::PARTS);
+        let error = parts("sets,match").unwrap_err().to_string();
+        assert!(error.contains("no part “match”") && error.contains("transitions"));
+        assert!(parts("sets,").is_err() && parts("").is_err());
+    }
 }
