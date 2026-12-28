@@ -256,9 +256,9 @@ mod tests {
 
     #[test]
     fn only_what_is_shown_is_worked_out_and_it_keeps_the_scale_of_the_track() {
-        // Ten hours, half as loud from the second hour on.
+        // Twenty minutes, half as loud after twelve: more bins than 16 bits count.
         let bin = |index: usize| {
-            let level = if index < 360_000 { 0.8 } else { 0.4 };
+            let level = if index < 72_000 { 0.8 } else { 0.4 };
             WaveBin {
                 peak: level,
                 low: level,
@@ -268,17 +268,17 @@ mod tests {
         };
         let wave = Wave {
             start: 0.0,
-            bins: (0..3_600_000).map(bin).collect(),
+            bins: (0..120_000).map(bin).collect(),
             per_second: 100.0,
             peak: 0.8,
         };
-        let shown = levels(&wave, 7_200.0, 7_203.0, 6_000);
+        let shown = levels(&wave, 900.0, 903.0, 6_000);
         assert_eq!(shown.len(), 6_000);
         assert!(shown.iter().all(|level| (level[0] - 0.5).abs() < 1e-6));
-        let edge = levels(&wave, 3_599.0, 3_601.0, 100);
+        let edge = levels(&wave, 719.0, 721.0, 100);
         assert!((edge[49][0] - 1.0).abs() < 1e-6 && (edge[50][0] - 0.5).abs() < 1e-6);
         // Nothing beyond the end.
-        assert_eq!(levels(&wave, 35_999.5, 36_001.5, 4)[1], [0.0; 4]);
+        assert_eq!(levels(&wave, 1_199.5, 1_201.5, 4)[1], [0.0; 4]);
     }
 
     #[test]

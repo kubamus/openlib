@@ -1,4 +1,4 @@
-//! Run by hand: `cargo test --release --test energy_timing -- --ignored --nocapture`
+//! See `main.rs` for how to run it.
 
 use openlib::library::{Library, file_signature};
 use rusqlite::params;

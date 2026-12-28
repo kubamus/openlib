@@ -398,7 +398,7 @@ fn pulse(low: &[f32], floor: f32, total: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::Cell, f64::consts::TAU, fs, time::Instant};
+    use std::{cell::Cell, f64::consts::TAU, fs, sync::LazyLock, time::Instant};
 
     const RATE: u32 = 44_100;
 
@@ -544,8 +544,9 @@ mod tests {
     }
 
     fn same_at(rate: u32) {
-        for sound in [pad, sparse, dense] {
-            let expected = raw(sound);
+        // The same for every rate, so measured once.
+        static EXPECTED: LazyLock<[f64; 3]> = LazyLock::new(|| [pad, sparse, dense].map(raw));
+        for (sound, expected) in [pad, sparse, dense].into_iter().zip(*EXPECTED) {
             let other = measure(rate, 1, &samples(rate, 26.0, sound)).raw.unwrap();
             println!("{rate} Hz {other}, {RATE} Hz {expected}");
             assert!(
