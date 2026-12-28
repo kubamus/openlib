@@ -114,9 +114,16 @@ mod tests {
             recent()?,
             json!({"trackIds": [first, first], "goneTracks": 1, "limited": false})
         );
-        for _ in 0..RECENT_PLAYS {
-            dispatch(&library, "recordPlayback", &json!({"id": first}))?;
-        }
+        library.transaction(true, |db| {
+            let mut play =
+                db.prepare("INSERT INTO play_events (track_id, started_at) VALUES (?, 0)")?;
+            for _ in 1..RECENT_PLAYS {
+                play.execute([first.as_str()])?;
+            }
+            Ok(())
+        })?;
+        // The last one the usual way, which also drops plays that are too old.
+        dispatch(&library, "recordPlayback", &json!({"id": first}))?;
         let latest = recent()?;
         assert_eq!(latest["trackIds"].as_array().unwrap().len(), 1000);
         assert_eq!(

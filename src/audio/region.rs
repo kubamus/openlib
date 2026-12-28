@@ -539,7 +539,9 @@ mod tests {
     #[test]
     fn a_start_no_track_has_is_refused() {
         for (start, end) in [(1e15, 1e15 + 10.0), (f64::NAN, 10.0), (-1e300, 1.0)] {
-            assert!(read_region(Path::new("none.wav"), start, end, &|| true).is_err());
+            // The file does not exist, so only the message tells that the range was refused.
+            let error = read_region(Path::new("none.wav"), start, end, &|| true).err().unwrap();
+            assert_eq!(error.to_string(), "This part of the track cannot be loaded.");
         }
     }
 
@@ -745,7 +747,6 @@ mod tests {
         assert!(late < Duration::from_millis(100), "{late:?}");
         assert!(read_region(&path, 200.0, 201.0, &|| true).is_err());
         assert!(read_region(&path, 5.0, 5.0, &|| true).is_err());
-        assert!(read_region(&path, f64::NAN, 5.0, &|| true).is_err());
         Ok(())
     }
 }
