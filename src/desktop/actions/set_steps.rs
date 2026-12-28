@@ -385,8 +385,14 @@ fn all_steps(parts: &Parts) -> (Vec<Step>, Vec<(&'static str, usize)>) {
         }
     }
     if parts.has("sets") {
+        // Nothing has passed before its last step has.
         steps.extend(quitting);
-        ends.push(("sets, quitting", steps.len()));
+        if ends.len() == 1 {
+            ends[0].1 = steps.len();
+        } else {
+            ends[0].0 = "sets, all but quitting";
+            ends.push(("sets, quitting", steps.len()));
+        }
     }
     (steps, ends)
 }

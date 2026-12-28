@@ -8,7 +8,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Write},
     os::unix::net::{UnixListener, UnixStream},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         mpsc::{RecvTimeoutError, channel},
@@ -52,27 +52,47 @@ pub fn copy_library(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// From here on this process can write in temporary folders and nowhere else. The tracks of a
-/// copied library are still the original files, and the app can write tags and move files.
-pub fn write_only_to_temporary_folders() -> Result<()> {
+/// Where the pictures go: beside the socket, under its name.
+fn shots(socket: &Path) -> PathBuf {
+    let mut name = socket.as_os_str().to_owned();
+    name.push("-shots");
+    name.into()
+}
+
+/// From here on this process can write in its library and its folder of pictures, and nowhere
+/// else. The tracks of a copied library are still the original files, and the app can write tags
+/// and move files.
+pub fn write_nowhere_else(library: &Path, socket: &Path, seed: Option<&Path>) -> Result<()> {
     use std::ffi::{CStr, CString, c_char, c_int};
 
     // In libSystem since Mac OS X 10.5. Deprecated, but what Apple's own tools go through.
     unsafe extern "C" {
         fn sandbox_init(profile: *const c_char, flags: u64, error: *mut *mut c_char) -> c_int;
     }
-    let mine = std::env::temp_dir().canonicalize()?;
-    let mine = mine.to_str().filter(|path| !path.contains(['"', '\\'])).context("An odd temporary folder.")?;
-    let profile = CString::new(format!(
+    fs::create_dir_all(shots(socket))?;
+    // The rules go by real paths, and both folders of temporary files are links.
+    let folder = socket.parent().context("The socket needs a folder.")?.canonicalize()?;
+    let socket = folder.join(socket.file_name().context("The socket needs a name.")?);
+    let quoted = |path: &Path| {
+        let path = path.to_str().filter(|path| !path.contains(['"', '\\']));
+        path.map(|path| format!("\"{path}\"")).context("A folder has a quote in its name.")
+    };
+    let mut rules = format!(
         "(version 1)(allow default)(deny file-write*)\
-         (allow file-write* (subpath \"{mine}\") (subpath \"/private/tmp\") (subpath \"/dev\"))"
-    ))?;
+         (allow file-write* (subpath {}) (subpath {}) (literal {}) (subpath \"/dev\"))",
+        quoted(library)?, quoted(&shots(&socket))?, quoted(&socket)?,
+    );
+    if let Some(seed) = seed {
+        // The last rule wins.
+        rules += &format!("(deny file-write* (subpath {}))", quoted(seed)?);
+    }
+    let profile = CString::new(rules)?;
     let mut error = std::ptr::null_mut();
     // SAFETY: both strings end in a zero, and `error` is read only when there is one.
     let failed = unsafe { sandbox_init(profile.as_ptr(), 0, &mut error) } != 0;
     if failed {
         let why = if error.is_null() { "".into() } else { unsafe { CStr::from_ptr(error) }.to_string_lossy() };
-        bail!("Could not keep the app to temporary folders. {why}");
+        bail!("Could not keep the app from other files. {why}");
     }
     Ok(())
 }
@@ -80,7 +100,7 @@ pub fn write_only_to_temporary_folders() -> Result<()> {
 pub fn run(ui: &MainWindow, socket: &Path) -> Result<()> {
     ui.global::<Deck>().invoke_adjust_volume(0.0);
     let used = Arc::new(Mutex::new(Instant::now()));
-    let driver = Driver { ui: ui.as_weak(), used: used.clone() };
+    let driver = Driver { ui: ui.as_weak(), used: used.clone(), shots: shots(socket) };
     let path = socket.to_owned();
     thread::spawn(move || {
         if let Err(error) = driver.serve(&path) {
@@ -102,6 +122,7 @@ pub fn run(ui: &MainWindow, socket: &Path) -> Result<()> {
 struct Driver {
     ui: Weak<MainWindow>,
     used: Arc<Mutex<Instant>>,
+    shots: PathBuf,
 }
 
 /// What the window has to say at one moment.
@@ -199,12 +220,12 @@ impl Driver {
         let rest = rest.trim();
         let named = || {
             ensure!(!rest.is_empty(), "{verb} needs a name.");
-            Ok(())
+            name_and_place(rest).map(drop)
         };
         match verb {
             "see" => {
                 let look = self.look()?;
-                Ok(cut(tree(&look.controls, rest)?, LINES))
+                Ok(cut(tree(&look.controls, rest)?, if rest.is_empty() { LINES } else { 4 * LINES }))
             }
             "click" | "double" | "right" => {
                 named()?;
@@ -315,12 +336,14 @@ impl Driver {
                 Ok(vec![format!("the window is {} by {}", size.width, size.height)])
             }
             "shot" => {
-                let (path, part) = rest.split_once(" @ ").unwrap_or((rest, ""));
-                ensure!(path.starts_with('/') && path.ends_with(".png"), "shot needs the full path of a .png file.");
+                let (name, part) = rest.split_once(" @ ").unwrap_or((rest, ""));
+                let plain = |letter: char| letter.is_ascii_alphanumeric() || letter == '-';
+                ensure!(!name.is_empty() && name.chars().all(plain), "shot needs a name of letters, digits and hyphens.");
                 let area = if part.is_empty() { None } else { Some(largest(&self.look()?.controls, part)?) };
-                let file = path.to_owned();
+                let path = self.shots.join(format!("{name}.png"));
+                let file = path.clone();
                 let (width, height) = self.on_ui(move |ui| shot(ui, &file, area))??;
-                Ok(vec![format!("{path}, {width} by {height}")])
+                Ok(vec![format!("{}, {width} by {height}", path.display())])
             }
             "quit" => {
                 self.on_ui(|_| slint::quit_event_loop())??;
@@ -417,12 +440,21 @@ fn cut(mut lines: Vec<String>, most: usize) -> Vec<String> {
     lines
 }
 
+/// Both sides of `Set @ Side panel`, the second empty when there is none.
+fn name_and_place(text: &str) -> Result<(String, String)> {
+    let text = text.trim();
+    ensure!(
+        !text.is_empty() && !text.starts_with("@ ") && !text.ends_with(" @") && text != "@",
+        "It needs a name, or both as in: Set @ Side panel"
+    );
+    let (name, place) = text.split_once(" @ ").unwrap_or((text, ""));
+    Ok((name.trim().to_lowercase(), place.trim().to_lowercase()))
+}
+
 /// The control with this name, or the first that starts with it, or has it in its name. After
 /// ` @ ` comes the name of something it is in.
 fn pick<'a>(all: &'a [Control], name: &str) -> Result<(&'a Control, String)> {
-    let (name, place) = name.split_once(" @ ").unwrap_or((name, ""));
-    let (name, place) = (name.trim().to_lowercase(), place.trim().to_lowercase());
-    ensure!(!name.is_empty(), "It needs a name before the @.");
+    let (name, place) = name_and_place(name)?;
     let inside = |control: &&Control| {
         place.is_empty() || control.path.iter().any(|part| part.to_lowercase().starts_with(&place))
     };
@@ -479,7 +511,7 @@ fn tree(all: &[Control], name: &str) -> Result<Vec<String>> {
         .filter(|control| has(&control.label) || control.path.iter().any(has))
         .map(|control| format!("{}{}", "  ".repeat(control.path.len().saturating_sub(1)), line(control)))
         .collect();
-    ensure!(!lines.is_empty(), "Nothing in view has “{name}” in its name.");
+    ensure!(!lines.is_empty(), "Nothing in view has “{name}” in its name. To check that something is not there, use gone.");
     Ok(lines)
 }
 
@@ -555,7 +587,7 @@ fn chord(text: &str) -> Result<(Vec<Key>, SharedString)> {
 }
 
 /// The window at the size it is read in, or one part of it as sharp as it is on the screen.
-fn shot(ui: &MainWindow, path: &str, area: Option<[f32; 4]>) -> Result<(u32, u32)> {
+fn shot(ui: &MainWindow, path: &Path, area: Option<[f32; 4]>) -> Result<(u32, u32)> {
     let pixels = ui.window().take_snapshot()?;
     let scale = ui.window().scale_factor();
     let (width, height) = (pixels.width(), pixels.height());
@@ -601,7 +633,7 @@ mod tests {
         assert_eq!(found("add blue").unwrap().0, "Side panel");
         assert_eq!(found("Set @ sidebar").unwrap().1, "Sets");
         assert!(found("add blue @ tracks").unwrap_err().to_string().contains("lies over it"));
-        assert!(found(" @ side panel").is_err());
+        assert!(found(" @ side panel").is_err() && found("@ side panel").is_err() && found("set @").is_err());
         assert!(found("Blue Monday").unwrap_err().to_string().contains("Add Blue Hour"));
     }
 

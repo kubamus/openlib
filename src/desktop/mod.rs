@@ -60,7 +60,13 @@ pub fn launch() -> ExitCode {
 /// Whether a native check was asked for on the command line. OpenLib has no other options, so a
 /// misspelled one counts too: it must not open the user's own library.
 fn test_flag() -> bool {
-    env::args_os().skip(1).any(|arg| arg.as_encoded_bytes().starts_with(b"--"))
+    env::args_os().skip(1).any(|arg| is_option(arg.as_encoded_bytes()))
+}
+
+/// macOS has options of its own, as in `-NSDocumentRevisionsDebugMode YES`.
+fn is_option(arg: &[u8]) -> bool {
+    let system: [&[u8]; 3] = [b"-NS", b"-Apple", b"-psn_"];
+    arg.starts_with(b"-") && !system.iter().any(|start| arg.starts_with(start))
 }
 
 /// What a debug build can do in place of opening the user's library.
@@ -101,7 +107,7 @@ impl Check {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 #[test]
 fn a_misspelled_check_is_refused() {
     let parse = |args: &str| Check::parse(args.split_whitespace().map(OsString::from));
@@ -110,10 +116,10 @@ fn a_misspelled_check_is_refused() {
     assert!(matches!(parse("--drive=/tmp/a"), Ok(Check::Drive { seed: None, .. })));
     for args in [
         "--smoke-test=", "--smoke-test=nope", "--smoke-test sets", "--smoke-test --smoke-test=sets",
-        "--smoke-tests", "--scale-test=1", "--drive", "--drive=", "--drive /tmp/a", "--seed=/tmp",
+        "--smoke-tests", "-smoke-test", "-drive=/tmp/a", "--scale-test=1", "--drive", "--drive=", "--drive /tmp/a", "--seed=/tmp",
         "--drive=/tmp/a --seed", "--drive=/tmp/a --scale-test",
     ] {
-        assert!(parse(args).is_err(), "{args} was taken");
+        assert!(parse(args).is_err() && is_option(args.as_bytes()), "{args} was taken");
     }
 }
 
@@ -143,8 +149,8 @@ fn run() -> Result<()> {
     let directory = directory.canonicalize()?;
     let _instance_lock = lock_catalog(&directory)?;
     #[cfg(debug_assertions)]
-    if let Some(Check::Drive { seed, .. }) = &check {
-        drive::write_only_to_temporary_folders()?;
+    if let Some(Check::Drive { socket, seed }) = &check {
+        drive::write_nowhere_else(&directory, socket, seed.as_deref())?;
         if let Some(seed) = seed {
             anyhow::ensure!(!directory.starts_with(seed), "The seed holds the temporary folders.");
             drive::copy_library(seed, &directory)?;

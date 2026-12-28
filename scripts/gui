@@ -6,9 +6,10 @@
   scripts/gui stop
 
 The app works on a throwaway library: the demo tracks, or a copy of FOLDER, whose tracks stay
-the original files. It can write in temporary folders only, so it cannot change them, and
-screenshots go to /tmp. Each argument is a command. They run in order up to the first that fails, and each says what it changed. With the
-single argument -, the commands come from the standard input, one per line.
+the original files. It can write in its library and its folder of screenshots only, so it cannot
+change them. Each argument is a command. They run in order up to the first that fails, and each
+says what it changed. With the single argument -, the commands come from the standard input, one
+per line.
 
   see [NAME]            what is in view, all of it or what has NAME in its name or around it
   click|double|right|hover NAME
@@ -16,11 +17,13 @@ single argument -, the commands come from the standard input, one per line.
   key cmd+z             also tab, return, esc, up, home, f6 and so on, with cmd ctrl shift opt
   type TEXT             into what has the keyboard
   wait NAME             until it is in view, for at most 10 s, or wait:30 NAME
-  gone NAME             until it is not
-  size 820 720          shot /tmp/a.png        shot /tmp/a.png @ Side panel
+  gone NAME             until it is not; also to check that something is not there
+  size 820 720
+  shot editor           a screenshot, and where it is; shot panel @ Side panel is that part only
 
 NAME is what VoiceOver reads: all of it, its start or a part. `Set @ Side panel` is the one in
-the side panel. Several apps can be open at once, each with its own OPENLIB_GUI name.
+the side panel. What does not fit in a narrow window is under ⌘K. Several apps can be open at
+once, each with its own OPENLIB_GUI name.
 """
 import fcntl, os, re, signal, socket, subprocess, sys, tempfile, threading, time, zlib
 from contextlib import contextmanager
@@ -30,16 +33,19 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAME = os.environ.get("OPENLIB_GUI") or f"{zlib.crc32(ROOT.encode()):x}"
 if not re.fullmatch(r"[A-Za-z0-9-]{1,30}", NAME):
     sys.exit("OPENLIB_GUI is up to 30 letters, digits and hyphens.")
-FOLDER = os.path.join(tempfile.gettempdir(), f"openlib-gui-{NAME}")
-SOCKET, LOG, PID = (os.path.join(FOLDER, name) for name in ("app", "log", "pid"))
+SOCKET = os.path.join(tempfile.gettempdir(), f"openlib-gui-{NAME}")
+LOG, PID, LOCK = SOCKET + ".log", SOCKET + ".pid", SOCKET + ".lock"
 
 
 @contextmanager
 def alone():
     """Keeps a second start or stop of this session out."""
-    with open(FOLDER + ".lock", "w") as lock:
+    lock = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+    finally:
+        os.close(lock)
 
 
 def connect():
@@ -67,16 +73,10 @@ def log():
 
 
 def clear():
-    """Removes what a session makes, and nothing else."""
-    if not os.path.lexists(FOLDER):
-        return
+    """Removes the files of the last session. The screenshots stay."""
     for path in (SOCKET, LOG, PID):
         if os.path.lexists(path):
             os.unlink(path)
-    try:
-        os.rmdir(FOLDER)
-    except OSError as error:
-        sys.exit(f"{FOLDER} has something in it that is not from here. {error}")
 
 
 def start(options):
@@ -96,12 +96,11 @@ def start(options):
         if is_open():
             sys.exit("It is open already. Stop it first for a fresh library or a new build.")
         clear()
-        os.mkdir(FOLDER, mode=0o700)
         began = time.time()
-        with open(LOG, "w") as out:
+        with open(LOG, "x") as out:
             process = subprocess.Popen([app, f"--drive={SOCKET}", *extra], stdin=subprocess.DEVNULL,
                                        stdout=out, stderr=out, start_new_session=True)
-        with open(PID, "w") as file:
+        with open(PID, "x") as file:
             file.write(str(process.pid))
         while not is_open():
             if process.poll() is not None or time.time() - began > 60:
