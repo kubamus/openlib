@@ -29,10 +29,9 @@ use std::{
 
 use anyhow::{Context, Result};
 use openlib::Backend;
+use openlib_ui::*;
 use rfd::{MessageDialog, MessageLevel};
 use slint::{CloseRequestResponse, ComponentHandle};
-
-slint::include_modules!();
 
 pub fn launch() -> ExitCode {
     match run() {

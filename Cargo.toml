@@ -1,3 +1,9 @@
+[workspace]
+members = ["ui"]
+
+[workspace.dependencies]
+slint = { version = "=1.18.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "accessibility", "compat-1-2", "unstable-winit-030"] }
+
 [package]
 name = "openlib"
 version = "0.1.0"
@@ -42,11 +48,9 @@ objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["st
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes", "bitflags", "objc2"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSNotification", "NSOperation", "NSString", "NSURL", "block2"] }
+openlib-ui = { path = "ui" }
 rfd = { version = "0.18", default-features = false }
-slint = { version = "=1.18.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "accessibility", "compat-1-2", "unstable-winit-030"] }
-
-[build-dependencies]
-slint-build = "=1.18.1"
+slint = { workspace = true }
 
 # `cargo run --profile scale -- --scale-test` measures optimised code.
 [profile.scale]

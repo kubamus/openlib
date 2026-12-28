@@ -3406,6 +3406,7 @@ dependencies = [
  "objc2-avf-audio",
  "objc2-core-audio-types",
  "objc2-foundation 0.3.2",
+ "openlib-ui",
  "percent-encoding",
  "plist",
  "rayon",
@@ -3418,7 +3419,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "slint",
- "slint-build",
  "subtle",
  "symphonia",
  "tempfile",
@@ -3426,6 +3426,14 @@ dependencies = [
  "unicode-normalization",
  "uuid",
  "walkdir",
+]
+
+[[package]]
+name = "openlib-ui"
+version = "0.1.0"
+dependencies = [
+ "slint",
+ "slint-build",
 ]
 
 [[package]]
