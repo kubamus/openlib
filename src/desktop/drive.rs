@@ -55,7 +55,7 @@ pub fn copy_library(from: &Path, to: &Path) -> Result<()> {
 /// Where the pictures go: beside the socket, under its name.
 fn shots(socket: &Path) -> PathBuf {
     let mut name = socket.as_os_str().to_owned();
-    name.push("-shots");
+    name.push(".shots");
     name.into()
 }
 
