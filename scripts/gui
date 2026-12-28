@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Uses the real app, for people and agents that check the interface.
+
+  scripts/gui start [--seed FOLDER] [--app BINARY]    opens target/debug/openlib and leaves it open
+  scripts/gui 'click New set' 'type Friday' 'key return' 'wait Set, Friday'
+  scripts/gui stop
+
+The app works on a throwaway library: the demo tracks, or a copy of FOLDER. Each argument is a
+command. They run in order up to the first that fails, and each says what it changed. With the
+single argument -, the commands come from the standard input, one per line.
+
+  see [NAME]            what is in view, all of it or what has NAME in its name or around it
+  click|double|right|hover NAME
+  drag NAME -> NAME     scroll NAME 300
+  key cmd+z             also tab, return, esc, up, home, f6 and so on, with cmd ctrl shift opt
+  type TEXT             into what has the keyboard
+  wait NAME             until it is in view, for at most 10 s, or wait:30 NAME
+  gone NAME             until it is not
+  size 820 720          shot /tmp/a.png        shot /tmp/a.png @ Side panel
+
+NAME is what VoiceOver reads: all of it, its start or a part. `Set @ Side panel` is the one in
+the side panel. Several apps can be open at once, each with its own OPENLIB_GUI name.
+"""
+import os, shutil, socket, subprocess, sys, tempfile, time, zlib
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# One session for each checkout, unless it has a name. Short, as a socket's path has to be.
+NAME = os.environ.get("OPENLIB_GUI") or f"{zlib.crc32(ROOT.encode()):x}"
+FOLDER = os.path.join(tempfile.gettempdir(), f"openlib-gui-{NAME}")
+SOCKET, LOG = os.path.join(FOLDER, "app"), os.path.join(FOLDER, "log")
+
+
+def connect():
+    link = socket.socket(socket.AF_UNIX)
+    try:
+        link.connect(SOCKET)
+        return link
+    except OSError:
+        link.close()
+
+
+def log():
+    try:
+        return open(LOG, errors="replace").read()[-1500:]
+    except OSError:
+        return ""
+
+
+def start(options):
+    app, extra = os.path.join(ROOT, "target/debug/openlib"), []
+    while options:
+        option = options.pop(0)
+        if option not in ("--seed", "--app") or not options:
+            sys.exit(__doc__)
+        value = os.path.abspath(options.pop(0))
+        if option == "--app":
+            app = value
+        else:
+            extra = [f"--seed={value}"]
+    if link := connect():
+        link.close()
+        sys.exit("It is open already. Stop it first for a fresh library or a new build.")
+    if not os.path.exists(app):
+        sys.exit(f"There is no app at {app}. Run cargo build --locked first.")
+    shutil.rmtree(FOLDER, ignore_errors=True)
+    os.makedirs(FOLDER, mode=0o700)
+    began = time.time()
+    with open(LOG, "w") as out:
+        process = subprocess.Popen([app, f"--drive={SOCKET}", *extra], stdin=subprocess.DEVNULL,
+                                   stdout=out, stderr=out, start_new_session=True)
+    while not os.path.exists(SOCKET):
+        if process.poll() is not None or time.time() - began > 60:
+            process.kill()
+            sys.exit(f"The app did not start.\n{log()}")
+        time.sleep(0.05)
+    print(f"The app is open, after {time.time() - began:.1f} s. It closes after 15 idle minutes.")
+
+
+def tell(commands):
+    if any("\n" in command for command in commands):
+        sys.exit("A command is one line.")
+    link = connect()
+    if not link:
+        sys.exit(f"The app is not open. Run {sys.argv[0]} start.\n{log()}")
+    link.sendall(("\n".join(commands) + "\n").encode())
+    link.shutdown(socket.SHUT_WR)
+    last = ""
+    for last in link.makefile(encoding="utf-8"):
+        print(last, end="", flush=True)
+    if not last.startswith(("ok", "failed")) and commands != ["quit"]:
+        sys.exit(f"The app closed.\n{log()}")
+    return last.startswith("failed")
+
+
+def stop():
+    if link := connect():
+        link.close()
+        tell(["quit"])
+    shutil.rmtree(FOLDER, ignore_errors=True)
+
+
+arguments = sys.argv[1:]
+if not arguments or arguments[0] in ("-h", "--help"):
+    print(__doc__)
+elif arguments[0] == "start":
+    start(arguments[1:])
+elif arguments == ["stop"]:
+    stop()
+elif arguments == ["-"]:
+    sys.exit(tell(sys.stdin.read().splitlines()))
+else:
+    sys.exit(tell(arguments))

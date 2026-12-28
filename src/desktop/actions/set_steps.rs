@@ -20,7 +20,7 @@ use super::super::{
     focus::{find, voice},
     jobs::Jobs,
 };
-use super::{Controller, MainWindow, Workspace, array, keys::send, string};
+use super::{Controller, MainWindow, Workspace, array, keys::send, smoke::Parts, string};
 
 pub(super) const COMMAND: &[Key] = &[Key::Control];
 pub(super) const SHIFT: &[Key] = &[Key::Shift];
@@ -28,6 +28,8 @@ pub(super) const OPTION: &[Key] = &[Key::Alt];
 
 pub(super) type Act = Box<dyn Fn(&Stage) -> Result<()>>;
 pub(super) type Check = Box<dyn Fn(&Stage) -> bool>;
+/// What a step is called, what it does, and what must then become true.
+pub(super) type Step = (&'static str, Act, Check);
 
 /// What the steps work with.
 pub(super) struct Stage {
@@ -42,7 +44,10 @@ pub(super) struct Stage {
 
 pub(super) struct SetSteps {
     stage: Stage,
-    steps: Vec<(&'static str, Act, Check)>,
+    steps: Vec<Step>,
+    /// The number of steps up to the end of each part.
+    ends: Vec<(&'static str, usize)>,
+    begun: Option<Instant>,
     at: usize,
     since: Cell<Option<Instant>>,
 }
@@ -267,12 +272,18 @@ pub(super) fn step(
     name: &'static str,
     act: impl Fn(&Stage) -> Result<()> + 'static,
     check: impl Fn(&Stage) -> bool + 'static,
-) -> (&'static str, Act, Check) {
+) -> Step {
     (name, Box::new(act), Box::new(check))
 }
 
 impl SetSteps {
-    pub(super) fn new(controller: Controller, ui: &MainWindow, backend: openlib::Backend) -> Self {
+    pub(super) fn new(
+        controller: Controller,
+        ui: &MainWindow,
+        backend: openlib::Backend,
+        parts: &Parts,
+    ) -> Self {
+        let (steps, ends) = all_steps(parts);
         let width = ui
             .window()
             .size()
@@ -289,7 +300,9 @@ impl SetSteps {
                 narrow: asked.unwrap_or(width) < 1100.0,
                 kept: RefCell::default(),
             },
-            steps: all_steps(),
+            steps,
+            ends,
+            begun: None,
             at: 0,
             since: Cell::new(None),
         }
@@ -297,6 +310,12 @@ impl SetSteps {
 
     /// Whether every step has passed.
     pub(super) fn tick(&mut self) -> Result<bool> {
+        let begun = *self.begun.get_or_insert_with(Instant::now);
+        while let Some(&(part, _)) = self.ends.first().filter(|(_, end)| *end == self.at) {
+            super::smoke::passed(part, begun);
+            self.begun = Some(Instant::now());
+            self.ends.remove(0);
+        }
         let Some((name, act, check)) = self.steps.get(self.at) else {
             return Ok(true);
         };
@@ -345,20 +364,33 @@ fn on_slot(stage: &Stage, index: i32, words: &str) -> bool {
         && now.label.contains(words)
 }
 
-/// The last two close the library, so the curves and the columns come before them.
-fn all_steps() -> Vec<(&'static str, Act, Check)> {
-    let mut steps = steps();
-    let quitting = steps.len() - 2;
-    let mut inside = super::curve_steps::steps();
-    inside.extend(super::column_steps::steps());
-    inside.extend(super::set_plan_steps::steps());
-    inside.extend(super::suggest_steps::steps());
-    inside.extend(super::transition_steps::steps());
-    steps.splice(quitting..quitting, inside);
-    steps
+/// The steps of these parts, and where each part ends. The last two steps of the sets close the
+/// library, so every other part comes before them.
+fn all_steps(parts: &Parts) -> (Vec<Step>, Vec<(&'static str, usize)>) {
+    let mut sets = steps();
+    let quitting = sets.split_off(sets.len() - 2);
+    let mut steps = Vec::new();
+    let mut ends = Vec::new();
+    for (part, inside) in [
+        ("sets", sets),
+        ("curves", super::curve_steps::steps()),
+        ("columns", super::column_steps::steps()),
+        ("plans", super::set_plan_steps::steps()),
+        ("matches", super::suggest_steps::steps()),
+        ("transitions", super::transition_steps::steps()),
+    ] {
+        if parts.has(part) {
+            steps.extend(inside);
+            ends.push((part, steps.len()));
+        }
+    }
+    if parts.has("sets") {
+        steps.extend(quitting);
+    }
+    (steps, ends)
 }
 
-fn steps() -> Vec<(&'static str, Act, Check)> {
+fn steps() -> Vec<Step> {
     vec![
         // An empty page, and a new set.
         step(

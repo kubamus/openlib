@@ -1,6 +1,8 @@
 mod actions;
 mod curve;
 mod drag;
+#[cfg(debug_assertions)]
+mod drive;
 mod focus;
 mod jobs;
 mod legacy_storage;
@@ -57,9 +59,28 @@ fn has_arg(flag: &str) -> bool {
     env::args_os().any(|arg| arg == flag)
 }
 
+/// The parts of the smoke test that were asked for: `--smoke-test` is all of them, and
+/// `--smoke-test=sets,matches` only those.
+fn smoke_parts() -> Option<String> {
+    env::args_os().find_map(|arg| {
+        let arg = arg.to_string_lossy();
+        let rest = arg.strip_prefix("--smoke-test")?;
+        rest.strip_prefix('=')
+            .or(rest.is_empty().then_some("all"))
+            .map(str::to_owned)
+    })
+}
+
 /// Whether a native check was asked for on the command line.
 fn test_flag() -> bool {
-    has_arg("--smoke-test") || has_arg("--scale-test") || has_arg("--playback-test")
+    smoke_parts().is_some() || has_arg("--scale-test") || has_arg("--playback-test")
+        || arg_value("--drive=").is_some()
+        || arg_value("--seed=").is_some()
+}
+
+/// What follows this on the command line, as in `--drive=/tmp/openlib.sock`.
+fn arg_value(start: &str) -> Option<String> {
+    env::args_os().find_map(|arg| arg.to_str()?.strip_prefix(start).map(str::to_owned))
 }
 
 /// Native checks run on a throwaway library. Release builds do not have them.
@@ -74,6 +95,12 @@ fn run() -> Result<()> {
         isolated || !test_flag(),
         "This build has no native checks. Use a debug build or `--profile scale`."
     );
+    #[cfg(debug_assertions)]
+    let smoke = actions::Parts::parse(&smoke_parts().unwrap_or_default())?;
+    #[cfg(debug_assertions)]
+    let (driven, seed) = (arg_value("--drive="), arg_value("--seed="));
+    #[cfg(debug_assertions)]
+    anyhow::ensure!(seed.is_none() || driven.is_some(), "--seed is for --drive.");
     let temporary = isolated.then(tempfile::tempdir).transpose()?;
     let directory = temporary
         .as_ref()
@@ -85,6 +112,10 @@ fn run() -> Result<()> {
         .with_context(|| format!("Could not create {}", directory.display()))?;
     let directory = directory.canonicalize()?;
     let _instance_lock = lock_catalog(&directory)?;
+    #[cfg(debug_assertions)]
+    if let Some(seed) = seed {
+        drive::copy_library(Path::new(&seed), &directory)?;
+    }
     let backend = Backend::open(&directory.join("library.sqlite"))?;
     #[cfg(debug_assertions)]
     let scale = has_arg("--scale-test");
@@ -145,12 +176,14 @@ fn run() -> Result<()> {
 
     #[cfg(debug_assertions)]
     if isolated {
-        return if scale {
+        return if let Some(socket) = driven {
+            drive::run(&ui, Path::new(&socket))
+        } else if scale {
             workspace.run_scale(&ui, &directory)
         } else if steady {
             workspace.run_playback(&ui, &directory)
         } else {
-            workspace.run_smoke(&ui)
+            workspace.run_smoke(&ui, smoke)
         };
     }
 

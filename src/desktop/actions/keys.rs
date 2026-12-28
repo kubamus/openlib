@@ -362,7 +362,7 @@ fn titles(ui: &MainWindow) -> Vec<SharedString> {
     ui.global::<Deck>().get_queue().iter().map(|track| track.title).collect()
 }
 
-pub(super) fn send(ui: &MainWindow, modifiers: &[Key], text: &SharedString) -> Result<()> {
+pub(in crate::desktop) fn send(ui: &MainWindow, modifiers: &[Key], text: &SharedString) -> Result<()> {
     let window = ui.window();
     for &modifier in modifiers {
         window.dispatch_event_with_result(WindowEvent::KeyPressed { text: modifier.into() })?;

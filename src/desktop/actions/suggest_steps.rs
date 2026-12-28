@@ -20,7 +20,7 @@ use super::set_steps::{Act, COMMAND, Check, SHIFT, Stage, hold, step};
 use super::{Deck, Workspace, array, string};
 use crate::desktop::{
     SetPlan, Sets, Suggest, Workflows,
-    focus::{find, follow_typing, voice},
+    focus::{controls, find, follow_typing, voice},
 };
 
 type Step = (&'static str, Act, Check);
@@ -1514,7 +1514,12 @@ fn filling() -> Vec<Step> {
             |stage| {
                 let first = shown(stage).into_iter().next().context("Nothing fits.")?;
                 stage.click(&format!("{first}, Add to queue"))?;
-                stage.click(&format!("Add {first} "))?;
+                // The table under the panel has a button with the same name.
+                let name = format!("Add {first} ");
+                let all = controls(&stage.ui());
+                let button = all.iter().find(|one| !one.covered && one.label.starts_with(&name));
+                let (x, y) = button.context("The match has no button for the set.")?.middle();
+                stage.click_at(LogicalPosition::new(x, y))?;
                 stage.keep(vec![kept(stage), first]);
                 Ok(())
             },

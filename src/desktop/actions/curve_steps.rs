@@ -783,6 +783,10 @@ fn editing() -> Vec<(&'static str, Act, Check)> {
         step(
             "a set that is not open can have one",
             |stage| {
+                // The sets part leaves one with this name, when it runs.
+                if stage.saved("Friday").is_null() {
+                    stage.backend.run("createSet", json!({"name": "Friday"}))?;
+                }
                 let id = string(&stage.saved("Friday"), "id").to_owned();
                 let ui = stage.ui();
                 ui.global::<Sets>()

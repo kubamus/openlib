@@ -2766,8 +2766,8 @@ impl Controller {
     }
 
     #[cfg(debug_assertions)]
-    pub fn run_smoke(&self, ui: &MainWindow) -> Result<()> {
-        super::actions::run_smoke(self, ui, self.0.backend.clone())
+    pub fn run_smoke(&self, ui: &MainWindow, parts: super::actions::Parts) -> Result<()> {
+        super::actions::run_smoke(self, ui, self.0.backend.clone(), parts)
     }
 }
 
