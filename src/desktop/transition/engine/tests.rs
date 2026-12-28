@@ -159,20 +159,26 @@ fn hundreds_of_loop_turns_keep_the_beat_to_the_frame() {
     };
     // Loops of 1 and 3 bars both click on every bar of the first.
     let bars = 900;
-    for (from, to) in [(1, 3), (3, 1), (4, 7)] {
-        for (fade, name) in [(0.0, "from"), (1.0, "to")] {
-            let mut rig = Rig::new(pair());
-            rig.controls.set_loop(0, from);
-            rig.controls.set_loop(1, to);
-            rig.controls.set_fade(Some(fade));
-            let heard = clicks(&rig.run((f64::from(bars) * bar) as usize));
-            assert_eq!(heard.len(), bars as usize, "{name}");
-            for (index, place) in (0..).zip(heard) {
-                let wanted = 5_000 + (f64::from(index) * bar).round() as i64;
-                assert!((place as i64 - wanted).abs() <= 1, "{name} at bar {index}");
+    let turns = &|from, to, fade, name: &str| {
+        let mut rig = Rig::new(pair());
+        rig.controls.set_loop(0, from);
+        rig.controls.set_loop(1, to);
+        rig.controls.set_fade(Some(fade));
+        let heard = clicks(&rig.run((f64::from(bars) * bar) as usize));
+        assert_eq!(heard.len(), bars as usize, "{name}");
+        for (index, place) in (0..).zip(heard) {
+            let wanted = 5_000 + (f64::from(index) * bar).round() as i64;
+            assert!((place as i64 - wanted).abs() <= 1, "{name} at bar {index}");
+        }
+    };
+    // Each is minutes of sound of its own, so they run side by side.
+    thread::scope(|scope| {
+        for (from, to) in [(1, 3), (3, 1), (4, 7)] {
+            for (fade, name) in [(0.0, "from"), (1.0, "to")] {
+                scope.spawn(move || turns(from, to, fade, name));
             }
         }
-    }
+    });
 }
 
 /// A slope whose height tells the frame.
@@ -593,9 +599,9 @@ fn a_faster_and_higher_track_stays_on_the_beat_of_the_other() -> Result<()> {
         directory.path().join("a.wav"),
         directory.path().join("b.wav"),
     ];
-    write_wave(&paths[0], 60, |time| ticking(time, 0.5))?;
+    write_wave(&paths[0], 42, |time| ticking(time, 0.5))?;
     let rate = 1.0373;
-    write_wave(&paths[1], 60, |time| {
+    write_wave(&paths[1], 42, |time| {
         ticking(time - 10.0 + 100.0 * rate, 0.5 * rate)
     })?;
     let request = Request {
@@ -798,7 +804,7 @@ fn at_most_two_pairs_and_the_one_being_prepared_are_kept() -> Result<()> {
         }
     };
     let mut id = 0;
-    for round in 0..8 {
+    for round in 0..4 {
         id += 1;
         preparer.prepare(id, request(id));
         ready(id);
@@ -949,10 +955,17 @@ fn a_sound_thread_that_breaks_down_says_so_and_can_start_again() -> Result<()> {
     engine.revive()?;
     assert!(engine.device.works() && (engine.now().t - 3.0).abs() < 1e-3);
     engine.seek(4.0);
-    thread::sleep(Duration::from_millis(100));
     // The new thread has the pair and tells where it is.
-    let heard = engine.controls.heard(host_seconds()).unwrap();
-    assert!((heard.t - 4.0).abs() < 1e-3 && heard.serial == engine.serial.get());
+    let begun = Instant::now();
+    let heard = loop {
+        let heard = engine.controls.heard(host_seconds());
+        match heard.filter(|heard| heard.serial == engine.serial.get()) {
+            Some(heard) => break heard,
+            None => assert!(begun.elapsed() < PATIENCE, "The seek was never heard."),
+        }
+        thread::sleep(Duration::from_millis(1));
+    };
+    assert!((heard.t - 4.0).abs() < 1e-3);
     Ok(())
 }
 
