@@ -1,0 +1,867 @@
+import { ListView } from "std-widgets.slint";
+import { ActionButton, IconButton, TextButton, Switch, TipBody, Theme, VectorIcon, KeyBadge, CoverArt, Sheet, StyledSlider } from "theme.slint";
+import { Workspace } from "workspace-data.slint";
+import { TableLayout } from "table-layout.slint";
+import { Focus, FocusTrap, Announcer } from "focus.slint";
+import { SuggestRow, TrackLine } from "suggest.slint";
+
+// Something to see on a wave, in seconds of the preview's clock.
+export struct MixMark {
+    // 0 a phrase, 1 a section, 2 a hot cue, 3 vocals.
+    kind: int,
+    at: float,
+    end: float,
+    label: string,
+    tint: color,
+}
+
+// Words in the lane beside a wave, and where they begin.
+export struct MixLabel {
+    at: float,
+    text: string,
+}
+
+// One of the two tracks.
+export struct MixSide {
+    title: string,
+    artist: string,
+    bpm: string,
+    key: string,
+    // After a key shift, else empty.
+    key-after: string,
+    cover: image,
+    has-cover: bool,
+    spoken: string,
+    // The mix point, and what is there.
+    point: string,
+    label: string,
+    wave-spoken: string,
+    // Said beside the wave when nothing is known of vocals.
+    note: string,
+    picture: image,
+    picture-at: float,
+    picture-span: float,
+    // It has bar lines only.
+    no-wave: bool,
+    bar: float,
+    looping: bool,
+    loop-bars: int,
+    // How long the loop is, on the track's grid.
+    loop-span: float,
+    // Whole bars there are for a loop. 0: none.
+    loop-most: int,
+    // The mix point was moved and is not planned yet.
+    moved: bool,
+    // By how much the nudge moves this track, later if positive.
+    offset: float,
+}
+
+// How one track goes into the next, to hear and to try. The logic is in src/desktop/transition.rs.
+export global Transition {
+    in property <bool> open;
+    in property <string> title;
+    // How they go together.
+    in property <string> sentence;
+    in property <bool> ready;
+    in property <MixSide> from;
+    in property <MixSide> to;
+    in property <[MixMark]> from-marks;
+    in property <[MixMark]> to-marks;
+    in property <[MixLabel]> from-labels;
+    in property <[MixLabel]> to-labels;
+
+    // Seconds of the preview's clock.
+    in property <float> lead;
+    in property <float> overlap;
+    in property <float> total: 1;
+    in property <float> t;
+    in property <float> from-head;
+    in property <float> to-head;
+    // A mix point that was moved and is not planned yet.
+    in-out property <float> from-shift;
+    in-out property <float> to-shift;
+    in property <bool> playing;
+    // Played so far, and all of it.
+    in property <string> clock;
+    in property <string> clock-end;
+
+    in-out property <float> fade;
+    in property <bool> by-hand;
+    in property <int> nudge;
+    in property <int> overlap-bars: 8;
+    in property <bool> sync: true;
+    // Sync is on, but cannot be.
+    in property <bool> unsynced;
+    in property <string> sync-tip;
+    in property <int> semitones;
+    // The key B is heard in, with the shift.
+    in property <string> shifted-key;
+    // "Match key (−1)", or empty.
+    in property <string> match-key-label;
+
+    in property <string> note;
+    in property <bool> note-is-error;
+    in property <bool> slow;
+    in property <string> said;
+
+    // Going through a set.
+    in property <bool> tour;
+    in property <bool> has-previous;
+    in property <bool> has-next;
+    // The set, a slot or a file of the pair. The note says which.
+    in property <bool> gone;
+
+    // Another track in the place of one of them.
+    in property <bool> can-try;
+    in property <bool> try-outgoing;
+    in property <bool> trying;
+    in property <bool> searching;
+    in property <[SuggestRow]> rows;
+    in property <string> chosen;
+    in-out property <int> cursor;
+    in property <string> list-note;
+    // Empty when there is nothing to go back to, or to put anywhere.
+    in property <string> back-label;
+    in property <string> put-label;
+    in property <bool> saving;
+    // Space belongs to the list there.
+    in-out property <bool> in-list;
+
+    callback toggle();
+    callback frame();
+    callback step(int);
+    callback cancel();
+    callback escape();
+    callback seek(float);
+    // Whether the incoming one, forward, and by a beat instead of a bar.
+    callback move(bool, bool, bool);
+    // By how many seconds, and whether it stays where it is put.
+    callback drop(bool, float, bool);
+    callback set-loop(bool, bool);
+    callback set-loop-bars(bool, int);
+    callback save-loop(bool);
+    callback crossfade(float);
+    callback auto-fade();
+    callback set-nudge(int);
+    callback set-overlap(int);
+    callback set-sync(bool);
+    callback set-semitones(int);
+    callback match-key();
+    callback try-another();
+    callback choose(int);
+    callback play-row(int);
+    callback back();
+    callback put();
+    callback sized(int, int);
+    callback volume(float);
+    callback drain();
+    // From the phrase screen, with its mix points.
+    callback open-pair(string, float, string, float);
+}
+
+// One side of a stepper: a small sign with room around it for the pointer.
+component StepSign inherits Rectangle {
+    in property <bool> up;
+    in property <bool> enabled;
+    // The row it is in is pointed at, or has the keyboard.
+    in property <bool> lit;
+    callback pressed-once(bool);
+    private property <bool> shift;
+    width: 24px; height: 24px;
+    border-radius: Theme.radius-nav;
+    background: hit.pressed ? Theme.press : hit.has-hover ? Theme.surface-hi : transparent;
+    VectorIcon { x: 7px; y: 7px; size: 10px; name: root.up ? "plus" : "minus"; tint: root.lit && root.enabled ? Theme.fg : Theme.faint; opacity: root.enabled ? 1 : 0.45; }
+    hit := TouchArea {
+        enabled: root.enabled;
+        pointer-event(event) => { root.shift = event.modifiers.shift; }
+        clicked => { root.pressed-once(root.shift); }
+    }
+}
+
+// A value between − and +. One stop: the arrows change it. The signs line up with the edges.
+component Stepper inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> spoken: root.value;
+    in property <bool> enabled: true;
+    in property <bool> can-less: true;
+    in property <bool> can-more: true;
+    in property <bool> lit;
+    in property <length> value-width: 48px;
+    // Up or down, and whether by a lot.
+    callback turned(bool, bool);
+    function turn(up: bool, far: bool) {
+        if (root.enabled && (up ? root.can-more : root.can-less)) { root.turned(up, far); }
+    }
+    width: root.value-width + 36px; height: 30px;
+    horizontal-stretch: 0;
+    opacity: root.enabled ? 1 : 0.38;
+    forward-focus: keys;
+    accessible-role: spinbox;
+    accessible-label: root.label;
+    accessible-value: root.spoken;
+    accessible-enabled: root.enabled;
+    accessible-action-increment => { root.turn(true, false); }
+    accessible-action-decrement => { root.turn(false, false); }
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.modifiers.alt || event.modifiers.control || event.modifiers.meta) { return reject; }
+            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) { root.turn(false, event.modifiers.shift); return accept; }
+            if (event.text == Key.RightArrow || event.text == Key.UpArrow) { root.turn(true, event.modifiers.shift); return accept; }
+            return reject;
+        }
+    }
+    if keys.has-focus && Focus.by-keys : Rectangle {
+        x: -8px; y: 1px; width: parent.width + 16px; height: 28px;
+        border-radius: Theme.radius; border-width: 2px; border-color: Theme.focus;
+    }
+    StepSign {
+        x: -7px; y: 3px;
+        up: false; enabled: root.enabled && root.can-less; lit: root.lit || keys.has-focus;
+        pressed-once(far) => { root.turn(false, far); }
+    }
+    StepSign {
+        x: parent.width - 17px; y: 3px;
+        up: true; enabled: root.enabled && root.can-more; lit: root.lit || keys.has-focus;
+        pressed-once(far) => { root.turn(true, far); }
+    }
+    Text {
+        x: 18px; width: root.value-width; height: 100%;
+        accessible-role: none; text: root.value; color: Theme.fg;
+        font-size: 13px; font-weight: 500; horizontal-alignment: center; vertical-alignment: center;
+    }
+}
+
+component Quiet inherits Text {
+    accessible-role: none;
+    color: Theme.muted; font-size: 13px; vertical-alignment: center;
+}
+
+// What it is on the left, its value on the right.
+component SettingRow inherits TouchArea {
+    in property <string> label;
+    in property <length> gap: 14px;
+    height: 30px;
+    HorizontalLayout {
+        spacing: root.gap;
+        if root.label != "" : Quiet { text: root.label; horizontal-stretch: 0; }
+        @children
+    }
+}
+
+// The track: cover, names, BPM and key.
+component MixTrack inherits Rectangle {
+    in property <bool> incoming;
+    in property <MixSide> side;
+    height: 40px;
+    vertical-stretch: 0;
+    accessible-role: groupbox;
+    accessible-label: root.side.spoken;
+    HorizontalLayout {
+        CoverArt { width: 40px; cover: root.side.cover; has-cover: root.side.has-cover; }
+        Rectangle { width: 12px; }
+        VerticalLayout {
+            min-width: 0px; horizontal-stretch: 0;
+            Text {
+                height: 20px; min-width: 0px;
+                accessible-role: none; text: root.side.title; color: Theme.fg;
+                font-size: 15px; font-weight: 600; vertical-alignment: center; overflow: elide;
+            }
+            Quiet { height: 20px; min-width: 0px; text: root.side.artist; overflow: elide; }
+        }
+        Rectangle { width: 28px; }
+        if Transition.can-try && Transition.try-outgoing != root.incoming && !Transition.trying : VerticalLayout {
+            horizontal-stretch: 0; alignment: center;
+            TextButton { label: "Try another…"; clicked => { Transition.try-another(); } }
+        }
+        Rectangle { min-width: 14px; horizontal-stretch: 1; }
+        Quiet { horizontal-stretch: 0; text: root.side.bpm; }
+        if root.side.key != "" : VerticalLayout {
+            horizontal-stretch: 0; alignment: center; padding-left: 4px;
+            KeyBadge { quiet: true; key: root.side.key; tint: TableLayout.key-color(root.side.key); }
+        }
+    }
+}
+
+// Drags a mix point, or notices a click.
+component Grip inherits TouchArea {
+    out property <bool> dragging;
+    private property <length> start;
+    callback began();
+    callback dragged(length);
+    // By how much, and whether it stays where it is put.
+    callback dropped(length, bool);
+    callback hit(length);
+    callback given-up();
+    enabled: Transition.ready;
+    mouse-cursor: ew-resize;
+    pointer-event(event) => {
+        if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+            // In the window: what is held may move with the pointer.
+            self.start = self.absolute-position.x + self.mouse-x;
+            root.began();
+        }
+        if (event.button == PointerEventButton.left && event.kind == PointerEventKind.up) {
+            if (self.dragging) { root.dropped(self.absolute-position.x + self.mouse-x - self.start, event.modifiers.alt); }
+            else { root.hit(self.mouse-x); }
+            self.dragging = false;
+        }
+        if (event.kind == PointerEventKind.cancel) { self.dragging = false; root.given-up(); }
+    }
+    moved => {
+        let by = self.absolute-position.x + self.mouse-x - self.start;
+        if (self.pressed && (self.dragging || abs(by) > 3px)) {
+            self.dragging = true;
+            root.dragged(by);
+        }
+    }
+}
+
+// A wave with its words: above it for the outgoing track, below it for the incoming one.
+component MixLane inherits Rectangle {
+    in property <bool> incoming;
+    in property <MixSide> side;
+    in property <[MixMark]> marks;
+    in property <[MixLabel]> labels;
+    in property <float> shift;
+    in property <float> head;
+    private property <length> second: self.width / max(Transition.total, 0.001);
+    private property <length> dragged;
+    private property <length> moved: (root.shift + root.side.offset) * root.second + root.dragged;
+    // What the words of the mix point cover.
+    private property <length> mix-from: point.x - 6px;
+    private property <length> mix-to: point.x + point.width + 6px;
+    private property <length> note-from: root.side.note == "" ? root.width : root.width - unknown.preferred-width - 10px;
+    function drop(by: length, free: bool) {
+        root.dragged = 0px;
+        Transition.drop(root.incoming, by / root.second, free);
+    }
+    wave := Rectangle {
+        y: root.incoming ? 0px : 22px; height: parent.height - 22px;
+        clip: true;
+        border-radius: Theme.radius-art;
+        background: Theme.well;
+        accessible-role: image;
+        accessible-label: "Waveform of " + root.side.title;
+        // What lies on the wave moves with it.
+        Rectangle {
+            x: root.moved; width: parent.width;
+            Image {
+                x: root.side.picture-at * root.second; width: root.side.picture-span * root.second; height: 100%;
+                source: root.side.picture; image-fit: fill; accessible-role: none;
+            }
+            for mark in root.marks : Rectangle {
+                x: mark.at * root.second; width: max(2px, (mark.end - mark.at) * root.second);
+                if mark.kind == 0 : Rectangle { x: 0px; width: 1px; background: Theme.mark-soft; }
+                if mark.kind == 2 : Rectangle { x: 0px; width: 2px; background: mark.tint; }
+                if mark.kind == 2 : Rectangle {
+                    x: 0px; y: 0px; width: 14px; height: 14px; border-radius: 3px; background: mark.tint;
+                    Text {
+                        width: 100%; height: 100%;
+                        accessible-role: none; text: mark.label; color: Theme.mark-ink; font-size: 10px; font-weight: 700;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+                if mark.kind == 3 : Rectangle {
+                    y: root.incoming ? parent.height - 3px : 0px; height: 3px; border-radius: 1.5px; background: Theme.mark-text;
+                }
+            }
+        }
+        // Where this track is not heard.
+        Rectangle {
+            x: root.incoming ? 0px : (Transition.lead + Transition.overlap) * root.second;
+            width: root.incoming ? Transition.lead * root.second : max(0px, parent.width - self.x);
+            background: Theme.art-scrim;
+        }
+        if root.side.looping : Rectangle {
+            x: (Transition.lead + root.side.offset) * root.second; width: root.side.loop-span * root.second;
+            border-width: 1.5px; border-color: Theme.mark-text; border-radius: 4px;
+            background: Theme.selection;
+        }
+        // The fade, over the overlap.
+        if Transition.ready : Path {
+            // Slint shrinks a path so that its stroke stays inside, so there is room for that.
+            private property <float> w: Transition.overlap * root.second / 1px;
+            private property <float> h: (parent.height - 12px) / 1px;
+            x: Transition.lead * root.second - 0.75px; width: self.w * 1px + 1.5px;
+            y: 5.25px; height: self.h * 1px + 1.5px;
+            viewbox-width: self.w; viewbox-height: self.h;
+            stroke: Theme.mark; stroke-width: 1.5px; opacity: Transition.by-hand ? 0.2 : 0.55;
+            // A quarter of a sine.
+            MoveTo { x: 0; y: root.incoming ? parent.h : 0; }
+            CubicTo {
+                control-1-x: (root.incoming ? 0.326 : 0.362) * parent.w; control-1-y: (root.incoming ? 0.488 : 0) * parent.h;
+                control-2-x: (root.incoming ? 0.638 : 0.674) * parent.w; control-2-y: (root.incoming ? 0 : 0.488) * parent.h;
+                x: parent.w; y: root.incoming ? 0 : parent.h;
+            }
+        }
+        if root.side.looping && Transition.ready : Rectangle {
+            x: root.head * root.second - 1px; width: 2px; background: Theme.mark;
+            Rectangle { x: -4px; y: parent.height - 8px; width: 10px; height: 8px; border-radius: 2px; background: Theme.mark; }
+        }
+        if root.side.no-wave : Quiet {
+            width: 100%; height: 100%; text: "No waveform"; font-size: 12px; horizontal-alignment: center;
+        }
+        Grip {
+            began => { keys.focus(); }
+            dragged(by) => { root.dragged = by; }
+            dropped(by, free) => { root.drop(by, free); }
+            hit(x) => { Transition.seek(x / root.second); }
+            given-up => { root.dragged = 0px; }
+        }
+    }
+    Rectangle {
+        y: root.incoming ? parent.height - 19px : 0px; height: 20px;
+        for label in root.labels : Text {
+            private property <length> end: self.x + self.preferred-width;
+            x: label.at * root.second + root.moved; height: 100%;
+            // Moved by hand, the words may come to lie on others.
+            visible: self.x >= 0px && self.end <= root.note-from && (self.end <= root.mix-from || self.x >= root.mix-to);
+            accessible-role: none; text: label.text; color: Theme.faint;
+            font-size: 12px; font-weight: 600; vertical-alignment: center;
+        }
+        unknown := Text {
+            x: parent.width - self.width; height: 100%;
+            accessible-role: none; text: root.side.note; color: Theme.faint;
+            font-size: 12px; font-weight: 500; vertical-alignment: center;
+        }
+        point := Rectangle {
+            x: Transition.lead * root.second; width: 8px + words.preferred-width;
+            visible: Transition.ready;
+            forward-focus: keys;
+            accessible-role: slider;
+            accessible-label: (root.incoming ? "Mix in point of " : "Mix out point of ") + root.side.title;
+            accessible-value: root.side.wave-spoken;
+            accessible-enabled: Transition.ready;
+            accessible-action-increment => { Transition.move(root.incoming, true, false); }
+            accessible-action-decrement => { Transition.move(root.incoming, false, false); }
+            keys := FocusScope {
+                enabled: Transition.ready;
+                key-pressed(event) => {
+                    if (event.modifiers.alt || event.modifiers.control || event.modifiers.meta) { return reject; }
+                    if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                        Transition.move(root.incoming, event.text == Key.RightArrow, event.modifiers.shift);
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+            Rectangle {
+                x: -6px; y: root.incoming ? 0px : -1px; width: parent.width + 12px; height: 21px;
+                border-radius: Theme.radius-art;
+                background: handle.dragging ? Theme.press : handle.has-hover ? Theme.surface-hi : transparent;
+                border-width: keys.has-focus && Focus.by-keys ? 2px : 0px; border-color: Theme.focus;
+            }
+            Rectangle { x: 0px; y: root.incoming ? 0px : 4px; width: 2px; height: 14px; background: Theme.fg; }
+            words := Text {
+                x: 8px; height: 100%;
+                accessible-role: none; text: (root.incoming ? "Mix in " : "Mix out ") + root.side.point; color: Theme.fg;
+                font-size: 12px; font-weight: 600; vertical-alignment: center;
+            }
+            handle := Grip {
+                x: -6px; y: -2px; width: parent.width + 12px; height: 24px;
+                began => { keys.focus(); }
+                dragged(by) => { root.dragged = by; }
+                dropped(by, free) => { root.drop(by, free); }
+                given-up => { root.dragged = 0px; }
+            }
+            Tooltip { TipBody { text: (root.side.label == "" ? "" : root.side.label + ".  ") + "Drag, or ← → by a bar, ⇧ by a beat"; } }
+        }
+    }
+}
+
+component TryRow inherits Rectangle {
+    in property <SuggestRow> track;
+    in property <int> index;
+    in property <bool> current;
+    callback reached();
+    private property <bool> chosen: Transition.chosen == root.track.id;
+    height: 48px;
+    accessible-role: list-item;
+    accessible-label: root.track.spoken;
+    accessible-item-index: root.index;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.chosen;
+    accessible-action-default => { root.reached(); Transition.choose(root.index); }
+    FocusScope {
+        width: 0px; height: 0px;
+        focus-on-tab-navigation: false;
+        changed has-focus => { if (self.has-focus) { root.reached(); } }
+    }
+    Rectangle {
+        border-radius: Theme.radius;
+        background: root.chosen ? Theme.selection : hit.has-hover ? Theme.hover : transparent;
+        border-width: root.current ? 2px : 0px; border-color: Theme.focus;
+    }
+    hit := TouchArea {
+        clicked => { root.reached(); Transition.choose(root.index); }
+        double-clicked => { Transition.play-row(root.index); }
+    }
+    TrackLine { track: root.track; }
+    Tooltip { TipBody { text: root.track.tip; } }
+}
+
+component TryList inherits Rectangle {
+    private property <length> pitch: 48px;
+    init => { keys.focus(); }
+    keys := FocusScope {
+        private property <int> last: Transition.rows.length - 1;
+        private property <int> page: max(1, floor(self.height / root.pitch) - 1);
+        changed has-focus => {
+            Transition.in-list = self.has-focus;
+            if (self.has-focus && Focus.by-keys) { self.reveal(); }
+        }
+        accessible-role: AccessibleRole.list;
+        accessible-label: "Tracks that fit here";
+        accessible-description: "Return puts one into the preview, Space plays it";
+        accessible-item-count: Transition.rows.length;
+        accessible-delegate-focus: Focus.row-in-view(Transition.cursor, list.content-y, list.visible-height, root.pitch);
+        function reveal() {
+            if (Transition.cursor * root.pitch < -list.content-y) { list.content-y = -Transition.cursor * root.pitch; }
+            else if ((Transition.cursor + 1) * root.pitch > list.visible-height - list.content-y) { list.content-y = min(0px, list.visible-height - (Transition.cursor + 1) * root.pitch); }
+        }
+        function go(to: int) {
+            Transition.cursor = clamp(to, 0, max(0, self.last));
+            self.reveal();
+        }
+        key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) { return reject; }
+            if (event.text == Key.UpArrow || event.text == Key.DownArrow) { self.go(Transition.cursor + (event.text == Key.UpArrow ? -1 : 1)); return accept; }
+            if (event.text == Key.PageUp || event.text == Key.PageDown) { self.go(Transition.cursor + (event.text == Key.PageUp ? -self.page : self.page)); return accept; }
+            if (event.text == Key.Home || event.text == Key.End) { self.go(event.text == Key.Home ? 0 : self.last); return accept; }
+            if (event.text == " ") { if (!event.repeat) { self.reveal(); Transition.play-row(Transition.cursor); } return accept; }
+            if (event.text == Key.Return) { if (!event.repeat) { self.reveal(); Transition.choose(Transition.cursor); } return accept; }
+            return reject;
+        }
+        list := ListView {
+            accessible-role: none;
+            opacity: Transition.searching ? 0.5 : 1;
+            for row[index] in Transition.rows : TryRow {
+                track: row; index: index;
+                current: index == Transition.cursor && keys.has-focus && Focus.by-keys;
+                reached => { Transition.cursor = index; keys.focus(); }
+            }
+        }
+        if Transition.rows.length == 0 : Text {
+            x: 10px; width: parent.width - 20px;
+            text: Transition.searching ? "Looking for tracks…" : Transition.list-note;
+            accessible-live-region: polite;
+            color: Theme.muted; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
+        }
+        if Transition.rows.length == 0 && keys.has-focus && Focus.by-keys : Rectangle {
+            border-radius: Theme.radius; border-width: 2px; border-color: Theme.focus;
+        }
+    }
+}
+
+component PlayButton inherits ActionButton {
+    primary: true;
+    icon: Transition.playing ? "pause" : "play";
+    description: Transition.playing ? "Pause" : "Play";
+    tooltip: (Transition.playing ? "Pause" : "Play") + "  Space";
+    min-width: self.width; min-height: self.width; max-height: self.width;
+    border-radius: self.width / 2; horizontal-padding: 0px;
+    // Pressed too early, it plays as soon as it can, and after an error it tries again.
+    enabled: !Transition.gone;
+    clicked => { Transition.toggle(); }
+}
+
+component Elapsed inherits Quiet {
+    accessible-role: text;
+    accessible-label: "Time"; accessible-value: Transition.clock + (Transition.clock-end == "" ? "" : " of " + Transition.clock-end);
+    text: Transition.clock;
+}
+
+component Crossfader inherits StyledSlider {
+    label: "Crossfader, from the outgoing to the incoming track"; step: 0.01;
+    thumb: 16px; between: true;
+    value <=> Transition.fade;
+    changed-value(value) => { Transition.crossfade(value); }
+}
+
+// What belongs to one track, under each other on its side.
+component SideSettings inherits VerticalLayout {
+    in property <bool> incoming;
+    in property <MixSide> side;
+    width: 200px;
+    alignment: start;
+    Text {
+        height: 22px;
+        accessible-role: none; text: (root.incoming ? "B, " : "A, ") + root.side.title; color: Theme.faint;
+        font-size: 12px; font-weight: 500; vertical-alignment: center; overflow: elide;
+    }
+    loop := SettingRow {
+        label: "Loop";
+        Rectangle { horizontal-stretch: 1; }
+        Stepper {
+            lit: loop.has-hover;
+            label: root.incoming ? "Loop length, incoming track" : "Loop length, outgoing track";
+            value: root.side.loop-bars + (root.side.loop-bars == 1 ? " bar" : " bars");
+            enabled: root.side.loop-most > 0;
+            can-less: root.side.loop-bars > 1;
+            can-more: root.side.loop-bars * 2 <= root.side.loop-most;
+            turned(up, _) => { Transition.set-loop-bars(root.incoming, up ? root.side.loop-bars * 2 : root.side.loop-bars / 2); }
+        }
+        Switch {
+            label: root.incoming ? "Loop the incoming track" : "Loop the outgoing track";
+            on: root.side.looping; enabled: root.side.loop-most > 0;
+            toggled => { Transition.set-loop(root.incoming, !root.side.looping); }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        TextButton {
+            label: "Save loop as hot cue"; enabled: root.side.loop-most > 0 && !root.side.moved && !Transition.saving;
+            description: root.incoming ? "Save the incoming loop as a hot cue" : "Save the outgoing loop as a hot cue";
+            tooltip: "Keep this loop on a free hot cue pad";
+            clicked => { Transition.save-loop(root.incoming); }
+        }
+    }
+    if root.incoming : key := SettingRow {
+        label: "Key"; gap: 8px;
+        if Transition.match-key-label != "" : TextButton {
+            label: "Match key"; description: Transition.match-key-label; tooltip: Transition.match-key-label;
+            clicked => { Transition.match-key(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Stepper {
+            lit: key.has-hover; value-width: 54px;
+            label: "Key shift of the incoming track";
+            value: Transition.shifted-key;
+            spoken: (Transition.semitones == 0 ? "no shift" : abs(Transition.semitones) + (abs(Transition.semitones) == 1 ? " semitone " : " semitones ") + (Transition.semitones > 0 ? "up" : "down"))
+                + (Transition.to.key-after == "" ? "" : ", key " + Transition.to.key-after);
+            can-less: Transition.semitones > -6; can-more: Transition.semitones < 6;
+            turned(up, _) => { Transition.set-semitones(Transition.semitones + (up ? 1 : -1)); }
+        }
+    }
+    if root.incoming : nudge := SettingRow {
+        label: "Nudge";
+        Rectangle { horizontal-stretch: 1; }
+        Stepper {
+            lit: nudge.has-hover; value-width: 54px;
+            label: "Nudge the incoming track";
+            value: (Transition.nudge > 0 ? "+" : Transition.nudge < 0 ? "−" : "") + abs(Transition.nudge) + " ms";
+            spoken: Transition.nudge == 0 ? "0 milliseconds" : abs(Transition.nudge) + (Transition.nudge > 0 ? " milliseconds later" : " milliseconds earlier");
+            can-less: Transition.nudge > -500; can-more: Transition.nudge < 500;
+            turned(up, far) => { Transition.set-nudge(Transition.nudge + (up ? 1 : -1) * (far ? 10 : 1)); }
+        }
+    }
+}
+
+// Gives the crossfader back to the fade.
+component Automatic inherits TextButton {
+    label: "Automatic"; text-size: 12px; checkable: true; checked: !Transition.by-hand;
+    ink: Transition.by-hand ? Theme.faint : Theme.fg;
+    description: "Automatic crossfade"; tooltip: "The crossfader follows the fade";
+    clicked => { Transition.auto-fade(); }
+}
+
+// What concerns both, between them.
+component Middle inherits VerticalLayout {
+    // Also on the way back from the list.
+    init => { play.focus(); }
+    HorizontalLayout {
+        height: 52px; spacing: 20px; alignment: center;
+        Elapsed { width: 44px; horizontal-alignment: right; }
+        play := PlayButton { width: 52px; icon-size: 20px; }
+        Quiet { width: 44px; text: Transition.clock-end; }
+    }
+    Rectangle { height: 12px; }
+    Crossfader { }
+    Rectangle {
+        height: 28px;
+        Quiet { x: 0px; y: 1px; height: 22px; text: "A"; color: Theme.faint; font-size: 12px; }
+        Automatic { x: (parent.width - self.width) / 2; y: -3px; width: self.preferred-width; }
+        Quiet { x: parent.width - self.width; y: 1px; height: 22px; text: "B"; color: Theme.faint; font-size: 12px; }
+    }
+    HorizontalLayout {
+        fade := SettingRow {
+            label: "Fade"; horizontal-stretch: 0;
+            Stepper {
+                lit: fade.has-hover;
+                label: "Overlap length";
+                value: Transition.overlap-bars + (Transition.overlap-bars == 1 ? " bar" : " bars");
+                can-less: Transition.overlap-bars > 1; can-more: Transition.overlap-bars < 16;
+                turned(up, _) => { Transition.set-overlap(up ? Transition.overlap-bars * 2 : Transition.overlap-bars / 2); }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        SettingRow {
+            label: "Sync"; gap: 12px; horizontal-stretch: 0;
+            Switch {
+                label: Transition.unsynced ? "Tempo sync, not possible for these two" : "Tempo sync";
+                tooltip: Transition.sync-tip;
+                on: Transition.sync;
+                toggled => { Transition.set-sync(!Transition.sync); }
+            }
+        }
+    }
+}
+
+// One line that always has its place.
+component NoteLine inherits Rectangle {
+    horizontal-stretch: 1; min-width: 0px; height: 30px;
+    words := Text {
+        width: 100%; height: 100%;
+        text: Transition.note-is-error ? Transition.note : Transition.slow ? "Preparing audio…" : Transition.note;
+        accessible-live-region: Transition.note-is-error ? assertive : polite;
+        color: Transition.note-is-error ? Theme.danger : Theme.muted;
+        font-size: 12.5px; vertical-alignment: center; overflow: elide;
+    }
+    if words.preferred-width > words.width : Tooltip { TipBody { text: words.text; } }
+}
+
+component BackButton inherits TextButton {
+    label: Transition.back-label; elides: true;
+    clicked => { Transition.back(); }
+}
+
+export component TransitionSheet inherits Rectangle {
+    background: Theme.scrim;
+    accessible-role: groupbox;
+    accessible-label: "Transition preview, " + Transition.title;
+    init => { Focus.remember(); }
+    private property <bool> trying: Transition.trying;
+    changed trying => { if (!self.trying) { Transition.in-list = false; } }
+    TouchArea {
+        clicked => { Transition.cancel(); }
+        scroll-event(event) => { return accept; }
+    }
+    FocusTrap {
+        Sheet {
+            width: min(parent.width - 48px, 940px);
+            height: min(parent.height - 48px, 670px);
+            TouchArea {}
+            // Space plays from every control but the list, which plays the chosen row.
+            FocusScope {
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+                capture-key-pressed(event) => {
+                    if (event.text != " " || Transition.in-list || event.modifiers.control || event.modifiers.meta || event.modifiers.alt) { return reject; }
+                    if (!event.repeat) { Transition.toggle(); }
+                    return accept;
+                }
+                VerticalLayout {
+                    padding-left: 24px; padding-right: 24px; padding-top: 20px; padding-bottom: 12px;
+                    HorizontalLayout {
+                        height: 28px;
+                        Text {
+                            horizontal-stretch: 0; min-width: 0px;
+                            accessible-role: none; text: Transition.title;
+                            color: Theme.fg; font-size: 16px; font-weight: 650; vertical-alignment: center; overflow: elide;
+                        }
+                        Rectangle { width: 12px; }
+                        Quiet {
+                            horizontal-stretch: 1; min-width: min(self.preferred-width, 260px);
+                            accessible-role: text;
+                            text: Transition.sentence; overflow: elide;
+                        }
+                        if Transition.tour && !Transition.trying : IconButton {
+                            icon: "chevron-left"; quiet: true; width: 28px; min-height: 28px; max-height: 28px; enabled: Transition.has-previous;
+                            description: "Previous transition"; tooltip: "Previous transition";
+                            clicked => { Transition.step(-1); }
+                        }
+                        if Transition.tour && !Transition.trying : IconButton {
+                            icon: "chevron-right"; quiet: true; width: 28px; min-height: 28px; max-height: 28px; enabled: Transition.has-next;
+                            description: "Next transition"; tooltip: "Next transition";
+                            clicked => { Transition.step(1); }
+                        }
+                        // The cross itself ends where the rest does.
+                        Rectangle {
+                            width: 22px;
+                            IconButton {
+                                x: 0px; width: 28px; min-height: 28px; max-height: 28px;
+                                icon: "close"; quiet: true;
+                                description: Transition.trying ? "Done, back to the preview" : "Close";
+                                tooltip: Transition.trying ? "Close the list  Esc" : "Close  Esc";
+                                clicked => { if (Transition.trying) { Transition.escape(); } else { Transition.cancel(); } }
+                            }
+                        }
+                    }
+                    Rectangle { height: 14px; }
+                    // With the list open, the track that stays.
+                    if !Transition.trying || !Transition.try-outgoing : MixTrack { incoming: false; side: Transition.from; }
+                    if !Transition.trying || !Transition.try-outgoing : Rectangle { height: 8px; }
+                    waves := Rectangle {
+                        vertical-stretch: Transition.trying ? 0 : 1;
+                        min-height: 164px;
+                        preferred-height: self.min-height;
+                        max-height: Transition.trying ? 164px : 308px;
+                        private property <length> lane: (self.height - 4px) / 2;
+                        private property <int> columns: round(self.width / 1phx);
+                        private property <int> lines: round((self.lane - 22px) / 1phx);
+                        init => { Transition.sized(self.columns, self.lines); }
+                        changed columns => { Transition.sized(self.columns, self.lines); }
+                        changed lines => { Transition.sized(self.columns, self.lines); }
+                        for incoming in [false, true] : MixLane {
+                            y: incoming ? waves.lane + 4px : 0px; height: waves.lane;
+                            incoming: incoming;
+                            side: incoming ? Transition.to : Transition.from;
+                            marks: incoming ? Transition.to-marks : Transition.from-marks;
+                            labels: incoming ? Transition.to-labels : Transition.from-labels;
+                            shift: incoming ? Transition.to-shift : Transition.from-shift;
+                            head: incoming ? Transition.to-head : Transition.from-head;
+                        }
+                        // One head for both.
+                        if Transition.ready : Rectangle {
+                            visible: Transition.t <= Transition.total;
+                            x: Transition.t / max(Transition.total, 0.001) * parent.width - 1px; width: 2px;
+                            y: 22px; height: parent.height - 44px;
+                            background: Theme.mark;
+                        }
+                    }
+                    if !Transition.trying || Transition.try-outgoing : Rectangle { height: 8px; }
+                    if !Transition.trying || Transition.try-outgoing : MixTrack { incoming: true; side: Transition.to; }
+                    if !Transition.trying : Rectangle { height: 14px; }
+                    if !Transition.trying : Rectangle {
+                        height: 142px;
+                        HorizontalLayout {
+                            width: min(parent.width, 760px); spacing: 34px;
+                            SideSettings { incoming: false; side: Transition.from; }
+                            Middle { horizontal-stretch: 1; }
+                            SideSettings { incoming: true; side: Transition.to; }
+                        }
+                    }
+                    if !Transition.trying : Rectangle { height: 6px; }
+                    if !Transition.trying : HorizontalLayout {
+                        height: 30px; spacing: 24px;
+                        NoteLine { }
+                        if Transition.back-label != "" : BackButton { }
+                        // Play is the one filled button here.
+                        if Transition.put-label != "" : TextButton {
+                            label: Transition.put-label; ink: Theme.fg; text-weight: 600; enabled: Transition.ready && !Transition.saving && !Workspace.busy;
+                            clicked => { Transition.put(); }
+                        }
+                    }
+                    if Transition.trying : Rectangle { height: 12px; }
+                    if Transition.trying : HorizontalLayout {
+                        height: 36px; spacing: 16px;
+                        PlayButton { width: 36px; icon-size: 15px; }
+                        Elapsed { min-width: 30px; }
+                        VerticalLayout { horizontal-stretch: 1; alignment: center; Crossfader { } }
+                        VerticalLayout { alignment: center; Automatic { } }
+                        Quiet { min-width: 30px; horizontal-alignment: right; text: Transition.clock-end; }
+                    }
+                    if Transition.trying : Rectangle { height: 10px; }
+                    if Transition.trying : Rectangle {
+                        vertical-stretch: 1; min-height: 96px;
+                        TryList { x: -10px; width: parent.width + 20px; }
+                    }
+                    if Transition.trying : Rectangle { height: 10px; }
+                    if Transition.trying : HorizontalLayout {
+                        height: 40px; spacing: 24px; padding-bottom: 8px;
+                        if Transition.back-label != "" : VerticalLayout { alignment: center; BackButton { } }
+                        VerticalLayout { horizontal-stretch: 1; alignment: center; NoteLine { } }
+                        if Transition.put-label != "" : ActionButton {
+                            min-height: 32px; max-height: 32px; horizontal-padding: 16px; text-size: 13px;
+                            label: Transition.put-label; primary: true; enabled: Transition.ready && !Transition.saving && !Workspace.busy;
+                            clicked => { Transition.put(); }
+                        }
+                    }
+                }
+                Announcer { text: Transition.said; }
+            }
+        }
+    }
+}

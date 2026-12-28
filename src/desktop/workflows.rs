@@ -726,6 +726,7 @@ enum CommandResult {
     PhraseJump { id: String, start: f64 },
     PhraseCountdown { id: String, anchor: f64 },
     PhrasePairPreview { from: String, out: f64, to: String, enter: f64 },
+    MixPreview { from: String, out: f64, to: String, enter: f64 },
     CopyApiToken,
     Navigate(String),
     ChooseTrack {
@@ -1192,6 +1193,10 @@ impl Session {
             }
             Ok(CommandResult::PhrasePairPreview { from, out, to, enter }) => {
                 ui.global::<Deck>().invoke_phrase_pair_preview(from.into(), out as f32, to.into(), enter as f32)
+            }
+            Ok(CommandResult::MixPreview { from, out, to, enter }) => {
+                let view = ui.global::<super::Transition>();
+                view.invoke_open_pair(from.into(), out as f32, to.into(), enter as f32)
             }
             Ok(CommandResult::ChooseTrack { row, label, id }) => {
                 let Some(previous) = self.back.last_mut() else {

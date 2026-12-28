@@ -110,6 +110,10 @@ impl Controller {
             if empty > 0 {
                 add("Fill empty slots…", "See which tracks would go in before anything changes", "Sets", "auto suggest gaps plan preview", "set-fill");
             }
+            if filled > 1 {
+                add("Play transitions", "Hear every mix of the open set, one after the other", "Sets", "highlights preview transition mix through listen", "set-play-transitions");
+                add("Preview transition…", "Into the marked slot, or the one the keyboard was on", "Sets", "crossfade mix overlap hear try transition blend", "slot-transition");
+            }
             if filled > 2 {
                 add("Reorder for smoother mixes…", "See an order with fewer weak transitions first", "Sets", "sort arrange order weak transitions preview", "set-reorder");
             }
@@ -453,6 +457,7 @@ const SHORTCUTS: &[ShortcutGroup] = &[
         ("Return", "Add the next track at this slot"),
         ("⌥↑  ⌥↓", "Move the slot"),
         ("S", "Find a match for the slot"),
+        ("T", "Preview the transition into the slot"),
         ("M", "Move to Maybe, or put back"),
         ("P", "Pin, so automatic changes leave it alone"),
         ("⌫", "Remove"),
@@ -461,7 +466,15 @@ const SHORTCUTS: &[ShortcutGroup] = &[
         ("Space", "Play the chosen track"),
         ("Return", "Add it to the queue, or put it in the slot"),
         ("←  →", "Slot before and after"),
+        ("T", "Preview the transition"),
         ("A", "Add to the open set"),
+    ]),
+    ("Transition preview", 0, &[
+        ("Space", "Play or pause, or play the chosen track"),
+        ("←  →", "On a wave: mix point by a bar"),
+        ("⇧←  ⇧→", "On a wave: mix point by a beat"),
+        ("⇧ with ←  →", "On the nudge: by 10 ms"),
+        ("Return", "In the list: put the track into the preview"),
     ]),
     ("Fill and reorder", 0, &[
         ("Space", "Play the track"),

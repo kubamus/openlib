@@ -128,6 +128,15 @@ component SlotRow inherits Rectangle {
             border-radius: Theme.radius-nav;
             background: Theme.press;
         }
+        if way-in.has-hover : Rectangle {
+            x: 60px; width: parent.width - 70px;
+            border-radius: Theme.radius-nav;
+            background: Theme.hover;
+        }
+        way-in := TouchArea {
+            x: 60px; width: parent.width - 70px;
+            clicked => { root.reached(); Sets.slot-command(root.slot.id, "transition"); }
+        }
         if root.slot.rating == 3 : VectorIcon { x: 66px; y: 4px; size: 12px; name: "alert"; tint: Theme.fg; }
         Text {
             x: 84px; width: parent.width - self.x - 14px; height: 100%;
@@ -339,6 +348,7 @@ component SlotList inherits Rectangle {
             if ((event.text == "m" || event.text == "M") && !event.repeat) { self.act("maybe"); return accept; }
             if ((event.text == "p" || event.text == "P") && !event.repeat) { self.act("toggle-pin"); return accept; }
             if ((event.text == "s" || event.text == "S") && !event.repeat) { self.act("suggest"); return accept; }
+            if ((event.text == "t" || event.text == "T") && !event.repeat) { self.act("transition"); return accept; }
             return reject;
         }
         rows := ListView {

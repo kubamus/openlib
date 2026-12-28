@@ -368,7 +368,11 @@ impl Controller {
                     item("Add to queue", "queue"),
                     item("Load without playing", "load"),
                     section(item("Add to playlist…", "add-to-playlist")),
-                    section(item("Find matches", "matches")),
+                    section(MenuOption {
+                        shortcut: "T".into(),
+                        ..item("Preview transition…", "transition")
+                    }),
+                    item("Find matches", "matches"),
                     item("Show in library", "show"),
                 ];
                 if self.sets().open_id().is_some() {

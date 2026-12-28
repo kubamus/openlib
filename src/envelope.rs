@@ -10,17 +10,7 @@ pub fn envelope(len: usize, columns: usize, bin: impl Fn(usize) -> [f32; 4]) -> 
         .map(|column| {
             let start = column * len / columns;
             let end = ((column + 1) * len / columns).clamp(start + 1, len);
-            let mut max = [0.0_f32; 4];
-            let mut sum = [0.0_f32; 4];
-            for index in start..end {
-                let level = bin(index);
-                for band in 0..4 {
-                    max[band] = max[band].max(level[band]);
-                    sum[band] += level[band];
-                }
-            }
-            let count = (end - start) as f32;
-            std::array::from_fn(|band| 0.4 * max[band] + 0.6 * sum[band] / count)
+            blend(start..end, &bin)
         })
         .collect();
     let loudest = levels.iter().fold(0.0_f32, |top, level| top.max(level[0]));
@@ -30,6 +20,21 @@ pub fn envelope(len: usize, columns: usize, bin: impl Fn(usize) -> [f32; 4]) -> 
         }
     }
     levels
+}
+
+/// One column of an envelope, not scaled. Silent without bins.
+pub fn blend(bins: std::ops::Range<usize>, bin: impl Fn(usize) -> [f32; 4]) -> [f32; 4] {
+    let count = bins.len().max(1) as f32;
+    let mut max = [0.0_f32; 4];
+    let mut sum = [0.0_f32; 4];
+    for index in bins {
+        let level = bin(index);
+        for band in 0..4 {
+            max[band] = max[band].max(level[band]);
+            sum[band] += level[band];
+        }
+    }
+    std::array::from_fn(|band| 0.4 * max[band] + 0.6 * sum[band] / count)
 }
 
 #[cfg(test)]

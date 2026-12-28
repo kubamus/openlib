@@ -185,7 +185,7 @@ fn plan_fill(
         Ok(plan) => json!({"presets": presets, "plan": plan}),
         Err(error) if error.downcast_ref::<openlib::PlaylistGone>().is_some() => json!({
             "presets": presets,
-            "error": "The playlist these rules choose from no longer exists. Change it in Matches, under More options.",
+            "error": "The playlist these rules choose from no longer exists. Change it in Matches, under More.",
         }),
         Err(error) => json!({"presets": presets, "error": format!("{error:#}")}),
     })

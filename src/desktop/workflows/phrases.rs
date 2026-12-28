@@ -1155,6 +1155,7 @@ fn pair_preview(backend: &Backend, payload: Value) -> Result<Screen> {
         .rows
         .push(Row::info("Vocal overlap", text(&vocals["description"])));
     screen.add_warnings(&result["warnings"], "Check alignment");
+    let (mix_from, mix_to) = (from.clone(), to.clone());
     if out >= 0.08 {
         screen
             .actions
@@ -1170,6 +1171,16 @@ fn pair_preview(backend: &Backend, payload: Value) -> Result<Screen> {
     } else {
         screen.status = "Choose a later outgoing anchor to hear audio before the cut.".into();
     }
+    screen
+        .actions
+        .push(Action::run("Preview mix", true, move |_| {
+            Ok(CommandResult::MixPreview {
+                from: mix_from.clone(),
+                out,
+                to: mix_to.clone(),
+                enter,
+            })
+        }));
     Ok(screen)
 }
 

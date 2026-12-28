@@ -226,6 +226,7 @@ fn explains_each_suggestion() {
         (&Value::Null, &json!("before"), &json!(3))
     );
     assert_eq!(result["unknown"], json!({"bpm": 1, "key": 0, "energy": 0}));
+    assert_eq!(result["leftOut"], 1);
     assert_eq!(result["loosen"][0]["label"], "Any BPM");
     assert_eq!(
         result["loosen"][0]["change"],

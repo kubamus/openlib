@@ -10,13 +10,15 @@ mod mix_phrase;
 #[cfg(target_os = "macos")]
 mod rekordbox;
 pub mod set_curve;
-mod set_mix;
+pub mod set_mix;
 mod suggest;
 mod tools;
+pub mod transition;
 
-pub use audio::{DetailWave, grid_is_protected};
-pub use envelope::envelope;
+pub use audio::{DetailWave, Region, grid_is_protected, read_region};
+pub use envelope::{blend, envelope};
 pub use suggest::PlaylistGone;
+pub use transition::HOT_CUE_COLORS;
 pub use tools::{KeyRelation, KeyRule, MIX_TOLERANCE, key_relation, matches_words, tempo_match, same_key, wheel_code, wheel_position};
 mod watch;
 
@@ -164,6 +166,9 @@ impl Backend {
             | "trackAudioSpecsBatch" => audio::dispatch(lib, action, &payload),
             action if history::ACTIONS.contains(&action) => {
                 history::dispatch(lib, action, &payload)
+            }
+            action if transition::ACTIONS.contains(&action) => {
+                transition::dispatch(lib, action, &payload)
             }
             action if tools::ACTIONS.contains(&action) => tools::dispatch(lib, action, &payload),
             action if watch::ACTIONS.contains(&action) => {

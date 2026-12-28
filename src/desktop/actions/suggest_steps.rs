@@ -704,8 +704,14 @@ fn after_a_track() -> Vec<Step> {
                 stage.command("load-deck");
                 select(stage, "North Pier")
             },
+            |stage| at_track(stage, "North Pier"),
+        ),
+        step(
+            "has a button under More",
+            |stage| stage.click("More options"),
             |stage| {
-                at_track(stage, "North Pier") && find(&stage.ui(), "Match the loaded track").is_some()
+                view!(stage).get_options_open()
+                    && find(&stage.ui(), "Match the loaded track").is_some()
             },
         ),
         step(
@@ -873,7 +879,7 @@ fn ways_in() -> Vec<Step> {
                     && view!(stage)
                         .get_around()
                         .contains("After North Pier, 100 BPM, key 8A")
-                    && note(stage).contains(" without a BPM")
+                    && view!(stage).get_count().contains(" left out without BPM")
                     && on_row(stage, &shown(stage)[0])
             },
         ),
@@ -888,12 +894,7 @@ fn ways_in() -> Vec<Step> {
                 tabs_fit(
                     stage,
                     330.0,
-                    &[
-                        "Matches",
-                        "Track details",
-                        "Queue, 12 tracks",
-                        "Set, ",
-                    ],
+                    &["Matches", "Track details", "Queue, 12 tracks", "Set, "],
                 )
             },
         ),
@@ -1384,7 +1385,7 @@ fn filling() -> Vec<Step> {
         step(
             "Pause, and the primary button",
             |stage| {
-                stage.click("Pause the chosen match")?;
+                stage.click(&format!("Pause {}", chosen(stage)))?;
                 stage.click("Fill slot 4")
             },
             |stage| {
@@ -1761,7 +1762,7 @@ fn refusals() -> Vec<Step> {
             },
             |stage| {
                 let loosen = view!(stage).get_loosen();
-                let label = "Allow repeats and No artist spacing, in the whole set +1";
+                let label = "Allow repeats and No artist spacing, in the whole set";
                 at_slot(stage, "Slot 2 of 2") && loosen.iter().any(|loosen| loosen.label == label)
             },
         ),

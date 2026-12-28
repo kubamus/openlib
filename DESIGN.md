@@ -10,6 +10,7 @@
 4. **Quiet until needed.** Checkboxes and play buttons appear on the row you point at. Preparation opens under the stage on request.
 5. **Nothing moves under the pointer.** Switching something changes how it looks, not where it or its neighbours are, so hands can learn the place.
 6. **Plain words.** Name the job ("Find duplicates"), not the mechanism.
+7. **One filled button in a view.** Settings are rows, the name on the left and the value on the right, without boxes. A control stands beside what it acts on: a track's on its side, what concerns both between them. A warning shows only when there is one, on a line that always keeps its height.
 
 ## Layout
 
@@ -69,6 +70,11 @@ Keys sit on a colour wheel in harmonic order, so keys that mix have neighbouring
 | `CurveStrip`, `CurveSheet` | `ui/curve.slint` | The energy curve above the slots, its editor, and the timeline of energy, BPM and key. The logic is in `src/desktop/curve.rs`, the draft and the plot beside it in `src/desktop/curve/` |
 | `SetPlanSheet` | `ui/set-plan.slint` | The preview of filling empty slots and of a new order. The logic is in `src/desktop/set_plan.rs`, its words in `src/desktop/set_plan/words.rs` |
 | `MatchesPanel` | `ui/suggest.slint` | The Matches tab: tracks that go after a track or fit a slot. The logic is in `src/desktop/suggest.rs`, its words in `src/desktop/suggest/words.rs`, the rules in `src/desktop/suggest_options.rs` |
+| `TransitionSheet` | `ui/transition.slint` | The preview of how one track goes into the next. The logic is in `src/desktop/transition.rs`, its words, waves and pairs in `src/desktop/transition/`, the sound in `src/desktop/transition/engine.rs` |
+| `MixLane`, `MixTrack`, `SideSettings` | `ui/transition.slint` | One side of that preview: its wave on the shared time axis with the lane of its words, its track, and its settings |
+| `Stepper` | `ui/transition.slint` | A value between a quiet − and +. One stop, and arrows change it |
+| `Switch`, `TextButton` | `ui/theme.slint` | On or off at the end of a row, and a quiet button whose words line up with what is above them |
+| `TrackLine` | `ui/suggest.slint` | A track on two lines, title and reason, in Matches and in "Try another…" |
 
 Waveforms are drawn in Rust by one painter, [`src/desktop/wave_image.rs`](src/desktop/wave_image.rs), so the overview, the detail view and the table rows always share a look. The styles are Layers (the whole envelope in the key colour, mids lighter, highs near white), Blend (one colour mixed from the bands), Bars and Outline. Each can be mirrored or stand on the bottom edge. The played part is at full strength, the rest is dimmed.
 
@@ -115,17 +121,33 @@ Waveforms are drawn in Rust by one painter, [`src/desktop/wave_image.rs`](src/de
 
 ## Matches
 
-- **One tab answers one question: what goes well here?** Without a set it is about the selected track, and follows the selection. With a set open, two segments choose between that and a slot. The slot's "Find match" button, S, the menus and ⌘K open it. It is the panel's first tab, and the one it rests on. While another track is loaded, "Match loaded track" goes to that one, until the selection changes.
-- **It explains itself.** One line says what to do while there are matches. Without a track three short lines say how to begin, and a track with neither BPM nor key offers to be analyzed. The two rules are always in view, in full words.
-- **What must match is on top, everything else is under "More options",** in place of the matches, with a number when something there is not as usual. A changed rule or another track asks again after a short pause. The old rows stay until the new ones come, and dim only when that takes longer than 0.3 s.
-- **Every row says why it is there,** in words. For a slot that is the way in and the way out, with the energy beside the artist. It never shows a score or promises a perfect track. A weak mix has a sign and words.
-- **What is left out is counted.** Tracks without a BPM or a key are named above the list, not hidden.
-- **When five tracks or fewer fit, up to three buttons loosen a rule** and say how many tracks each adds. A rule of the set says "in the whole set" and is one step to undo.
+- **One tab answers one question: what goes well here?** Without a set it is about the selected track, and follows the selection. With a set open, two segments choose between that and a slot. The slot's "Find match" button, S, the menus and ⌘K open it. It is the panel's first tab, and the one it rests on. While another track is loaded, "Match loaded track" under More goes to that one, until the selection changes.
+- **It explains itself.** A heading says what is matched, one quiet line what is known of it. The two rules are always in view, in full words. Without a track three short lines say how to begin, and a track with neither BPM nor key offers to be analyzed.
+- **What must match is on top, everything else is under "More",** in place of the matches, with a number when something there is not as usual. A changed rule or another track asks again after a short pause. The old rows stay until the new ones come, and dim only when that takes longer than 0.3 s.
+- **Every row says why it is there,** in words under the title. For a slot between two tracks that is the way in and the way out. Artist and energy are in the tooltip and in what VoiceOver says. It never shows a score or promises a perfect track. A weak mix has a sign and words.
+- **What is left out is counted,** each track once, on the line above the list: "17 tracks fit, 4 left out without BPM or key".
+- **When five tracks or fewer fit, up to three rows loosen a rule** and say how many tracks each adds. The whole row is the button. A rule of the set says "in the whole set" and is one step to undo.
 - **Nothing is added by itself.** A click chooses, Space or a double click plays, "Surprise me" only chooses. Return, the row's plus or the one primary button adds the track to the queue or puts it in the slot, and the button says which. Then the tab goes to the next empty slot and says so. A replaced track keeps it where it is.
 - **What shows is what is used.** Title, neighbours and button all belong to the answer on screen. When the set has changed since, nothing is put in: the tab asks again and says why. A question the library refuses leaves no rows behind, only the reason.
 - **It is no dialog.** The table, playback and shortcuts work beside it, and it only works while it shows. A refresh never takes the keyboard or the chosen track away. For a slot ⌘Z is the set's, and goes back to the slot it empties.
 - **A full set has no new slot.** At 1,000 slots › rests after the last one, and the note says that there is no room.
 - **Learning is off until it is switched on,** under Settings → Matches. The page says what it looks at and what it knows, in numbers.
+
+## Transition preview
+
+- **One sheet, from everywhere:** T or a click on the way in above a slot, T in Matches, "Preview mix" beside the hard cut, and "Play transitions" for a whole set.
+- **Both waves share one time axis.** What stands above each other sounds together. Their words stand in a lane beside each wave, never on it, and one that would overlap is hidden. The mix point always shows. One playhead crosses both, and a side that loops shows its own head as well. A nudge moves the wave, marks and loop of B with its sound. A and B stand above the two columns of settings.
+- **A drag moves the mix point, not the view.** The wave and the words "Mix out 1:25" are both the handle. The wave follows the pointer 1:1 and goes to the nearest bar when let go, with ⌥ to where it is. A click moves the playhead there, and does not start or stop it.
+- **It is painted once for each plan,** in the user's waveform look and each track's key colour. While it plays only the heads move. A closed sheet has no timer and no audio in memory. A track that was never analyzed is drawn from the audio of its part, or the lane says "No waveform".
+- **What shows is what sounds.** After a change the old picture and sound stay until the new audio is ready, then both change at once. Only a wave that was moved stays where it was dropped, while the old sound goes on until the new audio is there. A late answer is dropped. "Preparing audio…" shows after 0.3 s. If it fails, the sound stops, the error stays, and Play tries again.
+- **Two columns and a middle.** The settings of A are on the left, those of B on the right. Play, the crossfader, the fade and sync concern both and stand between them. The waves take the height a larger window has, the columns stay together.
+- **"Try another…" takes the place of the columns.** Only the list, Play with the fader, and one white button stay. ✕ and Escape close the list first, then the sheet.
+- **A loop is drawn, heard and saved with the same length,** on the track's own grid. "Save loop as hot cue" rests while a moved mix point is not planned yet.
+- **It follows the set and the library.** When a slot, a neighbour or a track changes, the pair is read again. When it is gone, nothing plays, nothing can be put anywhere, and the sheet says why.
+- **The title says which two, the words beside it how they go together.** The line at the bottom says what is wrong or not known: no BPM, a guessed downbeat, vocals over vocals. Unknown vocals are called unknown, never "no vocals".
+- **It changes nothing by itself.** Only "Put in slot 5", "Add to queue" and "Save loop as hot cue" do. The first and the last are one step to undo; a queued track is taken out in Queue. Only the overlap and tempo sync are remembered, until the app quits.
+- **It borrows the sound.** The main deck pauses when it opens, cannot be started or given another track from behind it, and is still paused where it was when it closes. Space, the media keys and the volume belong to the sheet until then.
+- **Play transitions never bridges a gap.** It plays each pair of neighbours, stops after the last, and says which slots were left out and why. A transition whose audio cannot be loaded is skipped and counted; a track from Try another that fails is not, and its error stays. An error of the sound output stops it.
 
 ## Motion
 
@@ -143,6 +165,7 @@ Only the pointer gets motion: 110 ms for hover and press, 180 ms for menus and b
 - **In the preview of a fill or a new order:** the list is one stop and has the keyboard first. ↑ and ↓ go from slot to slot, Space plays, Return ticks a proposed track. Escape leaves the set as it is.
 - **In an energy curve:** the plot is one stop. ← and → choose a point, ↑ and ↓ change its energy by 0.5, ⌥← and ⌥→ move it in time, A adds one, ⌫ removes it. Its time and energy can also be typed below. In a timeline the arrows go from track to track. Every change is said.
 - **In Matches:** S on a slot opens them, with the keyboard on the first. The tracks are one stop: Space plays, Return adds to the queue or puts in the slot, A adds to the open set, ⇧F10 opens the track's menu. ← and → go to the slot before and after. Escape leaves the options, then goes back to the slot.
+- **In a transition preview:** Space plays wherever the keyboard is, and Return presses a button. On "Mix out" and "Mix in" ← and → move the point by a bar, with ⇧ by a beat. In "Try another…" ↑ and ↓ choose, Return puts the track into the preview. Escape leaves the list, then closes the sheet.
 - **VoiceOver reads names in plain words.** A row says its title first, then what helps to choose it. State is said as state (checked, selected, expanded), not only shown as a colour. Decoration and repeated text have no role.
 - **Announce only what changes out of sight:** messages, progress, and the command that ⌘K would choose.
 

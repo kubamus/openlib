@@ -11,6 +11,7 @@ Prepare your DJ library and plan your sets on your Mac. OpenLib keeps everything
 - **Organize:** search, filter, tag and rate tracks, build playlists, and find duplicates and missing files.
 - **Prepare:** find BPM, key, beatgrids and phrases, and set cue points and loops.
 - **Plan sets:** draw an energy curve, see weak transitions, and find matches in your own library.
+- **Hear transitions:** play how one track goes into the next before you put it in a set.
 - **Exchange:** work with Rekordbox, Traktor, VirtualDJ, Serato, Apple Music, M3U and CSV files.
 
 ### Plan a set

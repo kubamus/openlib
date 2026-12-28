@@ -107,11 +107,16 @@ impl Controller {
             "set-curve" | "set-timeline" => {
                 self.open_set_curve(&self.require_open_set()?, command == "set-timeline");
             }
+            "slot-transition" => {
+                self.require_open_set()?;
+                let slot = self.sets().slot_at_hand(self.ui());
+                self.preview_slot(&slot.context("This set has no slots yet.")?);
+            }
             "suggest-tracks" => {
                 self.require_open_set()?;
                 self.open_suggestions(None);
             }
-            "set-fill" | "set-reorder" => {
+            "set-fill" | "set-reorder" | "set-play-transitions" => {
                 self.set_command(&self.require_open_set()?, &command["set-".len()..]);
             }
             "playlist-timeline" => {
@@ -256,6 +261,11 @@ impl Controller {
                     first: index == 0,
                     last: index + 1 == sets.slot_count(),
                     target: sets.is_target(id),
+                    blocked: crate::desktop::transition::blocked(
+                        &sets.open_set().unwrap_or_default(),
+                        index,
+                        |track| self.playable(track),
+                    ),
                     replacement: self.cursor_title(),
                 });
                 Some((title, items, MenuTarget::Slot(id.into())))
@@ -290,23 +300,25 @@ fn delete() -> MenuOption {
 }
 
 /// What proposes changes to a whole set, by how many slots hold a track and how many are empty.
-fn plan_items(filled: usize, empty: usize) -> [MenuOption; 2] {
+fn plan_items(filled: usize, empty: usize) -> [MenuOption; 3] {
     [
         section(enabled(item("Fill empty slots…", "fill"), empty > 0)),
         enabled(
             item("Reorder for smoother mixes…", "reorder"),
             filled > 2,
         ),
+        enabled(item("Play transitions", "play-transitions"), filled > 1),
     ]
 }
 
 fn row_menu(filled: usize, empty: usize) -> Vec<MenuOption> {
-    let [fill, reorder] = plan_items(filled, empty);
+    let [fill, reorder, play] = plan_items(filled, empty);
     vec![
         item("Open", "open"),
         item("Rename and details…", "details"),
         fill,
         reorder,
+        play,
         section(item("Energy curve…", "curve")),
         item("Energy, BPM and key…", "timeline"),
         section(item("Duplicate", "duplicate")),
@@ -316,12 +328,13 @@ fn row_menu(filled: usize, empty: usize) -> Vec<MenuOption> {
 }
 
 fn open_menu(filled: usize, empty: usize) -> Vec<MenuOption> {
-    let [fill, reorder] = plan_items(filled, empty);
+    let [fill, reorder, play] = plan_items(filled, empty);
     vec![
         item("Rename and details…", "details"),
         item("Add an empty slot", "add-empty"),
         fill,
         reorder,
+        play,
         item("Find a match…", "suggest"),
         section(item("Energy curve…", "curve")),
         item("Energy, BPM and key…", "timeline"),
@@ -339,6 +352,8 @@ struct SlotMenu {
     first: bool,
     last: bool,
     target: bool,
+    /// Why the way in cannot be played.
+    blocked: Option<&'static str>,
     /// The track the table's cursor is on.
     replacement: Option<String>,
 }
@@ -360,6 +375,13 @@ fn slot_menu(slot: SlotMenu) -> Vec<MenuOption> {
         items.push(enabled(item("Show in library", "show"), slot.in_library));
     }
     items.push(section(with_keys(item("Find a match…", "suggest"), "S")));
+    items.push(match slot.blocked {
+        None => with_keys(item("Preview transition…", "transition"), "T"),
+        Some(why) => enabled(
+            item(&format!("Preview transition ({why})"), "transition"),
+            false,
+        ),
+    });
     items.push(enabled(
         item(&replace, "replace"),
         slot.replacement.is_some(),
@@ -406,6 +428,7 @@ mod tests {
                 first: true,
                 last: false,
                 target: false,
+                blocked: (!filled).then_some("empty slot"),
                 replacement: replacement.map(str::to_owned),
             })
         };
@@ -422,6 +445,15 @@ mod tests {
         let empty = menu(false, None);
         assert!(labels(&full).contains(&"Pin") && !labels(&empty).contains(&"Pin"));
         assert!(!labels(&empty).contains(&"Move to Maybe") && !labels(&empty).contains(&"Play"));
+        let way_in = |menu: &[MenuOption]| {
+            let item = menu.iter().find(|item| item.action == "transition").unwrap();
+            (item.label.to_string(), item.disabled)
+        };
+        assert_eq!(way_in(&full), ("Preview transition…".into(), false));
+        assert_eq!(
+            way_in(&empty),
+            ("Preview transition (empty slot)".into(), true)
+        );
         assert!(
             empty
                 .iter()

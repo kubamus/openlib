@@ -1,20 +1,21 @@
+use crate::tools::tempo_match;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 const ALIGN_CONFIDENCE: f64 = 0.65;
 const VOCAL_CONFIDENCE: f64 = 0.55;
-const PHASE_TOLERANCE: f64 = 0.075;
+pub(crate) const PHASE_TOLERANCE: f64 = 0.075;
 const MAX_TRACK_SECONDS: f64 = 86400.0;
 
 #[derive(Clone, Copy)]
-struct GridPoint {
-    time: f64,
-    bpm: f64,
-    beat: Option<u8>,
+pub(crate) struct GridPoint {
+    pub(crate) time: f64,
+    pub(crate) bpm: f64,
+    pub(crate) beat: Option<u8>,
 }
 
-fn grid(track: &Value, duration: f64) -> Vec<GridPoint> {
+pub(crate) fn grid(track: &Value, duration: f64) -> Vec<GridPoint> {
     let mut points = track["grid"]
         .as_array()
         .into_iter()
@@ -124,28 +125,28 @@ fn boundaries(map: &Value, duration: f64, outgoing: bool) -> Vec<Boundary<'_>> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Endpoint {
+pub(crate) struct Endpoint {
     track_id: String,
-    anchor: f64,
-    detected_anchor: Option<f64>,
+    pub(crate) anchor: f64,
+    pub(crate) detected_anchor: Option<f64>,
     offset_seconds: Option<f64>,
-    confidence: f64,
-    label: String,
-    bpm: Option<f64>,
+    pub(crate) confidence: f64,
+    pub(crate) label: String,
+    pub(crate) bpm: Option<f64>,
     downbeat_known: bool,
     grid_used: bool,
 }
 
-struct PlanSide<'a> {
-    id: &'a str,
-    track: &'a Value,
-    map: &'a Value,
-    duration: f64,
-    grid: Vec<GridPoint>,
+pub(crate) struct PlanSide<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) track: &'a Value,
+    pub(crate) map: &'a Value,
+    pub(crate) duration: f64,
+    pub(crate) grid: Vec<GridPoint>,
 }
 
 impl<'a> PlanSide<'a> {
-    fn new(track: &'a Value, reply: &'a Value) -> Result<Self> {
+    pub(crate) fn new(track: &'a Value, reply: &'a Value) -> Result<Self> {
         let id = track["id"]
             .as_str()
             .filter(|id| !id.is_empty())
@@ -173,7 +174,7 @@ impl<'a> PlanSide<'a> {
         })
     }
 
-    fn endpoint(&self, explicit: &Value, outgoing: bool) -> Result<Endpoint> {
+    pub(crate) fn endpoint(&self, explicit: &Value, outgoing: bool) -> Result<Endpoint> {
         let boundaries = boundaries(self.map, self.duration, outgoing);
         let explicit = if explicit.is_null() {
             None
@@ -288,7 +289,7 @@ fn vocal_intervals(map: &Value, duration: f64) -> VocalEvidence {
     }
 }
 
-fn overlap(
+pub(crate) fn overlap(
     a: &PlanSide<'_>,
     b: &PlanSide<'_>,
     out: f64,
@@ -349,7 +350,10 @@ pub(crate) fn plan(
     };
     let from = a.endpoint(&payload["fromAnchor"], true)?;
     let to = b.endpoint(&payload["toAnchor"], false)?;
-    let ratio = from.bpm.zip(to.bpm).map(|(from, to)| from / to);
+    // Half and double time are folded: 62 after 124 plays at its own speed.
+    let ratio = from.bpm.zip(to.bpm).and_then(|(from, to)| {
+        tempo_match(from, to, f64::INFINITY).map(|(effective, _)| from / effective)
+    });
     let rate = ratio.unwrap_or(1.0);
     let desired = from.bpm.map_or(8.0, |bpm| requested as f64 * 240.0 / bpm);
     let overlap_seconds = desired
@@ -441,6 +445,16 @@ mod tests {
         assert_eq!(plan["overlapSeconds"], 8.0);
         assert_eq!(plan["vocalOverlap"]["risk"], "likely");
         assert_eq!(plan["vocalOverlap"]["seconds"], 2.0);
+    }
+
+    #[test]
+    fn folds_half_and_double_time() {
+        let a = track("a", 124.0, None);
+        let b = track("b", 62.0, None);
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            let plan = plan(from, to, &Value::Null, &Value::Null, &json!({})).unwrap();
+            assert_eq!(plan["tempoRatio"], 1.0);
+        }
     }
 
     #[test]

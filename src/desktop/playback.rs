@@ -4,7 +4,8 @@ mod metronome;
 mod native;
 mod phrases;
 mod precision;
-mod timing;
+mod preview;
+pub(super) mod timing;
 mod wave_loader;
 mod waveform_render;
 
@@ -33,6 +34,7 @@ use super::{BeatSegment, Deck, MainWindow, QueueTrack, Theme, WaveBin, tint, wor
 use media_keys::MediaKeys;
 use native::NativePlayer;
 use precision::{Preferences, Scrub, Settings};
+pub(super) use preview::{Wave, beat_segments, clock_text, cue_color, read_wave, section_look};
 use wave_loader::WaveLoader;
 use waveform_render::{
     DetailRender, DetailRenderer, DetailRequest, DetailView, DetailWindow, MATCH_KEY,
@@ -283,6 +285,8 @@ struct Inner {
     precise_millis: Cell<u64>,
     phrase_request: Arc<AtomicU64>,
     metronome: RefCell<metronome::Metronome>,
+    /// The transition preview has the sound. No track is loaded or started meanwhile.
+    away: Cell<bool>,
     timer: Timer,
     media_keys: MediaKeys,
     refresh_catalog: Box<dyn Fn()>,
@@ -464,6 +468,7 @@ impl Playback {
             precise_millis: Cell::new(0),
             phrase_request,
             metronome: RefCell::default(),
+            away: Cell::new(false),
             timer: Timer::default(),
             media_keys,
             refresh_catalog: Box::new(refresh_catalog),
@@ -695,6 +700,9 @@ impl Playback {
     }
 
     pub(super) fn play_at(&self, track: &Value, position: f32, loop_end: Option<f64>) {
+        if self.0.away.get() {
+            return;
+        }
         let same_track = {
             let state = self.0.state.borrow();
             !state.auditioning && track["id"].as_str() == Some(state.track_id())
@@ -743,6 +751,9 @@ impl Playback {
     }
 
     fn start_track(&self, track: &Value, autoplay: bool, source: Source) -> bool {
+        if self.0.away.get() {
+            return false;
+        }
         let Some(id) = track["id"].as_str() else {
             return false;
         };
@@ -960,6 +971,9 @@ impl Playback {
     }
 
     fn resume(&self) {
+        if self.0.away.get() {
+            return;
+        }
         let record = {
             let mut state = self.0.state.borrow_mut();
             if state.playing {
@@ -1099,6 +1113,10 @@ impl Playback {
     }
 
     pub(super) fn step(&self, direction: i32) {
+        // Or it would empty the queue.
+        if self.0.away.get() {
+            return;
+        }
         if direction > 0 {
             loop {
                 let next = self.0.state.borrow_mut().queue.pop_front();
@@ -1116,6 +1134,9 @@ impl Playback {
     }
 
     fn play_queued(&self, index: usize) {
+        if self.0.away.get() {
+            return;
+        }
         let track = self.0.state.borrow_mut().queue.remove(index);
         if let Some(track) = track {
             self.publish_queue();
@@ -1173,6 +1194,9 @@ impl Playback {
             ui.global::<Deck>().set_volume(state.preferences.volume);
         }
         self.0.settings.save_soon(state.preferences);
+        if let Some(ui) = self.0.ui.upgrade() {
+            ui.global::<super::Transition>().invoke_volume(state.preferences.volume);
+        }
     }
 
     pub(super) fn seek(&self, seconds: f32) {

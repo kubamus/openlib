@@ -28,6 +28,8 @@ mod smoke;
 mod suggest;
 #[cfg(debug_assertions)]
 mod suggest_steps;
+#[cfg(debug_assertions)]
+mod transition_steps;
 
 pub(super) use analyze::fields_for as analysis_fields;
 use commands::CommandEntry;

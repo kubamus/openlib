@@ -606,6 +606,7 @@ impl Controller {
         super::curve::bind(ui, &controller);
         super::set_plan::bind(ui, &controller);
         super::suggest::bind(ui, &controller);
+        super::transition::bind(ui, &controller);
         let weak = Rc::downgrade(&controller.0);
         controller
             .0

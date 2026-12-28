@@ -12,7 +12,7 @@ use objc2::{
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 use slint::{ComponentHandle, Weak};
 
-use crate::desktop::{Deck, MainWindow};
+use crate::desktop::{Deck, MainWindow, Transition};
 
 #[link(name = "MediaPlayer", kind = "framework")]
 unsafe extern "C" {
@@ -34,53 +34,76 @@ define_class!(
     impl RemoteCommandTarget {
         #[unsafe(method(handlePlay:))]
         fn handle_play(&self, _event: *mut AnyObject) -> isize {
-            self.dispatch(|deck| {
-                if !deck.get_playing() {
-                    deck.invoke_toggle();
-                }
-            });
+            self.dispatch(
+                |preview| {
+                    if !preview.get_playing() {
+                        preview.invoke_toggle();
+                    }
+                },
+                |deck| {
+                    if !deck.get_playing() {
+                        deck.invoke_toggle();
+                    }
+                },
+            );
             0
         }
 
         #[unsafe(method(handlePause:))]
         fn handle_pause(&self, _event: *mut AnyObject) -> isize {
-            self.dispatch(|deck| {
-                if deck.get_playing() {
-                    deck.invoke_toggle();
-                }
-            });
+            self.dispatch(
+                |preview| {
+                    if preview.get_playing() {
+                        preview.invoke_toggle();
+                    }
+                },
+                |deck| {
+                    if deck.get_playing() {
+                        deck.invoke_toggle();
+                    }
+                },
+            );
             0
         }
 
         #[unsafe(method(handleToggle:))]
         fn handle_toggle(&self, _event: *mut AnyObject) -> isize {
-            self.dispatch(|deck| deck.invoke_toggle());
+            self.dispatch(|preview| preview.invoke_toggle(), |deck| deck.invoke_toggle());
             0
         }
 
         #[unsafe(method(handleNext:))]
         fn handle_next(&self, _event: *mut AnyObject) -> isize {
-            self.dispatch(|deck| deck.invoke_step(1));
+            self.dispatch(|preview| preview.invoke_step(1), |deck| deck.invoke_step(1));
             0
         }
 
         #[unsafe(method(handlePrevious:))]
         fn handle_previous(&self, _event: *mut AnyObject) -> isize {
-            self.dispatch(|deck| deck.invoke_step(-1));
+            self.dispatch(|preview| preview.invoke_step(-1), |deck| deck.invoke_step(-1));
             0
         }
     }
 );
 
 impl RemoteCommandTarget {
-    fn dispatch(&self, action: impl FnOnce(Deck<'_>) + Send + 'static) {
+    /// The keys belong to the transition preview while it is open.
+    fn dispatch(
+        &self,
+        preview: impl FnOnce(Transition<'_>) + Send + 'static,
+        action: impl FnOnce(Deck<'_>) + Send + 'static,
+    ) {
         let Ok(guard) = self.ivars().lock() else {
             return;
         };
         let weak = guard.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
-                action(ui.global::<Deck>());
+                if ui.global::<Transition>().get_open() {
+                    preview(ui.global::<Transition>());
+                } else {
+                    action(ui.global::<Deck>());
+                }
             }
         });
     }

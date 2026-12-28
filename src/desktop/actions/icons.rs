@@ -54,6 +54,7 @@ pub(super) fn icon(command: &str) -> &'static str {
         "playlist-down" | "down" => "arrow-down",
         "set" => "cues",
         "loop" => "loop",
+        "transition" | "play-transitions" | "set-play-transitions" | "slot-transition" => "play",
         "pin" | "unpin" => "pin",
         "fill" | "set-fill" => "setlist",
         "reorder" | "set-reorder" => "sync",

@@ -22,9 +22,11 @@ use super::{
     Deck, Focus, MainWindow, Sets as SetsView, Suggest as View, SuggestList, SuggestLoosen,
     SuggestRow, TagOption,
     suggest_options::{CUSTOM, KEYS, List, SuggestOptions, Typed, accepted_keys},
+    transition::{Goal, Opening},
     workspace::{Controller, array, fold, model, refill, string},
 };
 use words::Loosen;
+pub(super) use words::row as match_row;
 
 /// Rows asked for at once, and how close to the end the view comes before there are more.
 const PAGE: usize = 60;
@@ -212,6 +214,15 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
     view.on_play(move |index| this.play_suggestion(index));
     let this = controller.clone();
     view.on_put(move |index| this.put_in(index));
+    let this = controller.clone();
+    view.on_preview(move |index| {
+        let track = this
+            .suggestions()
+            .with(|open| Some(string(open.row(index)?, "trackId").to_owned()));
+        if let Some(Some(track)) = track {
+            this.preview_match(&track);
+        }
+    });
     let this = controller.clone();
     view.on_use_loosen(move |index| this.loosen_rule(index));
     let this = controller.clone();
@@ -550,11 +561,10 @@ impl Controller {
         self.suggestions().rows.set_vec(Vec::new());
         view.set_cursor(0);
         view.set_loosen(model(Vec::new()));
-        view.set_before(Default::default());
-        view.set_after(Default::default());
         for clear in [
             View::set_title,
-            View::set_plan,
+            View::set_heading,
+            View::set_facts,
             View::set_now,
             View::set_around,
             View::set_no_energy,
@@ -965,8 +975,10 @@ impl Controller {
         };
         view.set_track_id(track.into());
         if !place.in_set() {
-            let (track, spoken) = words::track(&answer["previous"]);
-            view.set_before(track);
+            let [heading, facts, spoken] = words::track(&answer["previous"]);
+            view.set_heading(heading.into());
+            view.set_facts(facts.into());
+            view.set_now("".into());
             view.set_around(spoken.into());
             view.set_put_label("Add to queue".into());
             return;
@@ -978,9 +990,13 @@ impl Controller {
         };
         let around = words::around(answer, slots);
         view.set_title(words::heading(answer, slots).into());
-        view.set_before(around.before);
-        view.set_after(around.after);
-        view.set_plan(around.plan.into());
+        let new = if *place == Place::New {
+            "New slot"
+        } else {
+            "Slot"
+        };
+        view.set_heading(format!("{new} {slot}").into());
+        view.set_facts(around.facts.into());
         view.set_now(around.now.into());
         view.set_around(around.spoken.into());
         view.set_has_before(slot > 1);
@@ -1002,7 +1018,7 @@ impl Controller {
         view.set_count(words::count_text(answer).into());
         let stuck = shown.rows.is_empty() && shown.loosen.is_empty();
         let stuck = if stuck {
-            "Change the BPM or key rule, or look in More options, to let tracks in."
+            "Change the BPM or key rule, or look under More, to let tracks in."
         } else {
             ""
         };
@@ -1014,6 +1030,7 @@ impl Controller {
                 .iter()
                 .map(|loosen| SuggestLoosen {
                     label: loosen.label.as_str().into(),
+                    adds: loosen.adds.as_str().into(),
                     spoken: loosen.spoken.as_str().into(),
                 })
                 .collect(),
@@ -1443,10 +1460,9 @@ impl Controller {
             return;
         }
         if let Some(shown) = &open.shown {
-            let left_out = words::left_out(&shown.answer);
             let notes = array(&shown.answer["notes"]).iter();
             let notes = notes.filter_map(Value::as_str).map(words::note);
-            let notes: Vec<_> = notes.chain(left_out.as_deref()).collect();
+            let notes: Vec<_> = notes.collect();
             view.set_note(notes.join(" ").into());
         }
     }
@@ -1520,6 +1536,64 @@ impl Controller {
         } else if let Err(error) = self.mix_command(&track, "play") {
             self.suggest_note(&format!("{error:#}"), true);
         }
+    }
+
+    /// How the track before goes into this match. A match for the first slot goes into the
+    /// track after it.
+    pub(super) fn preview_match(&self, track: &str) {
+        let about = self.suggestions().with(|open| {
+            let shown = open.shown.as_ref()?;
+            Some((shown.place.clone(), shown.answer.clone()))
+        });
+        let Some(Some((place, answer))) = about else {
+            return;
+        };
+        let beside = |side: &str| {
+            let id = answer[side]["trackId"].as_str()?;
+            self.playable(id).then(|| id.to_owned())
+        };
+        let set = self.sets().open_id().unwrap_or_default();
+        let (before, goal) = match place {
+            Place::Track(id) => (Some(id), Goal::Queue),
+            Place::Slot(slot) => (
+                beside("previous"),
+                Goal::Slot {
+                    set,
+                    revision: answer["revision"].clone(),
+                    slot,
+                    number: answer["slot"].as_u64().unwrap_or(1) as usize,
+                },
+            ),
+            Place::New => (
+                beside("previous"),
+                Goal::New {
+                    set,
+                    revision: answer["revision"].clone(),
+                    at: answer["at"].clone(),
+                },
+            ),
+            Place::Nothing => return,
+        };
+        let track = track.to_owned();
+        // Only without a track before: one that is there but cannot be played is no gap.
+        let after = || beside("next").filter(|_| answer["previous"].is_null());
+        let (tracks, outgoing) = match before {
+            Some(before) => ([before, track], false),
+            None => match after() {
+                Some(after) => ([track, after], true),
+                None => {
+                    let why = "There is no track beside this slot to preview the match with.";
+                    return self.suggest_note(why, false);
+                }
+            },
+        };
+        self.open_preview(Opening {
+            tracks,
+            anchors: [None, None],
+            outgoing,
+            goal,
+            placed: answer["current"]["trackId"].as_str().map(str::to_owned),
+        });
     }
 
     /// Puts a match into the slot, or into the queue.

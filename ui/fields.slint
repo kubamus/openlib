@@ -135,6 +135,10 @@ export component Select inherits Rectangle {
     in property <bool> fit;
     in property <length> fit-limit: 170px;
     in property <length> horizontal-padding: 12px;
+    // Words and a chevron without a box, as wide as they are or narrower.
+    in property <bool> quiet;
+    private property <length> natural: caption-text.preferred-width + 2 * root.horizontal-padding + (root.quiet ? 14px : 19px);
+    private property <brush> ink: root.quiet ? (hit.has-hover || focus.has-focus ? Theme.fg : Theme.muted) : root.fit && !root.active ? Theme.muted : Theme.fg;
     private property <string> label: root.caption != "" && root.shown <= 0 ? root.caption : root.model[root.shown];
     out property <bool> has-focus: focus.has-focus || root.open;
     callback chosen(int, string);
@@ -159,16 +163,17 @@ export component Select inherits Rectangle {
         }
     }
 
-    min-width: root.fit ? min(caption-text.preferred-width + 43px, root.fit-limit) : 80px;
-    max-width: root.fit ? self.min-width : 10000px;
+    min-width: root.quiet ? 60px : root.fit ? min(root.natural, root.fit-limit) : 80px;
+    preferred-width: root.quiet ? root.natural : self.min-width;
+    max-width: root.quiet ? root.natural : root.fit ? self.min-width : 10000px;
     min-height: 30px;
     preferred-height: 30px;
-    horizontal-stretch: root.fit ? 0 : 1;
+    horizontal-stretch: root.fit || root.quiet ? 0 : 1;
     vertical-stretch: 0;
     border-radius: Theme.radius;
     border-width: focus.has-focus && !root.open && Focus.by-keys ? 2px : 0px;
     border-color: Theme.focus;
-    background: hit.pressed ? Theme.press : root.active ? Theme.press : hit.has-hover ? Theme.surface-hi : Theme.surface;
+    background: hit.pressed ? Theme.press : root.active ? Theme.press : hit.has-hover ? Theme.surface-hi : root.quiet ? transparent : Theme.surface;
     animate background { duration: Theme.quick; easing: ease; }
     opacity: root.enabled ? 1.0 : 0.45;
     forward-focus: focus;
@@ -181,19 +186,19 @@ export component Select inherits Rectangle {
     accessible-action-default => { root.expand(); }
 
     HorizontalLayout {
-        padding-left: root.horizontal-padding; padding-right: root.horizontal-padding; spacing: 7px;
+        padding-left: root.horizontal-padding; padding-right: root.horizontal-padding; spacing: root.quiet ? 4px : 7px;
         caption-text := Text {
             horizontal-stretch: 1;
             min-width: 0px;
             text: root.label;
-            color: root.fit && !root.active ? Theme.muted : Theme.fg;
+            color: root.ink;
             font-size: 12.5px;
-            font-weight: 600;
+            font-weight: root.quiet ? 500 : 600;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
         }
-        VectorIcon { name: "chevron-down"; size: 12px; tint: root.fit && !root.active ? Theme.muted : Theme.fg; y: (parent.height - 12px) / 2; }
+        VectorIcon { name: "chevron-down"; size: root.quiet ? 10px : 12px; tint: root.ink; y: (parent.height - self.size) / 2; }
     }
     focus := FocusScope {
         enabled: root.enabled;

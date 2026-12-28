@@ -7,13 +7,15 @@ export { TextField, Select } from "fields.slint";
 
 export component TipBody inherits Rectangle {
     in property <string> text;
+    // Longer text goes on in the next line.
+    in property <length> limit: 420px;
     background: Theme.over;
     border-color: Theme.line-hi;
     border-width: 1px;
     border-radius: Theme.radius-nav;
     HorizontalLayout {
         padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
-        Text { text: root.text; color: Theme.fg; font-size: 12px; vertical-alignment: center; accessible-role: none; }
+        Text { max-width: root.limit; text: root.text; color: Theme.fg; font-size: 12px; vertical-alignment: center; wrap: word-wrap; accessible-role: none; }
     }
 }
 
@@ -84,6 +86,9 @@ export component ActionButton inherits Rectangle {
     in property <brush> icon-tint: root.ink;
     in property <length> horizontal-padding: root.label == "" ? 7px : 12px;
     in property <length> text-size: 12.5px;
+    in property <int> text-weight: 600;
+    // The text of a quiet button at rest.
+    in property <brush> quiet-ink: Theme.muted;
     callback clicked;
     // Where in the window, for controls inside something with a menu of its own.
     callback right-clicked(length, length);
@@ -93,7 +98,7 @@ export component ActionButton inherits Rectangle {
     private property <brush> ink: root.danger ? Theme.danger :
         root.primary ? Theme.ink :
         root.selected && root.keyed ? Theme.key-text :
-        root.quiet && !root.selected && !hit.has-hover ? Theme.muted : Theme.fg;
+        root.quiet && !root.selected && !hit.has-hover ? root.quiet-ink : Theme.fg;
     forward-focus: focus;
     accessible-role: button;
     accessible-label: root.description;
@@ -140,7 +145,7 @@ export component ActionButton inherits Rectangle {
             text: root.label;
             color: root.ink;
             font-size: root.text-size;
-            font-weight: 600;
+            font-weight: root.text-weight;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
@@ -171,6 +176,81 @@ export component ActionButton inherits Rectangle {
 
 // An icon with an optional label. Icon-only buttons always need a description.
 export component IconButton inherits ActionButton { }
+
+// A quiet button that is as wide as its words, so that they line up with what is above and
+// below. What shows under the pointer is a little wider.
+export component TextButton inherits Rectangle {
+    in property <string> label;
+    in property <string> description: root.label;
+    in property <string> tooltip;
+    in property <bool> enabled: true;
+    in property <bool> checkable;
+    in property <bool> checked;
+    in property <bool> elides;
+    in property <brush> ink: Theme.muted;
+    in property <length> text-size: 13px;
+    in property <int> text-weight: 500;
+    callback clicked;
+    out property <bool> keyboard-focus: button.keyboard-focus;
+    min-width: root.elides ? 0px : self.preferred-width;
+    preferred-width: button.wanted - 16px;
+    max-width: self.preferred-width;
+    height: 30px;
+    horizontal-stretch: 0;
+    forward-focus: button;
+    button := ActionButton {
+        out property <length> wanted: self.min-width;
+        x: -8px; y: 2px; width: parent.width + 16px; height: 26px;
+        horizontal-padding: 8px; quiet: true; quiet-ink: root.ink;
+        text-size: root.text-size; text-weight: root.text-weight;
+        label: root.label; description: root.description; tooltip: root.tooltip;
+        enabled: root.enabled; checkable: root.checkable; checked: root.checked;
+        clicked => { root.clicked(); }
+    }
+}
+
+// On or off, at the end of a row that says what.
+export component Switch inherits Rectangle {
+    in property <bool> on;
+    in property <string> label;
+    in property <string> tooltip;
+    in property <bool> enabled: true;
+    callback toggled();
+    function flip() { if (root.enabled) { root.toggled(); } }
+    width: 30px; height: 30px;
+    opacity: root.enabled ? 1 : 0.38;
+    forward-focus: focus;
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-description: root.tooltip;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.flip(); }
+    if focus.has-focus && Focus.by-keys : Rectangle {
+        x: -4px; y: 2px; width: parent.width + 8px; height: 26px;
+        border-radius: 13px; border-width: 2px; border-color: Theme.focus;
+    }
+    Rectangle {
+        y: 6px; height: 18px;
+        border-radius: 9px;
+        background: root.on ? (hit.has-hover ? Theme.accent-hi : Theme.accent) : hit.has-hover ? Theme.press : Theme.line-hi;
+        Rectangle {
+            x: root.on ? 14px : 2px; y: 2px; width: 14px; height: 14px;
+            border-radius: 7px;
+            background: root.on ? Theme.panel : Theme.muted;
+        }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { root.flip(); return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea { enabled: root.enabled; clicked => { root.flip(); } }
+    if root.tooltip != "" : Tooltip { TipBody { text: root.tooltip; } }
+}
 
 // Everything that floats over the window: dialogs and the ⌘K list. Lit from above by the
 // loaded track, like the window itself.
@@ -244,6 +324,9 @@ export component StyledSlider inherits Rectangle {
     in property <float> step: 0.01;
     in property <string> label: "Slider";
     in property <string> tooltip;
+    in property <length> thumb: 10px;
+    // Between two ends, not from nothing to all.
+    in property <bool> between;
     callback changed-value(float);
     private property <float> fraction: clamp((root.value - root.minimum) / max(root.maximum - root.minimum, 0.0001), 0, 1);
 
@@ -281,7 +364,7 @@ export component StyledSlider inherits Rectangle {
         background: Theme.press;
     }
     // Filled track
-    Rectangle {
+    if !root.between : Rectangle {
         x: 0px;
         y: (parent.height - 4px) / 2;
         height: 4px;
@@ -291,10 +374,10 @@ export component StyledSlider inherits Rectangle {
     }
     // Thumb
     Rectangle {
-        x: clamp(root.fraction * parent.width - 5px, 0px, parent.width - 10px);
-        y: (parent.height - 10px) / 2;
-        width: 10px;
-        height: 10px;
+        x: clamp(root.fraction * parent.width - root.thumb / 2, 0px, parent.width - root.thumb);
+        y: (parent.height - root.thumb) / 2;
+        width: root.thumb;
+        height: root.thumb;
         transform-scale: touch.has-hover || touch.pressed ? 1.2 : 1.0;
         border-radius: self.width / 2;
         background: Theme.accent;
@@ -430,19 +513,21 @@ export component Subtle inherits Text {
 export component KeyBadge inherits Rectangle {
     in property <string> key;
     in property <color> tint;
+    // Only the coloured letters, against the right edge.
+    in property <bool> quiet;
     // Unknown keys come through without a wheel colour; show them as plain text on the control fill.
     private property <bool> known: root.tint.alpha > 0;
-    width: 38px;
+    width: root.quiet ? 28px : 38px;
     height: 22px;
     border-radius: Theme.radius-art;
-    background: root.known ? root.tint.with-alpha(0.15) : Theme.surface;
+    background: root.quiet ? transparent : root.known ? root.tint.with-alpha(0.15) : Theme.surface;
     Text {
         width: 100%; height: 100%;
         text: root.key;
         color: root.known ? root.tint : Theme.muted;
         font-size: 12.5px;
         font-weight: 650;
-        horizontal-alignment: center;
+        horizontal-alignment: root.quiet ? right : center;
         vertical-alignment: center;
         overflow: elide;
         // Whatever the badge belongs to says the key.

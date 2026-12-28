@@ -22,6 +22,7 @@ use super::{
     suggest::Suggestions,
     drag::{dragged_ids, is_track_drag},
     set_plan::Planner,
+    transition::Previews,
     workspace::{Controller, array, fold, make_row, string},
 };
 use plan::{Place, Zone};
@@ -94,6 +95,7 @@ pub(super) struct Sets {
     /// What the matches or a plan were made from, while either shows.
     facts: RefCell<Option<Facts>>,
     pub suggest: Suggestions,
+    pub previews: Previews,
 }
 
 #[derive(PartialEq)]
@@ -125,6 +127,11 @@ impl Sets {
 
     pub fn open_id(&self) -> Option<String> {
         Some(string(self.open.borrow().as_ref()?, "id").to_owned())
+    }
+
+    /// Whether the set was there when the library was last read.
+    pub fn lists(&self, id: &str) -> bool {
+        self.list.borrow().iter().any(|set| set["id"] == id)
     }
 
     pub fn open_name(&self) -> Option<String> {
@@ -179,6 +186,7 @@ impl Sets {
             .map(str::to_owned)
             .chain(planned)
             .chain(self.suggest.cover_ids())
+            .chain(self.previews.cover_ids())
             .collect()
     }
 
@@ -190,6 +198,16 @@ impl Sets {
 
     pub fn open_set(&self) -> Option<Value> {
         self.open.borrow().clone()
+    }
+
+    /// The slot that is marked, or the one the keyboard was on last.
+    pub fn slot_at_hand(&self, ui: Option<MainWindow>) -> Option<String> {
+        let marked = self.target.borrow().clone();
+        marked.or_else(|| {
+            let cursor = ui?.global::<SetsView>().get_cursor();
+            let row = self.slots.row_data(usize::try_from(cursor).ok()?)?;
+            Some(row.id.into())
+        })
     }
 
     /// Whether these are the playlists that are watched, for the smoke test.
@@ -319,6 +337,7 @@ impl Controller {
             }
         }
         self.library_moved();
+        self.preview_library_changed();
     }
 
     /// Remembers what the matches or an open plan were made from.
@@ -439,10 +458,14 @@ impl Controller {
 
     fn set_is_gone(&self) {
         let name = self.sets().open_name().unwrap_or_default();
-        if let Some(id) = self.sets().open_id() {
-            self.drop_edits(&id);
+        let id = self.sets().open_id();
+        if let Some(id) = &id {
+            self.drop_edits(id);
         }
         self.close_set();
+        if let Some(id) = id {
+            self.preview_set_gone(&id);
+        }
         self.notice(&format!("“{name}” no longer exists."), false);
     }
 
@@ -541,6 +564,7 @@ impl Controller {
         let slot_id = id.to_owned();
         match action {
             "suggest" => self.open_suggestions(Some(id)),
+            "transition" => self.preview_slot(id),
             "target" => {
                 let on = !sets.is_target(id);
                 sets.target.replace(on.then_some(slot_id));
@@ -683,6 +707,7 @@ impl Controller {
                 self.open_set_plan(id, &name.unwrap_or_default(), action == "reorder");
             }
             "suggest" => self.open_suggestions(None),
+            "play-transitions" => self.play_transitions(id),
             "details" => self.after_set_edits(id, "getSet", false, |this, set| {
                 this.set_details_form(&set);
             }),
@@ -1110,6 +1135,7 @@ impl Controller {
             ui.global::<super::Focus>().invoke_settle();
         }
         self.suggest_set_changed();
+        self.preview_set_changed();
         self.schedule_table_covers();
     }
 
@@ -1117,6 +1143,7 @@ impl Controller {
     pub(super) fn update_set_covers(&self, tracks: &HashSet<String>) {
         self.update_plan_covers(tracks);
         self.update_suggest_covers(tracks);
+        self.update_preview_covers(tracks);
         let sets = self.sets();
         let state = self.state().borrow();
         let open = sets.open.borrow();

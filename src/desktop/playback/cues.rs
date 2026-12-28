@@ -4,9 +4,7 @@ use slint::{Color, ComponentHandle, ModelRc};
 use super::super::{BeatSegment, CueMark, CuePad, workspace::refill};
 use super::{Deck, Playback, Work, clock};
 
-const HOT_CUE_COLORS: [&str; 8] = [
-    "#22d3ee", "#818cf8", "#f472b6", "#fb923c", "#facc15", "#34d399", "#f87171", "#a3e635",
-];
+use openlib::HOT_CUE_COLORS;
 
 impl Playback {
     pub(super) fn jump_beat(&self, direction: i32) {
@@ -333,7 +331,7 @@ fn precise_time(seconds: f64) -> String {
     format!("{}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
 }
 
-fn segments(track: &Value, duration: f64) -> Vec<BeatSegment> {
+pub(super) fn segments(track: &Value, duration: f64) -> Vec<BeatSegment> {
     let mut anchors = track["grid"]
         .as_array()
         .into_iter()
@@ -485,7 +483,7 @@ fn millis_within(time: f64, duration: f64) -> f64 {
         / 1000.0
 }
 
-fn marker_color(cue: &Value, fallback: usize) -> Color {
+pub(super) fn marker_color(cue: &Value, fallback: usize) -> Color {
     let fallback = cue["slot"].as_u64().map_or(fallback, |slot| slot as usize);
     let hex = cue["color"]
         .as_str()

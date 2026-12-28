@@ -393,6 +393,7 @@ fn suggest_slot(
         "message": tracks.is_empty().then_some("No track fits these rules."),
         "loosen": loosen.single, "loosenPair": loosen.pair,
         "unknown": {"bpm": unknown.bpm, "key": unknown.key, "energy": unknown.energy},
+        "leftOut": unknown.tracks,
         "notes": notes,
     });
     if let Some(kept) = payload["keepTrackId"].as_str()

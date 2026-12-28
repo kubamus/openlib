@@ -8,11 +8,13 @@ pub(crate) mod energy;
 mod key_analysis;
 mod myna_key;
 pub(crate) mod phrases;
+mod region;
 mod spectrogram;
 #[cfg(target_os = "macos")]
 mod thumbnail;
 
 pub use detail::DetailWave;
+pub use region::{Region, read_region};
 
 use crate::library::{BeatCacheKey, FileSignature, Library, signature_from_metadata};
 use anyhow::{Context, Result, bail, ensure};

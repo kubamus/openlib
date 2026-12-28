@@ -296,6 +296,8 @@ struct Ranked {
 
 #[derive(Default)]
 pub struct Unknown {
+    /// Each track once. One without a BPM and a key counts in both below.
+    pub tracks: usize,
     pub bpm: usize,
     pub key: usize,
     pub energy: usize,
@@ -694,6 +696,7 @@ impl<'a> Search<'a> {
                 (0, _) => ranked.push(self.rank(place, track)),
                 (failed, missing) => {
                     if failed == missing {
+                        unknown.tracks += 1;
                         unknown.bpm += usize::from(missing & (TEMPO | BPM_RANGE) != 0);
                         unknown.key += usize::from(missing & KEY != 0);
                         unknown.energy += usize::from(missing & ENERGY_RANGE != 0);

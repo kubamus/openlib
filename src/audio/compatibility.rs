@@ -28,6 +28,7 @@ pub(super) fn probe(path: &Path, metadata: &mut Value) -> Result<()> {
             .arg(path)
             .stdout(output.try_clone()?),
         Duration::from_secs(12),
+        &|| true,
     )?;
     output.seek(SeekFrom::Start(0))?;
     let result: Value = serde_json::from_reader(output.take(1024 * 1024))?;
@@ -96,12 +97,24 @@ pub(super) fn probe(path: &Path, metadata: &mut Value) -> Result<()> {
 pub(super) type Format = [&'static str; 2];
 pub(super) const NARROW: Format = ["1", "11025"];
 pub(super) const WIDE: Format = ["2", "22050"];
+pub(super) const FULL: Format = ["2", "44100"];
 
 pub(super) fn convert(
     path: &Path,
     output: &Path,
     seconds: u32,
+    format: Format,
+) -> Result<()> {
+    convert_while(path, output, seconds, format, &|| true)
+}
+
+/// Converts for as long as `wanted` says so.
+pub(super) fn convert_while(
+    path: &Path,
+    output: &Path,
+    seconds: u32,
     [channels, rate]: Format,
+    wanted: &dyn Fn() -> bool,
 ) -> Result<()> {
     let executable = tool("ffmpeg")
         .context("This audio codec needs FFmpeg for analysis. Install it and try again.")?;
@@ -115,6 +128,7 @@ pub(super) fn convert(
             .arg(output)
             .stdout(Stdio::null()),
         Duration::from_secs(120),
+        wanted,
     )
 }
 
@@ -129,7 +143,7 @@ fn tool(name: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-fn run(command: &mut Command, timeout: Duration) -> Result<()> {
+fn run(command: &mut Command, timeout: Duration, wanted: &dyn Fn() -> bool) -> Result<()> {
     let mut child = command.stdin(Stdio::null()).stderr(Stdio::null()).spawn()?;
     let started = Instant::now();
     loop {
@@ -138,11 +152,12 @@ fn run(command: &mut Command, timeout: Duration) -> Result<()> {
                 ensure!(status.success(), "The audio converter failed ({status}).");
                 return Ok(());
             }
-            Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(10)),
+            Ok(None) if started.elapsed() < timeout && wanted() => thread::sleep(Duration::from_millis(10)),
             result => {
                 let _ = child.kill();
                 let _ = child.wait();
                 result?;
+                ensure!(wanted(), "The conversion was cancelled.");
                 bail!("The audio converter timed out.");
             }
         }

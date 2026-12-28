@@ -14,6 +14,7 @@ mod suggest_options;
 mod table;
 mod tags;
 mod tint;
+mod transition;
 mod wave_image;
 mod workflows;
 mod workspace;

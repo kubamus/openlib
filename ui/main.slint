@@ -19,6 +19,7 @@ import { Sets, SetsPage } from "sets.slint";
 import { SpectrogramState, SpectrogramOverlay, SpectrogramTick } from "spectrogram.slint";
 import { Curves, CurveSheet } from "curve.slint";
 import { SetPlan, SetPlanSheet } from "set-plan.slint";
+import { Transition, TransitionSheet } from "transition.slint";
 import { Suggest } from "suggest.slint";
 
 export { Theme } from "tokens.slint";
@@ -33,7 +34,8 @@ export { WorkflowPhraseMark } from "phrase-timeline.slint";
 export { SpectrogramState, SpectrogramTick } from "spectrogram.slint";
 export { Curves, CurvePoint, CurveShape, CurveTick, CurveKey, CurveAnchor } from "curve.slint";
 export { SetPlan, PlanRow } from "set-plan.slint";
-export { Suggest, SuggestRow, SuggestSide, SuggestList, SuggestLoosen } from "suggest.slint";
+export { Transition, MixSide, MixMark, MixLabel } from "transition.slint";
+export { Suggest, SuggestRow, SuggestList, SuggestLoosen } from "suggest.slint";
 
 component BrandMark inherits Rectangle {
     width: 23px;
@@ -212,6 +214,8 @@ export component MainWindow inherits Window {
     // Reading the animation tick keeps frames coming, so only while playing.
     private property <duration> frame-clock: Deck.playing ? animation-tick() : 0ms;
     changed frame-clock => { Deck.frame(); }
+    private property <duration> preview-clock: Transition.playing ? animation-tick() : 0ms;
+    changed preview-clock => { Transition.frame(); }
 
     private property <bool> tools-open: Workflows.open || Workspace.shelf != "";
     private property <bool> loaded: Deck.track-id != "";
@@ -264,9 +268,11 @@ export component MainWindow inherits Window {
     changed stage-size => { table.reveal-cursor(); }
 
     private property <length> notice-area: root.tools-open ? root.content-width : workspace.width;
+    // Matches over the table keeps its main button at the bottom, where a notice would cover it.
+    private property <bool> notice-over-panel: root.matches-shown && !root.docks;
     private property <bool> editor-open: Workspace.form-title != "";
     private property <bool> about-open;
-    private property <bool> modal-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Curves.open || SetPlan.open || Workspace.menu-open;
+    private property <bool> modal-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Curves.open || SetPlan.open || Transition.open || Workspace.menu-open;
     private property <bool> can-run-menu: !root.modal-open && !Workspace.busy;
     // A panel over the table has its own buttons where the bar would be.
     private property <bool> multi-bar-open: !root.tools-open && (!root.panel-shown || root.docks) && (Workspace.selection-count > 1 || Workspace.hidden-selection-count > 0);
@@ -285,7 +291,7 @@ export component MainWindow inherits Window {
     }
 
     // A dialog that keeps the keyboard to itself.
-    private property <bool> dialog-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Curves.open || SetPlan.open;
+    private property <bool> dialog-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Curves.open || SetPlan.open || Transition.open;
     private property <bool> has-rows: Workspace.tracks.length > 0;
     // The table takes over from an empty view, and hands over to one.
     changed has-rows => {
@@ -336,7 +342,7 @@ export component MainWindow inherits Window {
     }
     public function reveal-cursor() { table.reveal-cursor(); }
     public function file-drop-enabled() -> bool {
-        return !Workflows.open && !root.editor-open && !root.about-open && !TableLayout.editor-open && !SpectrogramState.open && !Curves.open && !SetPlan.open && !Workspace.menu-open && !Workspace.busy;
+        return !Workflows.open && !root.editor-open && !root.about-open && !TableLayout.editor-open && !SpectrogramState.open && !Curves.open && !SetPlan.open && !Transition.open && !Workspace.menu-open && !Workspace.busy;
     }
     public function file-drop-destination(x: float, y: float) -> string {
         if (!root.file-drop-enabled()) { return ""; }
@@ -438,7 +444,7 @@ export component MainWindow inherits Window {
             MenuItem { title: "Forward"; enabled: root.can-run-menu && Workspace.can-go-forward && !root.tools-open; activated => { Workspace.go-forward(); } }
             MenuSeparator {}
             MenuItem { title: "Search Library"; shortcut: @keys(Control + F); enabled: root.can-run-menu && !root.tools-open; activated => { root.find(); } }
-            MenuItem { title: "Commands…"; shortcut: @keys(Control + K); enabled: !TableLayout.editor-open && !root.about-open && !SpectrogramState.open && !Curves.open && !SetPlan.open && (!root.editor-open || Workspace.command-mode) && !Workspace.busy; activated => { Workspace.close-menu(); Workspace.command("commands"); } }
+            MenuItem { title: "Commands…"; shortcut: @keys(Control + K); enabled: !TableLayout.editor-open && !root.about-open && !SpectrogramState.open && !Curves.open && !SetPlan.open && !Transition.open && (!root.editor-open || Workspace.command-mode) && !Workspace.busy; activated => { Workspace.close-menu(); Workspace.command("commands"); } }
             MenuItem { title: "Waveform Look…"; enabled: root.can-run-menu; activated => { Workspace.command("waveform-look"); } }
             MenuItem { title: "Track Columns…"; enabled: root.can-run-menu; activated => { Workspace.command("track-columns"); } }
             MenuItem { title: root.matches-shown ? "Hide Matches" : "Show Matches"; enabled: root.can-run-menu && !Workflows.busy; activated => { if (root.matches-shown) { root.toggle-panel(); } else { Workspace.command("panel:matches"); } } }
@@ -489,6 +495,7 @@ export component MainWindow inherits Window {
             if (event.text == Key.Escape && SpectrogramState.open) { SpectrogramState.close(); return accept; }
             if (event.text == Key.Escape && Curves.open) { Curves.cancel(); return accept; }
             if (event.text == Key.Escape && SetPlan.open) { SetPlan.cancel(); return accept; }
+            if (event.text == Key.Escape && Transition.open) { Transition.escape(); return accept; }
             if (event.text == Key.Escape && TableLayout.editor-open) { TableLayout.cancel-editor(); return accept; }
             if (event.text == Key.Escape && root.about-open) { root.close-about(); return accept; }
             if (event.text == Key.Escape && root.editor-open) {
@@ -1153,7 +1160,7 @@ export component MainWindow inherits Window {
             width: min(root.notice-area - 32px, toast-row.preferred-width);
             height: 36px;
             x: root.sidebar-width + (root.notice-area - self.width) / 2;
-            y: root.height - self.height - (root.multi-bar-open ? 72px : 16px) + (1 - self.shown) * 8px;
+            y: root.height - self.height - (root.multi-bar-open || root.notice-over-panel ? 72px : 16px) + (1 - self.shown) * 8px;
             border-radius: Theme.radius-card;
             border-width: 1px;
             border-color: Workspace.notice-error ? #ff9c9450 : Theme.line-hi;
@@ -1242,6 +1249,7 @@ export component MainWindow inherits Window {
         if SpectrogramState.open : SpectrogramOverlay {}
         if Curves.open : CurveSheet {}
         if SetPlan.open : SetPlanSheet {}
+        if Transition.open : TransitionSheet {}
         Rectangle {
             visible: root.about-open;
             background: Theme.scrim;

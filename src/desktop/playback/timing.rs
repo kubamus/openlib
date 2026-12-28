@@ -13,16 +13,16 @@ const SETTLE: Duration = Duration::from_millis(250);
 
 /// Runs with the wall clock and leans towards the player's own, noisier one.
 #[derive(Default)]
-pub(super) struct SteadyClock(Option<(Instant, f64)>);
+pub(in crate::desktop) struct SteadyClock(Option<(Instant, f64)>);
 
 impl SteadyClock {
     /// Forgets the past, so the next reading is taken as it is.
-    pub(super) fn reset(&mut self) {
+    pub(in crate::desktop) fn reset(&mut self) {
         self.0 = None;
     }
 
     /// The steady time at `now`, given the player's reading for the same moment.
-    pub(super) fn read(&mut self, now: Instant, measured: f64) -> f64 {
+    pub(in crate::desktop) fn read(&mut self, now: Instant, measured: f64) -> f64 {
         let steady = self.0.map_or(measured, |(then, last)| {
             let elapsed = now.saturating_duration_since(then).as_secs_f64();
             let expected = last + elapsed;
@@ -86,7 +86,7 @@ fn property<T: Copy + Default>(object: u32, selector: [u8; 4], scope: [u8; 4]) -
 }
 
 /// Seconds between the player's clock and the sound leaving the default output.
-pub(super) fn output_latency() -> f64 {
+pub(in crate::desktop) fn output_latency() -> f64 {
     let read = || {
         let device: u32 = property(SYSTEM_OBJECT, *b"dOut", GLOBAL)?;
         let rate: f64 = property(device, *b"nsrt", GLOBAL)?;

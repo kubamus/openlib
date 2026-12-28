@@ -106,6 +106,23 @@ fn bounded_segment(start: f64, end: f64, duration: f64) -> Option<(f64, f64)> {
         .then_some((start, end))
 }
 
+/// The name and the colour of a section.
+pub(super) fn section_look(section: &Value) -> (String, (u8, u8, u8)) {
+    let label = section["label"].as_str().unwrap_or("unknown").trim();
+    match label.to_ascii_lowercase().as_str() {
+        "intro" => ("Intro".into(), (68, 109, 128)),
+        "outro" => ("Outro".into(), (68, 109, 128)),
+        "verse" => ("Verse".into(), (100, 82, 139)),
+        "chorus" => ("Chorus".into(), (147, 91, 77)),
+        "hook" => ("Hook".into(), (147, 91, 77)),
+        "drop" => ("Drop".into(), (147, 91, 77)),
+        "build" | "buildup" => ("Build".into(), (128, 99, 60)),
+        "breakdown" => ("Breakdown".into(), (65, 110, 93)),
+        "unknown" | "" => ("Unclassified".into(), (82, 88, 100)),
+        _ => (label.to_owned(), (92, 102, 120)),
+    }
+}
+
 impl Playback {
     pub(super) fn reload_phrase_timeline(&self) {
         let Some(ui) = self.0.ui.upgrade() else {
@@ -157,19 +174,7 @@ impl Playback {
                 else {
                     continue;
                 };
-                let label = section["label"].as_str().unwrap_or("unknown").trim();
-                let (label, rgb) = match label.to_ascii_lowercase().as_str() {
-                    "intro" => ("Intro".into(), (68, 109, 128)),
-                    "outro" => ("Outro".into(), (68, 109, 128)),
-                    "verse" => ("Verse".into(), (100, 82, 139)),
-                    "chorus" => ("Chorus".into(), (147, 91, 77)),
-                    "hook" => ("Hook".into(), (147, 91, 77)),
-                    "drop" => ("Drop".into(), (147, 91, 77)),
-                    "build" | "buildup" => ("Build".into(), (128, 99, 60)),
-                    "breakdown" => ("Breakdown".into(), (65, 110, 93)),
-                    "unknown" | "" => ("Unclassified".into(), (82, 88, 100)),
-                    _ => (label.to_owned(), (92, 102, 120)),
-                };
+                let (label, rgb) = section_look(section);
                 sections.push(DeckSection {
                     start: start as f32,
                     end: end as f32,

@@ -16,7 +16,7 @@ use slint::{
 };
 
 use super::super::{
-    Focus, Sets, Suggest, Workflows,
+    Focus, Sets, Suggest, Transition, Workflows,
     focus::{find, voice},
     jobs::Jobs,
 };
@@ -311,11 +311,14 @@ impl SetSteps {
             return Ok(false);
         }
         let stage = &self.stage;
-        if since.elapsed() >= Duration::from_secs(8) {
+        // On a slowed-down Mac the unoptimised build needs over 10 s to prepare a transition.
+        let preparing = stage.ui().global::<Transition>().get_slow();
+        let limit = Duration::from_secs(if preparing { 30 } else { 8 });
+        if since.elapsed() >= limit {
             stage.picture("OPENLIB_SMOKE_FAILURE_SCREENSHOT")?;
         }
         ensure!(
-            since.elapsed() < Duration::from_secs(8),
+            since.elapsed() < limit,
             "Sets: {name}: did not happen. Message “{}”, slots {:?}, keyboard on {:?}, kept {:?}, view {:?}.",
             stage.notice(),
             stage.titles(),
@@ -350,6 +353,7 @@ fn all_steps() -> Vec<(&'static str, Act, Check)> {
     inside.extend(super::column_steps::steps());
     inside.extend(super::set_plan_steps::steps());
     inside.extend(super::suggest_steps::steps());
+    inside.extend(super::transition_steps::steps());
     steps.splice(quitting..quitting, inside);
     steps
 }
@@ -1086,7 +1090,7 @@ fn steps() -> Vec<(&'static str, Act, Check)> {
             |stage| {
                 let ui = stage.ui();
                 ui.global::<Workspace>().get_menu_title() == "Friday"
-                    && ui.global::<Workspace>().get_menu_items().row_count() == 9
+                    && ui.global::<Workspace>().get_menu_items().row_count() == 10
             },
         ),
         step(

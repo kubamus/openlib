@@ -106,6 +106,7 @@ impl Controller {
                 self.take_keyboard();
                 self.find_matches(Some(id));
             }
+            "transition" => self.preview_match(id),
             "add-to-set" => self.add_to_set(vec![id.to_owned()]),
             "add-to-playlist" => self.add_to_playlist_form(&[id.to_owned()])?,
             "play" | "load" | "play-next" | "queue" => {

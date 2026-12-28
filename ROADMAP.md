@@ -123,15 +123,16 @@ This is the **Matches** tab.
 
 This extends the existing phrase pre-alignment and hard-cut preview.
 
-- [ ] Play two tracks together, aligned to their beatgrids
-- [ ] Two stacked waveforms with phrase, cue and vocal markers
-- [ ] Loops of 1 to 16 bars on each side
-- [ ] Crossfader and millisecond nudge
-- [ ] Tempo sync, then key shift without changing tempo
-- [ ] Try another track without changing the set
-- [ ] Save mix-out and mix-in loops as hot cues
-- [ ] Play set highlights: only the transitions, in order
-- [ ] Local stem separation into drums, bass, vocals and other, with mute and solo in the preview
+- [x] Play two tracks together, aligned to their beatgrids
+- [x] Two stacked waveforms with phrase, cue and vocal markers
+- [x] Loops of 1 to 16 bars on each side
+- [x] Crossfader and millisecond nudge
+- [x] Tempo sync, then key shift without changing tempo
+- [x] Try another track without changing the set
+- [x] Save mix-out and mix-in loops as hot cues
+- [x] Play set highlights: only the transitions, in order
+- [ ] Local stem separation into drums, bass, vocals and other, with mute and solo in the preview. Left out for now: the best model has no clear licence for its weights (see Audio models below)
+- [ ] Listen to previews of real tracks, and check the timing by ear
 
 ## Phase 6: Vibe, similarity and groups
 

@@ -27,9 +27,9 @@ Common audio formats are read directly. To analyze older formats such as WMA, in
 
 Select a track and open the **Matches** tab in the side panel, or right-click the track and choose **Find matches**. The tab lists your tracks that go well after it, best first, and says why.
 
-- Choose how close BPM and key must be. **More options** has the rest, such as genres, tags, energy and presets.
-- **Listen** plays the chosen match, and **Add to queue** lines it up.
-- Select another track to match that one, or choose **Match loaded track**. With a set open, **Set slot** finds tracks for a slot instead.
+- Choose how close BPM and key must be. **More** has the rest, such as genres, tags, energy and presets.
+- Press **Space**, double-click, or use the play button on the cover to hear a match. **Add to queue** lines it up.
+- Select another track to match that one, or choose **Match loaded track** under **More**. With a set open, **Set slot** finds tracks for a slot instead.
 
 ## Sets
 
@@ -64,6 +64,18 @@ Open **Prepare → Beatgrid → Analyze grid** to detect beats and downbeats wit
 Choose **Auto** for steady-first fitting, **Fixed** to keep one tempo, or **Flexible** to follow supported bar-by-bar changes. After an analysis, choose another fitting mode and click **Refit grid**. OpenLib uses the saved beat detections for the same audio file and model.
 
 Automatic and batch analysis preserve edited and imported grids. **Analyze grid** on a saved grid asks before replacing it, and Undo restores the previous timing. The macOS package contains the model files for offline use. For source runs, use `./scripts/setup-beat-this.sh` to fetch the pinned model assets.
+
+## Transition preview
+
+Hear how one track goes into the next before you play it. Press **T** on a slot or a match, or choose **Preview transition…** in its menu. **Preview mix** opens it from **Pre-align next track…** on the phrase screen, with those mix points.
+
+- Press **Space** to play. Click a waveform to jump there, or drag it to move that track's mix point. You can also drag **Mix out** or **Mix in**, or move them with **←** and **→**. A dragged point goes to the nearest bar; hold **⌥** to place it freely.
+- Set the fade, tempo sync, key and a small nudge, or move the crossfader by hand. **Automatic** gives the fade back.
+- **Loop** repeats bars from the mix point. **Save loop as hot cue** keeps it on a free pad.
+- **Try another…** lists other tracks that fit. Nothing changes until you choose **Put in slot** or **Add to queue**.
+- **Play transitions** in a set's menu plays only the mixes, one after another.
+
+The deck pauses while the preview is open.
 
 ## Phrase detection and smart cues
 
