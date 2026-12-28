@@ -3,7 +3,7 @@ use crate::{
     library::FileSignature,
 };
 use rayon::prelude::*;
-use rustfft::{Fft, FftPlanner, num_complex::Complex32};
+use rustfft::{Fft, num_complex::Complex32};
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
@@ -22,7 +22,7 @@ const MAX_CACHED_SIGNATURES: usize = 4096;
 type Frame = [u8; BANDS.len() - 1];
 
 static FFT: LazyLock<Arc<dyn Fft<f32>>> =
-    LazyLock::new(|| FftPlanner::new().plan_fft_forward(FFT_SIZE));
+    LazyLock::new(|| openlib_dsp::forward_fft(FFT_SIZE));
 static WEIGHTS: LazyLock<[f32; FFT_SIZE]> = LazyLock::new(|| {
     std::array::from_fn(|index| {
         (std::f32::consts::PI * index as f32 / FFT_SIZE as f32)

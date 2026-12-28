@@ -3406,6 +3406,7 @@ dependencies = [
  "objc2-avf-audio",
  "objc2-core-audio-types",
  "objc2-foundation 0.3.2",
+ "openlib-dsp",
  "openlib-ui",
  "percent-encoding",
  "plist",
@@ -3426,6 +3427,13 @@ dependencies = [
  "unicode-normalization",
  "uuid",
  "walkdir",
+]
+
+[[package]]
+name = "openlib-dsp"
+version = "0.1.0"
+dependencies = [
+ "rustfft",
 ]
 
 [[package]]
