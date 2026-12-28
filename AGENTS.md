@@ -11,3 +11,11 @@ Have it use `scripts/gui`, which keeps one app open and says after every command
 # Run the part of the smoke test you changed
 
 While working, run `cargo run --locked -- --smoke-test=matches` with the parts that the change touches. Before handing back, run `scripts/smoke` and `scripts/smoke 820` once, one after the other.
+
+# Start a new worktree warm
+
+In a new git worktree, run `./scripts/warm-worktree.sh` before the first build. It takes the beatgrid models and the compiled dependencies from the main checkout, so that only OpenLib itself is compiled.
+
+# Wait for commands, not for the clock
+
+Run a build, a test or a script in the foreground, or in the background with a notification when it ends. Do not wait for one with `sleep` or a polling loop.
