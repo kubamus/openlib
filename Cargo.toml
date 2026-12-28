@@ -101,3 +101,14 @@ opt-level = 3
 
 [profile.dev.package.symphonia-codec-vorbis]
 opt-level = 3
+
+# Half a million generated lines: nobody steps through them, and their debug info costs memory.
+[profile.dev.package.openlib-ui]
+debug = false
+
+# The compiler of the .slint files, which runs after every change to one.
+[profile.dev.package.i-slint-compiler]
+opt-level = 2
+
+[profile.dev.package.rowan]
+opt-level = 2
