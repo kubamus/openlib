@@ -2,11 +2,12 @@
 """Uses the real app, for people and agents that check the interface.
 
   scripts/gui start [--seed FOLDER] [--app BINARY]    opens target/debug/openlib and leaves it open
-  scripts/gui 'click New set' 'type Friday' 'key return' 'wait Set, Friday'
+  scripts/gui 'click Sets' 'click New set' 'type Friday' 'key return' 'wait Set, Friday'
   scripts/gui stop
 
-The app works on a throwaway library: the demo tracks, or a copy of FOLDER. Each argument is a
-command. They run in order up to the first that fails, and each says what it changed. With the
+The app works on a throwaway library: the demo tracks, or a copy of FOLDER, whose tracks stay
+the original files. It can write in temporary folders only, so it cannot change them, and
+screenshots go to /tmp. Each argument is a command. They run in order up to the first that fails, and each says what it changed. With the
 single argument -, the commands come from the standard input, one per line.
 
   see [NAME]            what is in view, all of it or what has NAME in its name or around it
@@ -21,13 +22,24 @@ single argument -, the commands come from the standard input, one per line.
 NAME is what VoiceOver reads: all of it, its start or a part. `Set @ Side panel` is the one in
 the side panel. Several apps can be open at once, each with its own OPENLIB_GUI name.
 """
-import os, shutil, socket, subprocess, sys, tempfile, time, zlib
+import fcntl, os, re, signal, socket, subprocess, sys, tempfile, threading, time, zlib
+from contextlib import contextmanager
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# One session for each checkout, unless it has a name. Short, as a socket's path has to be.
+# One session for each checkout, unless it has a name.
 NAME = os.environ.get("OPENLIB_GUI") or f"{zlib.crc32(ROOT.encode()):x}"
+if not re.fullmatch(r"[A-Za-z0-9-]{1,30}", NAME):
+    sys.exit("OPENLIB_GUI is up to 30 letters, digits and hyphens.")
 FOLDER = os.path.join(tempfile.gettempdir(), f"openlib-gui-{NAME}")
-SOCKET, LOG = os.path.join(FOLDER, "app"), os.path.join(FOLDER, "log")
+SOCKET, LOG, PID = (os.path.join(FOLDER, name) for name in ("app", "log", "pid"))
+
+
+@contextmanager
+def alone():
+    """Keeps a second start or stop of this session out."""
+    with open(FOLDER + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def connect():
@@ -39,11 +51,32 @@ def connect():
         link.close()
 
 
+def is_open():
+    link = connect()
+    if link:
+        link.close()
+    return bool(link)
+
+
 def log():
     try:
-        return open(LOG, errors="replace").read()[-1500:]
+        with open(LOG, errors="replace") as file:
+            return file.read()[-1500:]
     except OSError:
         return ""
+
+
+def clear():
+    """Removes what a session makes, and nothing else."""
+    if not os.path.lexists(FOLDER):
+        return
+    for path in (SOCKET, LOG, PID):
+        if os.path.lexists(path):
+            os.unlink(path)
+    try:
+        os.rmdir(FOLDER)
+    except OSError as error:
+        sys.exit(f"{FOLDER} has something in it that is not from here. {error}")
 
 
 def start(options):
@@ -57,22 +90,24 @@ def start(options):
             app = value
         else:
             extra = [f"--seed={value}"]
-    if link := connect():
-        link.close()
-        sys.exit("It is open already. Stop it first for a fresh library or a new build.")
     if not os.path.exists(app):
         sys.exit(f"There is no app at {app}. Run cargo build --locked first.")
-    shutil.rmtree(FOLDER, ignore_errors=True)
-    os.makedirs(FOLDER, mode=0o700)
-    began = time.time()
-    with open(LOG, "w") as out:
-        process = subprocess.Popen([app, f"--drive={SOCKET}", *extra], stdin=subprocess.DEVNULL,
-                                   stdout=out, stderr=out, start_new_session=True)
-    while not os.path.exists(SOCKET):
-        if process.poll() is not None or time.time() - began > 60:
-            process.kill()
-            sys.exit(f"The app did not start.\n{log()}")
-        time.sleep(0.05)
+    with alone():
+        if is_open():
+            sys.exit("It is open already. Stop it first for a fresh library or a new build.")
+        clear()
+        os.mkdir(FOLDER, mode=0o700)
+        began = time.time()
+        with open(LOG, "w") as out:
+            process = subprocess.Popen([app, f"--drive={SOCKET}", *extra], stdin=subprocess.DEVNULL,
+                                       stdout=out, stderr=out, start_new_session=True)
+        with open(PID, "w") as file:
+            file.write(str(process.pid))
+        while not is_open():
+            if process.poll() is not None or time.time() - began > 60:
+                process.kill()
+                sys.exit(f"The app did not start.\n{log()}")
+            time.sleep(0.05)
     print(f"The app is open, after {time.time() - began:.1f} s. It closes after 15 idle minutes.")
 
 
@@ -82,21 +117,39 @@ def tell(commands):
     link = connect()
     if not link:
         sys.exit(f"The app is not open. Run {sys.argv[0]} start.\n{log()}")
-    link.sendall(("\n".join(commands) + "\n").encode())
-    link.shutdown(socket.SHUT_WR)
+
+    def send():
+        try:
+            link.sendall(("\n".join(commands) + "\n").encode())
+            link.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass  # The answer says what went wrong.
+
+    # At the same time as reading: a long list of commands has answers before its end.
+    threading.Thread(target=send, daemon=True).start()
     last = ""
-    for last in link.makefile(encoding="utf-8"):
-        print(last, end="", flush=True)
+    try:
+        for last in link.makefile(encoding="utf-8"):
+            print(last, end="", flush=True)
+    except OSError:
+        last = ""
     if not last.startswith(("ok", "failed")) and commands != ["quit"]:
         sys.exit(f"The app closed.\n{log()}")
     return last.startswith("failed")
 
 
 def stop():
-    if link := connect():
-        link.close()
-        tell(["quit"])
-    shutil.rmtree(FOLDER, ignore_errors=True)
+    with alone():
+        if is_open():
+            tell(["quit"])
+            limit = time.time() + 5
+            while is_open() and time.time() < limit:
+                time.sleep(0.05)
+            if is_open():
+                # It has the socket still, so the number is its own.
+                with open(PID) as file:
+                    os.kill(int(file.read()), signal.SIGKILL)
+        clear()
 
 
 arguments = sys.argv[1:]

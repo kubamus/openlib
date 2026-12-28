@@ -386,6 +386,7 @@ fn all_steps(parts: &Parts) -> (Vec<Step>, Vec<(&'static str, usize)>) {
     }
     if parts.has("sets") {
         steps.extend(quitting);
+        ends.push(("sets, quitting", steps.len()));
     }
     (steps, ends)
 }

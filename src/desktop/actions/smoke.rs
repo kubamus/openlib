@@ -16,9 +16,9 @@ const PARTS: [&str; 9] = [
 pub(in crate::desktop) struct Parts(Vec<&'static str>);
 
 impl Parts {
-    /// From names with commas between them. `all`, and nothing at all, are every part.
+    /// From names with commas between them, or `all`.
     pub(in crate::desktop) fn parse(names: &str) -> Result<Self> {
-        if names.is_empty() || names == "all" {
+        if names == "all" {
             return Ok(Self(PARTS.into()));
         }
         let asked: Vec<_> = names.split(',').map(str::trim).collect();
@@ -65,7 +65,7 @@ mod tests {
         assert_eq!(parts("all").unwrap(), super::PARTS);
         let error = parts("sets,match").unwrap_err().to_string();
         assert!(error.contains("no part “match”") && error.contains("transitions"));
-        assert!(parts("sets,").is_err());
+        assert!(parts("sets,").is_err() && parts("").is_err());
     }
 }
 

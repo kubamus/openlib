@@ -52,6 +52,31 @@ pub fn copy_library(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// From here on this process can write in temporary folders and nowhere else. The tracks of a
+/// copied library are still the original files, and the app can write tags and move files.
+pub fn write_only_to_temporary_folders() -> Result<()> {
+    use std::ffi::{CStr, CString, c_char, c_int};
+
+    // In libSystem since Mac OS X 10.5. Deprecated, but what Apple's own tools go through.
+    unsafe extern "C" {
+        fn sandbox_init(profile: *const c_char, flags: u64, error: *mut *mut c_char) -> c_int;
+    }
+    let mine = std::env::temp_dir().canonicalize()?;
+    let mine = mine.to_str().filter(|path| !path.contains(['"', '\\'])).context("An odd temporary folder.")?;
+    let profile = CString::new(format!(
+        "(version 1)(allow default)(deny file-write*)\
+         (allow file-write* (subpath \"{mine}\") (subpath \"/private/tmp\") (subpath \"/dev\"))"
+    ))?;
+    let mut error = std::ptr::null_mut();
+    // SAFETY: both strings end in a zero, and `error` is read only when there is one.
+    let failed = unsafe { sandbox_init(profile.as_ptr(), 0, &mut error) } != 0;
+    if failed {
+        let why = if error.is_null() { "".into() } else { unsafe { CStr::from_ptr(error) }.to_string_lossy() };
+        bail!("Could not keep the app to temporary folders. {why}");
+    }
+    Ok(())
+}
+
 pub fn run(ui: &MainWindow, socket: &Path) -> Result<()> {
     ui.global::<Deck>().invoke_adjust_volume(0.0);
     let used = Arc::new(Mutex::new(Instant::now()));
@@ -69,8 +94,8 @@ pub fn run(ui: &MainWindow, socket: &Path) -> Result<()> {
             let _ = slint::quit_event_loop();
         }
     });
+    // `scripts/gui` clears the socket away. Here it could be a file of someone else's.
     ui.run()?;
-    let _ = fs::remove_file(socket);
     Ok(())
 }
 
@@ -130,8 +155,12 @@ impl Driver {
     /// Runs the lines in order up to the first that fails. The last line of the answer starts
     /// with `ok` or `failed`.
     fn answer(&self, mut stream: UnixStream) -> Result<()> {
+        // One that neither writes nor reads would keep all others out.
+        stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(60)))?;
         let started = Instant::now();
-        for command in BufReader::new(stream.try_clone()?).lines() {
+        let mut lines = BufReader::new(stream.try_clone()?).lines();
+        while let Some(command) = lines.next() {
             let command = command?;
             let command = command.trim();
             if command.is_empty() {
@@ -147,6 +176,8 @@ impl Driver {
                 }
                 Err(error) => {
                     writeln!(stream, "failed: {error:#}")?;
+                    // Closed with something unread, the answer could be lost.
+                    lines.take_while(Result::is_ok).for_each(drop);
                     return Ok(());
                 }
             }
@@ -226,7 +257,8 @@ impl Driver {
             }
             "scroll" => {
                 let (name, by) = rest.rsplit_once(' ').context("Write it as: scroll Tracks 300")?;
-                let by: f32 = by.parse().context("How far to scroll is a number, down is positive.")?;
+                let by: f32 = by.parse().ok().filter(|by: &f32| by.is_finite())
+                    .context("How far to scroll is a number, down is positive.")?;
                 self.act(|look| {
                     let (control, _) = pick(&look.controls, name)?;
                     let position = middle(control);
@@ -253,7 +285,12 @@ impl Driver {
                 );
                 let started = Instant::now();
                 loop {
-                    let look = self.look()?;
+                    let mut look = self.look()?;
+                    if verb == "gone" {
+                        // What lies under a dialog is still there.
+                        look.controls.retain(|control| control.area[2] * control.area[3] > 0.0);
+                        look.controls.iter_mut().for_each(|control| control.covered = false);
+                    }
                     let found = pick(&look.controls, rest);
                     if found.is_ok() == (verb == "wait") {
                         let what = found.map_or("it is gone".into(), |(control, _)| line(control));
@@ -268,8 +305,10 @@ impl Driver {
                 }
             }
             "size" => {
-                let numbers: Vec<f32> = rest.split_whitespace().filter_map(|part| part.parse().ok()).collect();
+                let numbers: Vec<f32> = rest.split_whitespace().map(|part| part.parse().unwrap_or(0.0)).collect();
                 let &[width, height] = numbers.as_slice() else { bail!("Write it as: size 820 720") };
+                let sizes = 100.0..=5000.0;
+                ensure!(sizes.contains(&width) && sizes.contains(&height), "Both are from 100 to 5000.");
                 self.on_ui(move |ui| ui.window().set_size(LogicalSize::new(width, height)))?;
                 self.settle()?;
                 let size = self.on_ui(|ui| ui.window().size().to_logical(ui.window().scale_factor()))?;
@@ -383,6 +422,7 @@ fn cut(mut lines: Vec<String>, most: usize) -> Vec<String> {
 fn pick<'a>(all: &'a [Control], name: &str) -> Result<(&'a Control, String)> {
     let (name, place) = name.split_once(" @ ").unwrap_or((name, ""));
     let (name, place) = (name.trim().to_lowercase(), place.trim().to_lowercase());
+    ensure!(!name.is_empty(), "It needs a name before the @.");
     let inside = |control: &&Control| {
         place.is_empty() || control.path.iter().any(|part| part.to_lowercase().starts_with(&place))
     };
@@ -402,7 +442,7 @@ fn pick<'a>(all: &'a [Control], name: &str) -> Result<(&'a Control, String)> {
         }
         hidden |= !found.is_empty();
     }
-    ensure!(!hidden, "“{name}” is there, but something lies over it or it is cut off.");
+    ensure!(!hidden, "“{name}” is there, but a click would not reach it: something lies over it, or a list is open. Try key esc.");
     let mut near: Vec<_> = all
         .iter()
         .filter(|control| !control.covered)
@@ -561,6 +601,7 @@ mod tests {
         assert_eq!(found("add blue").unwrap().0, "Side panel");
         assert_eq!(found("Set @ sidebar").unwrap().1, "Sets");
         assert!(found("add blue @ tracks").unwrap_err().to_string().contains("lies over it"));
+        assert!(found(" @ side panel").is_err());
         assert!(found("Blue Monday").unwrap_err().to_string().contains("Add Blue Hour"));
     }
 

@@ -21,6 +21,8 @@ mod wave_image;
 mod workflows;
 mod workspace;
 
+#[cfg(debug_assertions)]
+use std::ffi::OsString;
 use std::{
     env,
     fs::{self, File, OpenOptions, TryLockError},
@@ -55,32 +57,64 @@ pub fn launch() -> ExitCode {
     }
 }
 
-fn has_arg(flag: &str) -> bool {
-    env::args_os().any(|arg| arg == flag)
-}
-
-/// The parts of the smoke test that were asked for: `--smoke-test` is all of them, and
-/// `--smoke-test=sets,matches` only those.
-fn smoke_parts() -> Option<String> {
-    env::args_os().find_map(|arg| {
-        let arg = arg.to_string_lossy();
-        let rest = arg.strip_prefix("--smoke-test")?;
-        rest.strip_prefix('=')
-            .or(rest.is_empty().then_some("all"))
-            .map(str::to_owned)
-    })
-}
-
-/// Whether a native check was asked for on the command line.
+/// Whether a native check was asked for on the command line. OpenLib has no other options, so a
+/// misspelled one counts too: it must not open the user's own library.
 fn test_flag() -> bool {
-    smoke_parts().is_some() || has_arg("--scale-test") || has_arg("--playback-test")
-        || arg_value("--drive=").is_some()
-        || arg_value("--seed=").is_some()
+    env::args_os().skip(1).any(|arg| arg.as_encoded_bytes().starts_with(b"--"))
 }
 
-/// What follows this on the command line, as in `--drive=/tmp/openlib.sock`.
-fn arg_value(start: &str) -> Option<String> {
-    env::args_os().find_map(|arg| arg.to_str()?.strip_prefix(start).map(str::to_owned))
+/// What a debug build can do in place of opening the user's library.
+#[cfg(debug_assertions)]
+enum Check {
+    Smoke(actions::Parts),
+    Scale,
+    Playback,
+    Drive { socket: PathBuf, seed: Option<PathBuf> },
+}
+
+#[cfg(debug_assertions)]
+impl Check {
+    fn parse(args: impl Iterator<Item = OsString>) -> Result<Self> {
+        let args = args
+            .map(|arg| arg.into_string().map_err(|arg| anyhow::anyhow!("{arg:?} is not readable.")))
+            .collect::<Result<Vec<_>>>()?;
+        let args: Vec<_> = args
+            .iter()
+            .map(|arg| arg.split_once('=').map_or((arg.as_str(), None), |(name, value)| (name, Some(value))))
+            .collect();
+        Ok(match args[..] {
+            [("--smoke-test", None)] => Self::Smoke(actions::Parts::parse("all")?),
+            [("--smoke-test", Some(parts))] => Self::Smoke(actions::Parts::parse(parts)?),
+            [("--scale-test", None)] => Self::Scale,
+            [("--playback-test", None)] => Self::Playback,
+            [("--drive", Some(socket))] if !socket.is_empty() => {
+                Self::Drive { socket: std::path::absolute(socket)?, seed: None }
+            }
+            [("--drive", Some(socket)), ("--seed", Some(seed))] if !socket.is_empty() && !seed.is_empty() => {
+                Self::Drive { socket: std::path::absolute(socket)?, seed: Some(Path::new(seed).canonicalize()?) }
+            }
+            _ => anyhow::bail!(
+                "Use one of --smoke-test, --smoke-test=<parts>, --scale-test, --playback-test and \
+                 --drive=<socket> [--seed=<folder>]."
+            ),
+        })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_misspelled_check_is_refused() {
+    let parse = |args: &str| Check::parse(args.split_whitespace().map(OsString::from));
+    assert!(matches!(parse("--smoke-test"), Ok(Check::Smoke(_))));
+    assert!(matches!(parse("--smoke-test=sets"), Ok(Check::Smoke(_))));
+    assert!(matches!(parse("--drive=/tmp/a"), Ok(Check::Drive { seed: None, .. })));
+    for args in [
+        "--smoke-test=", "--smoke-test=nope", "--smoke-test sets", "--smoke-test --smoke-test=sets",
+        "--smoke-tests", "--scale-test=1", "--drive", "--drive=", "--drive /tmp/a", "--seed=/tmp",
+        "--drive=/tmp/a --seed", "--drive=/tmp/a --scale-test",
+    ] {
+        assert!(parse(args).is_err(), "{args} was taken");
+    }
 }
 
 /// Native checks run on a throwaway library. Release builds do not have them.
@@ -96,11 +130,7 @@ fn run() -> Result<()> {
         "This build has no native checks. Use a debug build or `--profile scale`."
     );
     #[cfg(debug_assertions)]
-    let smoke = actions::Parts::parse(&smoke_parts().unwrap_or_default())?;
-    #[cfg(debug_assertions)]
-    let (driven, seed) = (arg_value("--drive="), arg_value("--seed="));
-    #[cfg(debug_assertions)]
-    anyhow::ensure!(seed.is_none() || driven.is_some(), "--seed is for --drive.");
+    let check = isolated.then(|| Check::parse(env::args_os().skip(1))).transpose()?;
     let temporary = isolated.then(tempfile::tempdir).transpose()?;
     let directory = temporary
         .as_ref()
@@ -113,20 +143,20 @@ fn run() -> Result<()> {
     let directory = directory.canonicalize()?;
     let _instance_lock = lock_catalog(&directory)?;
     #[cfg(debug_assertions)]
-    if let Some(seed) = seed {
-        drive::copy_library(Path::new(&seed), &directory)?;
+    if let Some(Check::Drive { seed, .. }) = &check {
+        drive::write_only_to_temporary_folders()?;
+        if let Some(seed) = seed {
+            anyhow::ensure!(!directory.starts_with(seed), "The seed holds the temporary folders.");
+            drive::copy_library(seed, &directory)?;
+        }
     }
     let backend = Backend::open(&directory.join("library.sqlite"))?;
     #[cfg(debug_assertions)]
-    let scale = has_arg("--scale-test");
-    #[cfg(debug_assertions)]
-    if scale {
+    if matches!(check, Some(Check::Scale)) {
         actions::generate_scale_library(&directory)?;
     }
     #[cfg(debug_assertions)]
-    let steady = has_arg("--playback-test");
-    #[cfg(debug_assertions)]
-    if steady {
+    if matches!(check, Some(Check::Playback)) {
         actions::generate_playback_library(&directory)?;
     }
     let ui = MainWindow::new()?;
@@ -175,15 +205,12 @@ fn run() -> Result<()> {
     workspace.refresh();
 
     #[cfg(debug_assertions)]
-    if isolated {
-        return if let Some(socket) = driven {
-            drive::run(&ui, Path::new(&socket))
-        } else if scale {
-            workspace.run_scale(&ui, &directory)
-        } else if steady {
-            workspace.run_playback(&ui, &directory)
-        } else {
-            workspace.run_smoke(&ui, smoke)
+    if let Some(check) = check {
+        return match check {
+            Check::Smoke(parts) => workspace.run_smoke(&ui, parts),
+            Check::Scale => workspace.run_scale(&ui, &directory),
+            Check::Playback => workspace.run_playback(&ui, &directory),
+            Check::Drive { socket, .. } => drive::run(&ui, &socket),
         };
     }
 

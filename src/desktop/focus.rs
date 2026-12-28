@@ -248,11 +248,11 @@ pub struct Control {
     pub label: String,
     /// What else is read: its value, and whether it is on, selected, open or disabled.
     pub state: String,
-    /// x, y, width and height in the window.
+    /// x, y, width and height of what shows of it in the window.
     pub area: [f32; 4],
     /// The names of everything it is in, from the window down.
     pub path: Vec<String>,
-    /// Something else lies over its middle, or the middle is out of the window.
+    /// A click on its middle would not reach it: something lies over it, or a list is open.
     pub covered: bool,
 }
 
@@ -282,10 +282,20 @@ pub fn controls(ui: &MainWindow) -> Vec<Control> {
         ends: Vec<usize>,
         path: Vec<String>,
     }
-    fn walk(item: &ItemRc, into: &mut Walk) {
+    /// The part that is in both, as x, y, width and height.
+    fn both(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+        let (left, top) = (a[0].max(b[0]), a[1].max(b[1]));
+        let (right, bottom) = ((a[0] + a[2]).min(b[0] + b[2]), (a[1] + a[3]).min(b[1] + b[3]));
+        [left, top, (right - left).max(0.0), (bottom - top).max(0.0)]
+    }
+    fn walk(item: &ItemRc, clip: [f32; 4], into: &mut Walk) {
         if !item.is_visible() {
             return;
         }
+        let area = item.geometry();
+        // Also right for what is in an open list.
+        let at = item.map_to_native_window(area.origin);
+        let area = both([at.x, at.y, area.width(), area.height()], clip);
         let mut own = None;
         if item.is_accessible() {
             let text = |property| item.accessible_string_property(property).unwrap_or_default().to_string();
@@ -305,24 +315,22 @@ pub fn controls(ui: &MainWindow) -> Vec<Control> {
                 }
             }
             state.retain(|part| !part.is_empty());
-            let area = item.geometry();
-            // Also right for what is in an open list.
-            let at = item.map_to_native_window(area.origin);
             let label = text(Label);
             own = Some(into.found.len());
             into.found.push(Control {
                 role,
                 label: label.clone(),
                 state: state.join(", "),
-                area: [at.x, at.y, area.width(), area.height()],
+                area,
                 path: into.path.clone(),
                 covered: false,
             });
             into.ends.push(0);
             into.path.push(label);
         }
+        let inner = if item.borrow().as_ref().clips_children() { area } else { clip };
         for child in std::iter::successors(item.first_child(), ItemRc::next_sibling) {
-            walk(&child, into);
+            walk(&child, inner, into);
         }
         if let Some(own) = own {
             into.ends[own] = into.found.len();
@@ -332,16 +340,22 @@ pub fn controls(ui: &MainWindow) -> Vec<Control> {
 
     let window = WindowInner::from_pub(ui.window());
     build(window);
-    let mut all = Walk { found: vec![], ends: vec![], path: vec![] };
-    walk(&ItemRc::new_root(window.component()), &mut all);
-    for popup in window.active_popups().iter() {
-        walk(&ItemRc::new_root(popup.component.clone()), &mut all);
-    }
     let size = ui.window().size().to_logical(ui.window().scale_factor());
+    let whole = [0.0, 0.0, size.width, size.height];
+    let mut all = Walk { found: vec![], ends: vec![], path: vec![] };
+    walk(&ItemRc::new_root(window.component()), whole, &mut all);
+    // An open list takes the next click, wherever it is.
+    let mut reached = 0;
+    for popup in window.active_popups().iter() {
+        reached = all.found.len();
+        walk(&ItemRc::new_root(popup.component.clone()), whole, &mut all);
+    }
     for (index, end) in all.ends.iter().enumerate() {
+        let [_, _, width, height] = all.found[index].area;
         let middle = all.found[index].middle();
-        let inside = (0.0..size.width).contains(&middle.0) && (0.0..size.height).contains(&middle.1);
-        all.found[index].covered = !inside || all.found[*end..].iter().any(|over| over.holds(middle));
+        all.found[index].covered = index < reached
+            || width * height <= 0.0
+            || all.found[*end..].iter().any(|over| over.holds(middle));
     }
     all.found
 }

@@ -7,6 +7,7 @@ export OPENLIB_SMOKE_WIDTH="${1:-1360}"
 cargo build --locked
 logs="$(mktemp -d)"
 export logs
+trap 'rm -r "$logs"' EXIT
 part() {
     if target/debug/openlib "--smoke-test=$1" >"$logs/$1" 2>&1; then
         grep "Smoke: $1 passed" "$logs/$1"
@@ -20,5 +21,4 @@ export -f part
 # The longest go first, so that none is left to run alone at the end.
 printf '%s\n' matches transitions keys sets curves energy plans app columns |
     xargs -P 3 -I {} bash -c 'part {}'
-rm -r "$logs"
 echo "All parts passed at width $OPENLIB_SMOKE_WIDTH."

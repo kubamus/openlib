@@ -1517,7 +1517,9 @@ fn filling() -> Vec<Step> {
                 // The table under the panel has a button with the same name.
                 let name = format!("Add {first} ");
                 let all = controls(&stage.ui());
-                let button = all.iter().find(|one| !one.covered && one.label.starts_with(&name));
+                let button = all.iter().find(|one| {
+                    one.path.iter().any(|part| part == "Matches") && one.label.starts_with(&name)
+                });
                 let (x, y) = button.context("The match has no button for the set.")?.middle();
                 stage.click_at(LogicalPosition::new(x, y))?;
                 stage.keep(vec![kept(stage), first]);
