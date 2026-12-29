@@ -28,6 +28,9 @@ Common audio formats are read directly. To analyze older formats such as WMA, in
 Select a track and open the **Matches** tab in the side panel, or right-click the track and choose **Find matches**. The tab lists your tracks that go well after it, best first, and says why.
 
 - Choose how close BPM and key must be. **More** has the rest, such as genres, tags, energy and presets.
+- **Any vibe** steers the list by sound. Stay close to the track's sound, or go more towards up to four vibes, such as **Dark** or **Driving**. This changes the order and leaves nothing out. To see only tracks with a vibe, choose it under **More → Must-have vibes**.
+- **Find similar** lists what sounds most like the track, at any BPM and key. **Back to mixes** returns to your rules. You also find it in the track's menu and with **⌘K**.
+- Vibes are estimates, and need **Analyze vibe…** first. Instrumental, vocal, varied and hypnotic are less reliable than the others.
 - Press **Space**, double-click, or use the play button on the cover to hear a match. **Add to queue** lines it up.
 - Select another track to match that one, or choose **Match loaded track** under **More**. With a set open, **Set slot** finds tracks for a slot instead.
 
@@ -50,6 +53,19 @@ Give a track an energy from 1 to 10 in **Track Details**, under the rating. For 
 OpenLib can also estimate energy. Choose **Track → Estimate Energy…** for the selected tracks. Estimates come from rhythm, bass and brightness, are made locally, and never run by themselves. They have not been checked against what DJs hear, so listen before you rely on one. An estimate is shown as **~7** and never replaces a value you set. Files that are silent, damaged, or have less than 24 seconds of sound get no estimate.
 
 To fit the estimates to your own scale, set and estimate a few tracks you know well, and switch on **Use as a reference** in Track Details. Then open **Settings → Tune estimates to your library…** to see which tracks would change level, and apply it. **Copy to stars or comment…** in the **Energy** menu puts the value where other DJ apps can show it, as two points per star or a code such as `E07`. This changes the OpenLib catalog. Your files change only when you write tags.
+
+## Vibes
+
+OpenLib can listen to your tracks and describe how they sound: dark or bright, chilled or driving, smooth or hard, electronic or organic, melodic or percussive. Choose **Track → Analyze Vibe…**, or **Prepare → Analyze vibe** for every track without one. Nothing is analyzed by itself.
+
+This needs a model of 282 MB, which OpenLib downloads once from Hugging Face after you agree. That download request is all that leaves your Mac: your music, titles and results stay on it. **Settings → Vibes** can remove the download again. What was analyzed stays.
+
+- **Track Details** shows each vibe as a line between two opposites. **Vibe** beside the search field filters by them, and **View → Track Columns** has a column. They also work as rules of a smart playlist.
+- **Vibes of your own.** Choose at least 3 tracks that share a sound, then **Track → New Vibe from Selection…**. You see which other tracks would have it before you save.
+- **Suggest genres**, under **Clean up**, finds genres for tracks without one from your tracks that sound most alike. It needs 30 analyzed tracks with a genre. You check the list first, and it is one step to undo.
+- **Fit to your library**, in **Settings → Vibes**, makes the words compare your tracks with each other instead of with music in general. It needs 40 analyzed tracks and shows what would change first.
+
+Vibes are estimates and can be wrong, so listen before you rely on one. Instrumental or vocal and varied or hypnotic are wrong more often than the others, which is why they are marked as less reliable.
 
 ## Key analysis
 
@@ -112,7 +128,7 @@ cargo run --locked -- --smoke-test
 
 The smoke test opens a real macOS window and checks search, playback, seeking, metadata saves, playlist creation, and the export workflow against a disposable demo library.
 
-After a change to one area, run only its part: `cargo run --locked -- --smoke-test=matches`, or several as in `--smoke-test=sets,curves`. The parts are `app`, `keys`, `energy`, `sets`, `curves`, `columns`, `plans`, `matches` and `transitions`. `scripts/smoke` runs them all, three windows at a time, and `scripts/smoke 820` does so in a narrow window. The plain `--smoke-test` runs them one after another in one window, which also shows whether they get in each other's way.
+After a change to one area, run only its part: `cargo run --locked -- --smoke-test=matches`, or several as in `--smoke-test=sets,curves`. The parts are `app`, `keys`, `energy`, `sets`, `curves`, `columns`, `plans`, `matches`, `transitions` and `vibes`. `scripts/smoke` runs them all, three windows at a time, and `scripts/smoke 820` does so in a narrow window. The plain `--smoke-test` runs them one after another in one window, which also shows whether they get in each other's way.
 
 To use the app from a script, build it and run `scripts/gui start`. It opens on a throwaway library and stays open for commands such as `scripts/gui 'click Sets' 'click New set' 'type Friday' 'wait Create set'`. Each command says what it changed in the window. `scripts/gui` alone lists the commands, and `scripts/gui stop` closes the app. Only debug builds can be driven.
 

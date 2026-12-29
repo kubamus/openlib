@@ -133,6 +133,7 @@ export component Shelf inherits Rectangle {
                 tools: [
                     { icon: "waveform", title: "Analyze new tracks", detail: "Waveform, BPM, and key for tracks that have none", action: "analyze-unanalyzed" },
                     { icon: "key", title: "Find missing keys", detail: "Detect the key where it is empty", action: "missing-keys" },
+                    { icon: "vibe", title: "Analyze vibe", detail: "How your tracks sound: dark or bright, chilled or driving", action: "analyze-vibe-all" },
                     { icon: "spectrum", title: "Check audio quality", detail: "Spectrogram of the selected track", action: "spectrogram", track: true },
                 ];
             }
@@ -151,6 +152,7 @@ export component Shelf inherits Rectangle {
                 tools: [
                     { icon: "smart", title: "Clean up metadata", detail: "Fix titles, artists, and genres in batches", action: "workflow:recipes" },
                     { icon: "tag", title: "Manage tags", detail: "Create, rename, or delete tags", action: "manage-tags" },
+                    { icon: "vibe", title: "Suggest genres", detail: "For tracks without one, from tracks of yours that sound alike", action: "suggest-genres" },
                     { icon: "file", title: "Write tags to files", detail: "Save library metadata into the audio files", action: "workflow:write-tags" },
                 ];
             }
@@ -200,6 +202,12 @@ export component Shelf inherits Rectangle {
                 title: "Sets";
                 tools: [
                     { icon: "mix", title: "Matches", detail: "Whether they learn from the sets you make", action: "workflow:suggestions" },
+                ];
+            }
+            if root.page == "settings" : ToolGroup {
+                title: "Vibes";
+                tools: [
+                    { icon: "vibe", title: "Vibes", detail: "The model, how it fits your library, and vibes of your own", action: "workflow:vibes" },
                 ];
             }
             if root.page == "settings" : ToolGroup {

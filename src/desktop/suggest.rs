@@ -4,6 +4,7 @@
 //! What shows is always one answer of the library, with the place it was for. A changed rule or
 //! another selected track asks again, and the old rows stay until the new ones are here.
 
+pub(super) mod vibes;
 mod words;
 
 use std::{
@@ -25,8 +26,9 @@ use super::{
     transition::{Goal, Opening},
     workspace::{Controller, array, fold, model, refill, string},
 };
+use vibes::Own;
 use words::Loosen;
-pub(super) use words::row as match_row;
+pub(super) use words::{reason_text, row as match_row};
 
 /// Rows asked for at once, and how close to the end the view comes before there are more.
 const PAGE: usize = 60;
@@ -78,6 +80,8 @@ enum Place {
     Nothing,
     /// What goes after this track.
     Track(String),
+    /// What sounds like this track.
+    Like(String),
     Slot(String),
     /// A new slot at the end.
     New,
@@ -87,6 +91,18 @@ impl Place {
     fn in_set(&self) -> bool {
         matches!(self, Place::Slot(_) | Place::New)
     }
+
+    /// The track that is matched outside of a set.
+    fn track(&self) -> Option<&str> {
+        match self {
+            Place::Track(id) | Place::Like(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn is_like(&self) -> bool {
+        matches!(self, Place::Like(_))
+    }
 }
 
 /// What the tab is about, also while it does not show.
@@ -95,6 +111,8 @@ struct Aim {
     /// The open set when this was decided. With another one it starts anew.
     set: Option<String>,
     in_slot: bool,
+    /// Without a slot: what sounds like the track, in place of what mixes with it.
+    like: bool,
     /// The slot that showed last.
     slot: Option<Place>,
     /// A track to match in place of the selected one, and what was selected then. It counts
@@ -123,6 +141,9 @@ struct Sheet {
     remembered: Value,
     presets: Vec<Value>,
     genres: Vec<String>,
+    /// The user's vibes, and whether any track was analyzed for its vibe.
+    vibes: Own,
+    heard: bool,
     shown: Option<Shown>,
     /// The edit that is on its way, and decides where the tab goes.
     saving: Option<u64>,
@@ -176,6 +197,14 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
         }
     });
     let this = controller.clone();
+    view.on_steer(move |id| this.steer(&id));
+    let this = controller.clone();
+    view.on_must(move |id| {
+        this.change_options(|options| {
+            vibes::flip(&mut options.vibes, &id, false);
+        });
+    });
+    let this = controller.clone();
     view.on_typed(move |finished| {
         this.ask_soon(if finished { Duration::ZERO } else { TYPING });
     });
@@ -186,6 +215,9 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
         "track" => this.match_slots(false),
         "slot" => this.match_slots(true),
         "analyze" => this.analyze_match(),
+        "analyze-vibe" => this.analyze_vibe(),
+        "find-similar" => this.show_similar(true),
+        "mixes" => this.show_similar(false),
         "presets" => this.preset_menu(),
         "surprise" => {
             // It is among the matches, and so is the keyboard.
@@ -232,6 +264,15 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
         this.load_more();
         this.schedule_table_covers();
     });
+}
+
+fn any_heard(tracks: &[Value]) -> bool {
+    tracks.iter().any(|track| !track["vibes"].is_null())
+}
+
+/// Any BPM and key, and nothing but the sound decides.
+fn only_sound() -> Value {
+    json!({"bpm": "any", "key": "off", "prefer": {"energy": false, "similar": "very"}})
 }
 
 /// Every genre of the library once, in alphabetical order.
@@ -336,7 +377,7 @@ fn beside(slots: &[Value], place: &Place, forward: bool) -> Option<Place> {
     let at = match place {
         Place::Slot(id) => slots.iter().position(|slot| slot["id"] == id.as_str())?,
         Place::New => slots.len(),
-        Place::Nothing | Place::Track(_) => return None,
+        Place::Nothing | Place::Track(_) | Place::Like(_) => return None,
     };
     let to = if forward { at + 1 } else { at.checked_sub(1)? };
     match slots.get(to) {
@@ -354,7 +395,12 @@ impl Controller {
     #[cfg(debug_assertions)]
     pub(super) fn suggest_idle(&self) -> bool {
         let sheet = self.suggestions();
-        !sheet.waiting.get() && !sheet.more.get() && !sheet.pause.running()
+        // After an edit the set is newer than the list for a moment, before it is asked again.
+        let now = self.sets().open_set().unwrap_or_default();
+        let behind = sheet.with(|open| {
+            open.place.in_set() && open.shown.is_some() && open.revision() != now["revision"]
+        });
+        behind != Some(true) && !sheet.waiting.get() && !sheet.more.get() && !sheet.pause.running()
     }
 
     /// What the library is watched for is what the tab or a plan shows, for the smoke test.
@@ -372,6 +418,7 @@ impl Controller {
         self.keep_place();
         let mut aim = self.aim();
         aim.in_slot = true;
+        aim.like = false;
         aim.slot = slot.map(|slot| Place::Slot(slot.to_owned()));
         drop(aim);
         self.take_keyboard();
@@ -380,10 +427,20 @@ impl Controller {
 
     /// Opens the tab for this track, or for the selected one.
     pub(super) fn find_matches(&self, track: Option<&str>) {
+        self.open_for_track(track, false);
+    }
+
+    /// The same for what sounds like the track, at any BPM and key.
+    pub(super) fn find_similar(&self, track: Option<&str>) {
+        self.open_for_track(track, true);
+    }
+
+    fn open_for_track(&self, track: Option<&str>, like: bool) {
         let selected = self.state().borrow().cursor.clone();
         self.keep_place();
         let mut aim = self.aim();
         aim.in_slot = false;
+        aim.like = like;
         aim.pinned = track.map(|track| (track.to_owned(), selected));
         drop(aim);
         self.show_panel("matches");
@@ -403,6 +460,7 @@ impl Controller {
         if aim.set != set {
             *aim = Aim {
                 in_slot: set.is_some(),
+                like: aim.like && set.is_none(),
                 set,
                 slot: None,
                 pinned: aim.pinned.take(),
@@ -447,7 +505,8 @@ impl Controller {
             .flatten()
             .chain(loaded())
             .find(|id| state.catalog.track(id).is_some());
-        (track.map_or(Place::Nothing, Place::Track), None)
+        let place = if aim.like { Place::Like } else { Place::Track };
+        (track.map_or(Place::Nothing, place), None)
     }
 
     /// The tab is about to show, or something else is to be matched in it.
@@ -461,6 +520,7 @@ impl Controller {
         });
         if let Some(ui) = self.ui() {
             ui.global::<View>().set_options_open(false);
+            ui.global::<View>().set_vibe_open(false);
             if known.is_none() {
                 self.clear_answer(&ui.global::<View>());
             }
@@ -475,7 +535,16 @@ impl Controller {
 
     fn match_slots(&self, in_slot: bool) {
         self.keep_place();
-        self.aim().in_slot = in_slot;
+        let mut aim = self.aim();
+        aim.in_slot = in_slot;
+        aim.like = false;
+        drop(aim);
+        self.aim_matches();
+    }
+
+    /// From what mixes with the track to what sounds like it, or back.
+    fn show_similar(&self, like: bool) {
+        self.aim().like = like;
         self.aim_matches();
     }
 
@@ -487,7 +556,7 @@ impl Controller {
         self.aim().pinned.take_if(|(_, at)| *at != cursor);
         let about = self.suggestions().with(|open| open.place.clone());
         if cursor.is_none()
-            && let Some(Place::Track(id)) = &about
+            && let Some(id) = about.as_ref().and_then(Place::track)
             && let Some(track) = self.state().borrow().catalog.track(id)
             && track["archived"] != true
         {
@@ -515,7 +584,11 @@ impl Controller {
         self.aim_matches();
         let this = self.clone();
         let queued = self.jobs().submit(
-            |backend| backend.run("suggestPresets", json!({})),
+            |backend| {
+                let mut presets = backend.run("suggestPresets", json!({}))?;
+                presets["vibes"] = vibes::own(backend);
+                Ok(presets)
+            },
             move |result| match result {
                 Ok(presets) if this.suggestions().asked.get() == request => {
                     this.begin_matches(&presets);
@@ -533,7 +606,11 @@ impl Controller {
         let Some(ui) = self.ui() else { return };
         let view = ui.global::<View>();
         let options = SuggestOptions::from_json(&presets["last"]);
-        let genres = genres(&self.state().borrow().catalog.tracks);
+        let (genres, heard) = {
+            let state = self.state().borrow();
+            let tracks = &state.catalog.tracks;
+            (genres(tracks), any_heard(tracks))
+        };
         let (place, note) = self.aimed();
         view.set_open_list(-1);
         let sheet = self.suggestions();
@@ -544,6 +621,8 @@ impl Controller {
             options,
             presets: array(&presets["presets"]).to_vec(),
             genres,
+            vibes: vibes::read_own(&presets["vibes"]),
+            heard,
             shown: None,
             saving: None,
             surprise: None,
@@ -571,6 +650,7 @@ impl Controller {
             View::set_count,
             View::set_message,
             View::set_keys,
+            View::set_gap,
         ] {
             clear(view, "".into());
         }
@@ -603,6 +683,7 @@ impl Controller {
         if let Some(ui) = self.ui() {
             let view = ui.global::<View>();
             view.set_options_open(false);
+            view.set_vibe_open(false);
             view.set_wants_keys(false);
         }
     }
@@ -614,6 +695,12 @@ impl Controller {
         if view.get_options_open() {
             view.set_wants_keys(here);
             view.set_options_open(false);
+            return true;
+        }
+        let about = self.suggestions().with(|open| open.place.clone());
+        if about.is_some_and(|place| place.is_like()) {
+            view.set_wants_keys(here);
+            self.show_similar(false);
             return true;
         }
         if !here || !view.get_in_slot() {
@@ -637,13 +724,36 @@ impl Controller {
     /// The command of the empty state, for the track it names. Nothing happens once another one
     /// is about to take its place.
     fn analyze_match(&self) {
-        let place = self.suggestions().with(|open| {
-            let shown = open.shown.as_ref()?;
-            (shown.place == open.place).then(|| shown.place.clone())
-        });
-        if let Some(Some(Place::Track(id))) = place
+        if let Some(Place::Track(id)) = self.place_in_view()
             && let Err(error) = self.ask_analysis(vec![id])
         {
+            self.notice(&format!("{error:#}"), true);
+        }
+    }
+
+    /// What the tab shows, or None once something else is about to take its place.
+    fn place_in_view(&self) -> Option<Place> {
+        self.suggestions().with(|open| {
+            let shown = open.shown.as_ref()?;
+            (shown.place == open.place).then(|| shown.place.clone())
+        })?
+    }
+
+    /// Asks to listen to the track that is matched, whatever is selected. In a set, where it
+    /// is only offered while nothing is analyzed, to every track.
+    fn analyze_vibe(&self) {
+        let Some(ui) = self.ui() else { return };
+        let view = ui.global::<View>();
+        if view.get_vibe_open() {
+            view.set_vibe_open(false);
+            ui.invoke_return_focus();
+        }
+        let ids = match self.place_in_view() {
+            Some(Place::Track(id) | Place::Like(id)) => vec![id],
+            Some(Place::Slot(_) | Place::New) => Vec::new(),
+            Some(Place::Nothing) | None => return,
+        };
+        if let Err(error) = self.ask_vibes(&ids) {
             self.notice(&format!("{error:#}"), true);
         }
     }
@@ -662,12 +772,32 @@ impl Controller {
     pub(super) fn suggest_library_changed(&self) {
         self.follow_selection();
         let ask = self.suggestions().with(|open| {
-            open.genres = genres(&self.state().borrow().catalog.tracks);
+            let state = self.state().borrow();
+            open.genres = genres(&state.catalog.tracks);
+            open.heard = any_heard(&state.catalog.tracks);
             open.saving.is_none()
         });
+        if ask.is_some() {
+            self.reload_vibes();
+        }
         if ask == Some(true) {
             self.ask_soon(PAUSE);
         }
+    }
+
+    /// The user's vibes may have other names, or be gone.
+    pub(super) fn reload_vibes(&self) {
+        let this = self.clone();
+        // They are only names here, so nobody waits for this.
+        let _ = self.jobs().submit(
+            |backend| Ok(vibes::own(backend)),
+            move |result| {
+                let Ok(vibes) = result else { return };
+                this.suggestions()
+                    .with(|open| open.vibes = vibes::read_own(&vibes));
+                this.render_choices();
+            },
+        );
     }
 
     /// The open set was drawn anew: another edit, a refresh, or it was closed.
@@ -737,9 +867,12 @@ impl Controller {
         self.remember_options();
         let surprise = sheet.surprise.take();
         let Some((place, mut payload)) = sheet.with(|open| {
-            let mut payload = json!({
-                "options": open.options.to_json(), "limit": PAGE, "surprise": surprise,
-            });
+            let options = if open.place.is_like() {
+                only_sound()
+            } else {
+                open.options.to_json()
+            };
+            let mut payload = json!({"options": options, "limit": PAGE, "surprise": surprise});
             if surprise && let Some(last) = &open.surprise {
                 payload["notTrackId"] = json!(last);
             }
@@ -844,6 +977,7 @@ impl Controller {
         match place {
             Place::Nothing => true,
             Place::Track(id) => self.is_bare(id),
+            Place::Like(id) => self.is_unheard(id),
             _ => false,
         }
     }
@@ -857,6 +991,27 @@ impl Controller {
         })
     }
 
+    /// Whether nobody has listened to this track, or not to the file it has now.
+    fn is_unheard(&self, track: &str) -> bool {
+        let state = self.state().borrow();
+        let track = state.catalog.track(track);
+        track.is_some_and(|track| track["vibes"].is_null())
+    }
+
+    /// Why nothing can be said about what sounds alike.
+    fn gap(&self, place: &Place, answer: &Value) -> &'static str {
+        match place {
+            Place::Like(id) if self.is_unheard(id) || answer["code"] == "trackNotAnalyzed" => {
+                "track"
+            }
+            // Only an answer says what it was compared with.
+            Place::Like(_) if !answer["comparedWith"].is_null() && answer["total"] == 0 => {
+                "library"
+            }
+            _ => "",
+        }
+    }
+
     /// Asks the library what fits here.
     fn ask_place(
         &self,
@@ -868,11 +1023,20 @@ impl Controller {
             Place::Slot(id) => payload["slotId"] = json!(id),
             Place::New if payload["at"].is_null() => payload["at"] = json!("end"),
             Place::New | Place::Nothing => {}
-            Place::Track(id) => {
+            Place::Track(id) | Place::Like(id) => {
                 payload["afterTrackId"] = json!(id);
                 let this = self.clone();
+                let like = place.is_like();
+                let offset = payload["offset"].as_u64().unwrap_or_default() as usize;
                 let queued = self.jobs().submit(
-                    move |backend| backend.run("suggestSlot", payload),
+                    move |backend| {
+                        let answer = backend.run("suggestSlot", payload)?;
+                        Ok(if like {
+                            words::only_heard(answer, offset)
+                        } else {
+                            answer
+                        })
+                    },
                     move |result| done(&this, result),
                 );
                 if let Err(error) = queued {
@@ -894,6 +1058,7 @@ impl Controller {
         let (answer, rows) = words::without_rows(answer);
         let pick = answer["pick"]["trackId"].as_str().map(str::to_owned);
         let cursor = view.get_cursor();
+        let gap = !self.gap(&place, &answer).is_empty();
         let Some((cursor, moved, note)) = sheet.with(|open| {
             let same = open
                 .shown
@@ -913,8 +1078,13 @@ impl Controller {
             });
             open.surprise = pick.or(open.surprise.take());
             open.shown = Some(Shown {
+                // Where only the sound counts there is no rule to loosen.
+                loosen: if place.is_like() {
+                    Vec::new()
+                } else {
+                    words::loosen(&answer)
+                },
                 place,
-                loosen: words::loosen(&answer),
                 answer,
                 rows,
             });
@@ -927,6 +1097,10 @@ impl Controller {
             return;
         };
         self.render_answer(&ui);
+        if gap {
+            // The list is gone, and the keyboard may have been there.
+            ui.global::<Focus>().invoke_settle();
+        }
         view.set_cursor(cursor);
         if moved || cursor == 0 {
             view.set_reveal(view.get_reveal() + 1);
@@ -968,14 +1142,16 @@ impl Controller {
     fn render_header(&self, view: &View, place: &Place, answer: &Value) {
         view.set_no_track(*place == Place::Nothing);
         view.set_bare(matches!(place, Place::Track(id) if self.is_bare(id)));
+        view.set_like(place.is_like());
+        view.set_gap(self.gap(place, answer).into());
         view.set_in_slot(place.in_set());
-        let track = match place {
-            Place::Track(id) => id.as_str(),
-            _ => "",
-        };
-        view.set_track_id(track.into());
+        view.set_track_id(place.track().unwrap_or_default().into());
         if !place.in_set() {
-            let [heading, facts, spoken] = words::track(&answer["previous"]);
+            let [heading, facts, spoken] = if place.is_like() {
+                words::like(&answer["previous"])
+            } else {
+                words::track(&answer["previous"])
+            };
             view.set_heading(heading.into());
             view.set_facts(facts.into());
             view.set_now("".into());
@@ -1048,7 +1224,7 @@ impl Controller {
         let rows = shown
             .rows
             .iter()
-            .map(|row| self.suggest_row(&state.catalog, row, shown.place.in_set()));
+            .map(|row| self.suggest_row(&state.catalog, row, &shown.place, &open.vibes));
         refill(self.suggestions().rows.clone().into(), rows.collect());
     }
 
@@ -1056,14 +1232,22 @@ impl Controller {
         &self,
         catalog: &super::workspace::Catalog,
         row: &Value,
-        in_set: bool,
+        place: &Place,
+        own: &Own,
     ) -> SuggestRow {
         let track = catalog.track(string(row, "trackId"));
         let cover = track.and_then(|track| self.table().cached_cover(track));
         SuggestRow {
             has_cover: cover.is_some(),
             cover: cover.unwrap_or_default(),
-            ..words::row(row, in_set)
+            ..match place {
+                Place::Like(id) => {
+                    let tracks = catalog.track(id).zip(track);
+                    let shared = tracks.map(|(one, other)| vibes::shared(one, other, own));
+                    words::similar_row(row, &shared.unwrap_or_default())
+                }
+                _ => words::row(row, place.in_set()),
+            }
         }
     }
 
@@ -1120,9 +1304,10 @@ impl Controller {
             let state = this.state().borrow();
             sheet.with(|open| {
                 if let Some(shown) = &mut open.shown {
-                    let in_set = shown.place.in_set();
+                    shown.answer["total"] = answer["total"].clone();
                     for row in new_rows(&shown.rows, &answer) {
-                        let shows = this.suggest_row(&state.catalog, &row, in_set);
+                        let shows =
+                            this.suggest_row(&state.catalog, &row, &shown.place, &open.vibes);
                         sheet.rows.push(shows);
                         shown.rows.push(row);
                     }
@@ -1153,9 +1338,10 @@ impl Controller {
         });
         self.render_rules_beside();
         view.set_message(why.into());
-        if view.get_no_track() || view.get_bare() {
+        if view.get_no_track() || view.get_bare() || !view.get_gap().is_empty() {
             // The list and the options are gone, and the keyboard may have been there.
             view.set_options_open(false);
+            view.set_vibe_open(false);
             view.set_wants_keys(false);
             ui.global::<Focus>().invoke_settle();
         }
@@ -1169,7 +1355,7 @@ impl Controller {
             let track = |id: &str| state.catalog.track(id);
             match place {
                 Place::Nothing => Some(json!({"total": 0})),
-                Place::Track(id) => Some(words::unanswered_track(track(id))),
+                Place::Track(id) | Place::Like(id) => Some(words::unanswered_track(track(id))),
                 Place::Slot(_) | Place::New => {
                     let set = self.sets().open_set().unwrap_or_default();
                     let slot = match place {
@@ -1263,6 +1449,9 @@ impl Controller {
                 options.key = KEYS.get(index).copied().unwrap_or(options.key);
             }),
             "energy" => self.change_options(|options| options.prefer_energy = value == 1),
+            "similar" => self.change_options(|options| {
+                options.similar = index.min(vibes::SIMILAR.len() - 1);
+            }),
             "rating" => self.change_options(|options| options.prefer_rating = value == 1),
             "playlist" => {
                 let id = self.suggestions().with(|open| {
@@ -1272,6 +1461,18 @@ impl Controller {
                 self.change_options(|options| options.playlist = id.flatten());
             }
             _ => {}
+        }
+    }
+
+    /// Goes more towards this vibe, or no longer.
+    fn steer(&self, id: &str) {
+        let done = Cell::new(false);
+        self.change_options(|options| {
+            done.set(vibes::flip(&mut options.prefer_vibes, id, true));
+        });
+        if let Some(ui) = self.ui() {
+            let note = if done.get() { "" } else { vibes::TOO_MANY };
+            ui.global::<View>().set_vibe_note(note.into());
         }
     }
 
@@ -1397,6 +1598,24 @@ impl Controller {
                 }
             });
         view.set_lists(refill(view.get_lists(), lists.collect()));
+        view.set_similar(options.similar as i32);
+        let [words, brief, said] = vibes::menu(&options.prefer_vibes, options.similar, &open.vibes);
+        view.set_steering(!options.prefer_vibes.is_empty() || options.similar > 0);
+        view.set_vibe_words(words.into());
+        view.set_vibe_brief(brief.into());
+        view.set_vibe_said(said.into());
+        view.set_no_vibes(!open.heard);
+        let [poles, yours] = vibes::cells(&options.prefer_vibes, &open.vibes);
+        view.set_poles(refill(view.get_poles(), poles));
+        view.set_yours(refill(view.get_yours(), yours));
+        let [poles, yours] = vibes::cells(&options.vibes, &open.vibes);
+        view.set_must_poles(refill(view.get_must_poles(), poles));
+        view.set_must_yours(refill(view.get_must_yours(), yours));
+        let must = options.vibes.iter();
+        let must: Vec<_> = must
+            .map(|id| words::capital(vibes::name(id, &open.vibes)))
+            .collect();
+        view.set_must_words(words::chosen_text(&must, "Any").into());
 
         let playlists = state.catalog.playlists.iter();
         let playlists = playlists.filter(|list| list["isFolder"] != true);
@@ -1459,10 +1678,16 @@ impl Controller {
         if view.get_note_is_error() || !view.get_note().is_empty() {
             return;
         }
-        if let Some(shown) = &open.shown {
+        if let Some(shown) = open.shown.as_ref().filter(|shown| !shown.place.is_like()) {
             let notes = array(&shown.answer["notes"]).iter();
-            let notes = notes.filter_map(Value::as_str).map(words::note);
-            let notes: Vec<_> = notes.collect();
+            let mut notes: Vec<_> = notes.filter_map(Value::as_str).map(words::note).collect();
+            if shown.answer["comparedWith"] == 0 {
+                notes.push(if shown.place.in_set() {
+                    "No other track of this set is analyzed for its vibe, so there is no sound to stay close to."
+                } else {
+                    "This track is not analyzed for its vibe, so there is no sound to stay close to."
+                });
+            }
             view.set_note(notes.join(" ").into());
         }
     }
@@ -1554,7 +1779,7 @@ impl Controller {
         };
         let set = self.sets().open_id().unwrap_or_default();
         let (before, goal) = match place {
-            Place::Track(id) => (Some(id), Goal::Queue),
+            Place::Track(id) | Place::Like(id) => (Some(id), Goal::Queue),
             Place::Slot(slot) => (
                 beside("previous"),
                 Goal::Slot {
@@ -1607,7 +1832,7 @@ impl Controller {
                 Place::New => {
                     json!({"op": "insert", "at": shown.answer["at"], "trackIds": [track]})
                 }
-                Place::Track(_) | Place::Nothing => Value::Null,
+                Place::Track(_) | Place::Like(_) | Place::Nothing => Value::Null,
             };
             let title = super::workspace::title(row).to_owned();
             Some((

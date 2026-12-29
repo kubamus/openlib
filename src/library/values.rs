@@ -56,6 +56,7 @@ const COLUMNS: &[&str] = &[
     "addedAt",
     "audioSpecs",
     "energyLevel",
+    "vibes",
 ];
 
 pub(super) type Vocabulary = BTreeMap<String, String>;
@@ -472,6 +473,19 @@ pub(super) fn matches_rule(track: &Value, rule: &Value) -> bool {
                 _ => false,
             };
     }
+    if field == "vibes" {
+        let has = current
+            .as_array()
+            .is_some_and(|vibes| vibes.contains(expected));
+        return match op {
+            "contains" | "is" => has,
+            // Not knowing how a track sounds is not the same as it sounding different.
+            "isNot" => !current.is_null() && !has,
+            "empty" => empty(current),
+            "notEmpty" => !empty(current),
+            _ => false,
+        };
+    }
     // Not knowing the energy of a track is not the same as it being different.
     if field == "energyLevel" && op == "isNot" && current.is_null() {
         return false;
@@ -568,6 +582,17 @@ mod tests {
         assert!(matches_rule(&coded, &rule("trackSearch", "contains", "two A flat minor")));
         let major = json!({"title": "Two", "key": "8B"});
         assert!(!matches_rule(&major, &rule("trackSearch", "contains", "two c")));
+    }
+
+    #[test]
+    fn vibe_rules_match_whole_ids() {
+        let track = json!({"vibes": ["dark", "custom:ab"]});
+        let rule = |operator, value| json!({"field": "vibes", "operator": operator, "value": value});
+        assert!(matches_rule(&track, &rule("contains", "custom:ab")));
+        assert!(!matches_rule(&track, &rule("contains", "custom:a")));
+        assert!(matches_rule(&track, &rule("isNot", "custom:a")));
+        assert!(!matches_rule(&json!({"vibes": null}), &rule("isNot", "dark")));
+        assert!(matches_rule(&json!({"vibes": null}), &rule("empty", "")));
     }
 
     #[test]

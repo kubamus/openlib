@@ -19,7 +19,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, Vec
 
 use super::{
     Deck, EditorField, MainWindow, MarkerRow, NavigationRow, TableLayout, TagOption, TrackRow, Workflows,
-    Workspace, actions::{Energy, Form, MenuTarget, analysis_fields as fields_for}, jobs::Jobs, mixes, playback::Playback, sets::Sets, tags as tagging, workflows,
+    Workspace, actions::{Energy, Form, MenuTarget, Vibes, analysis_fields as fields_for, OwnVibe, own_vibes, vibe_words}, jobs::Jobs, mixes, playback::Playback, sets::Sets, tags as tagging, workflows,
 };
 
 const METADATA: &[(&str, &str, &str)] = &[
@@ -45,15 +45,20 @@ pub(super) struct Catalog {
     pub history: Vec<Value>,
     pub tag_names: Vec<String>,
     pub can_undo: bool,
+    /// The vibes the user made, by name.
+    pub vibes: Vec<OwnVibe>,
+    /// Some track is analyzed for its vibe.
+    pub heard: bool,
 }
 
 impl Catalog {
     /// Tells one state of everything suggestions go by from another. Waveforms, cues and the
     /// like are not part of it.
     pub fn mixing_facts(&self) -> u64 {
-        const FIELDS: [&str; 15] = [
+        const FIELDS: [&str; 17] = [
             "id", "title", "artist", "genre", "tags", "bpm", "key", "energyLevel", "energySource",
-            "rating", "duration", "addedAt", "archived", "incoming", "missing",
+            "rating", "duration", "addedAt", "archived", "incoming", "missing", "vibes",
+            "vibePositions",
         ];
         let mut hasher = DefaultHasher::new();
         for track in &self.tracks {
@@ -61,6 +66,8 @@ impl Catalog {
                 track[field].hash(&mut hasher);
             }
         }
+        // Their names too, which no track has.
+        self.vibes.hash(&mut hasher);
         hasher.finish()
     }
 
@@ -95,6 +102,8 @@ impl Catalog {
                 .map(str::to_owned)
                 .collect(),
             can_undo: snapshot["canUndo"] == true,
+            vibes: own_vibes(&snapshot["customVibes"]),
+            heard: snapshot["heard"] == true,
         }
     }
 
@@ -119,6 +128,8 @@ pub(super) struct Filters {
     pub energy_max: Option<u8>,
     pub prep: String,
     pub missing: String,
+    /// What the track must sound like, all of it. Ids as in its `vibes`.
+    pub vibes: Vec<String>,
     /// "Mixes with X", pinned to the reference it was switched on for.
     pub mix: Option<mixes::Pin>,
 }
@@ -139,6 +150,7 @@ impl Filters {
             + i32::from(self.energy_max.is_some())
             + i32::from(!self.prep.is_empty())
             + i32::from(!self.missing.is_empty())
+            + i32::from(!self.vibes.is_empty())
             + i32::from(self.mix.is_some())
     }
 
@@ -178,6 +190,10 @@ impl Filters {
                         .filter_map(Value::as_str)
                         .any(|tag| fold(tag) == fold(wanted))
                 })
+            && self
+                .vibes
+                .iter()
+                .all(|wanted| array(&track["vibes"]).iter().any(|vibe| vibe == wanted))
             && (self.missing.is_empty() || {
                 let field = &track[&self.missing];
                 field.is_null()
@@ -216,6 +232,7 @@ pub(super) struct AnalysisFailure {
     pub missing_key: bool,
     pub phrases: bool,
     pub energy: bool,
+    pub vibe: bool,
 }
 
 pub(super) struct State {
@@ -417,6 +434,8 @@ pub(super) struct AnalysisProgress {
     pub ended: Mutex<bool>,
     /// It estimates energy, which analysis does not.
     pub energy: bool,
+    /// It listens for the vibe.
+    pub vibe: bool,
 }
 
 impl AnalysisProgress {
@@ -443,6 +462,7 @@ struct Inner {
     table: super::table::Table,
     sets: Sets,
     energy: Energy,
+    vibes: Vibes,
     metadata: Rc<VecModel<EditorField>>,
     inspector_tags: Rc<VecModel<TagOption>>,
     form_tags: Rc<VecModel<TagOption>>,
@@ -486,6 +506,7 @@ impl Controller {
             table,
             sets: Sets::default(),
             energy: Energy::default(),
+            vibes: Vibes::new(directory),
             metadata: Rc::new(VecModel::default()),
             inspector_tags: Rc::new(VecModel::default()),
             form_tags: Rc::new(VecModel::default()),
@@ -655,6 +676,10 @@ impl Controller {
 
     pub(super) fn energy(&self) -> &Energy {
         &self.0.energy
+    }
+
+    pub(super) fn vibes(&self) -> &Vibes {
+        &self.0.vibes
     }
 
     pub(super) fn analysis(&self) -> &Jobs {
@@ -974,6 +999,8 @@ impl Controller {
                 let count = job.done.load(Ordering::Relaxed);
                 let status = if job.energy {
                     super::actions::estimate_progress(job)
+                } else if job.vibe {
+                    super::actions::vibe_progress(job)
                 } else if job.cancel.load(Ordering::Relaxed) {
                     format!("Stopping analysis · {count} of {} tracks", job.total)
                 } else {
@@ -1006,7 +1033,9 @@ impl Controller {
                 ui.global::<Workspace>().set_activity_progress(frac);
             }
             self.show_new_estimates();
+            self.show_new_vibes();
         }
+        self.poll_vibes();
         self.schedule_analysis();
         self.schedule_table_specs();
         self.schedule_table_covers();
@@ -1040,6 +1069,8 @@ impl Controller {
                 let mut value = backend.run("workspaceState", json!({}))?;
                 value["playHistory"] = backend.run("playHistory", json!({}))?;
                 value["tagNames"] = backend.run("listTags", json!({})).unwrap_or_default();
+                value["customVibes"] = backend.run("customVibes", json!({})).unwrap_or_default();
+                vibe_words(&mut value);
                 value["phraseBackground"] = backend.run("phraseBackgroundSettings", json!({}))?;
                 value["sets"] = backend.run("listSets", json!({}))?;
                 if let Some(id) = asked {
@@ -1128,6 +1159,7 @@ impl Controller {
                 playback.unload();
             }
         }
+        self.preview_vibe();
         self.refresh_mix();
         if let Some(id) = recovered {
             self.show_panel("details");
@@ -1579,6 +1611,10 @@ impl Controller {
             return;
         };
         let mut state = self.state().borrow_mut();
+        // One that was deleted leaves the filter with it.
+        let mut wanted = std::mem::take(&mut state.filters.vibes);
+        wanted.retain(|id| !id.starts_with("custom:") || state.catalog.vibes.iter().any(|vibe| vibe.0 == *id));
+        state.filters.vibes = wanted;
         let table = self.table();
         let visible = state.visible_ids(table);
         let active: HashSet<_> = visible.iter().collect();
@@ -1658,6 +1694,7 @@ impl Controller {
         let mix = state.filters.mix.as_ref();
         view.set_mix_filter_label(mix.map_or("", |pin| pin.label.as_str()).into());
         view.set_mix_filter_detail(mix.map(mixes::Pin::detail).unwrap_or_default().into());
+        self.render_vibe_filter(&state);
 
         let heading = current_pl.map_or_else(
             || view_label(&state.view),
@@ -1831,6 +1868,7 @@ impl Controller {
             view.set_inspector_dirty(false);
             drop(state);
             self.render_energy();
+            self.render_vibe();
             return;
         };
         let track = state.catalog.track(&id).expect("existing track");
@@ -1948,6 +1986,7 @@ impl Controller {
         view.set_markers(refill(view.get_markers(), markers));
         drop(state);
         self.render_energy();
+        self.render_vibe();
         if (changed || force) && view.get_inspector_open() && view.get_inspector_specs().is_empty()
         {
             self.load_cover(id);
@@ -2426,6 +2465,7 @@ impl Controller {
                         missing_key: false,
                         phrases,
                         energy: false,
+                        vibe: false,
                     }),
                     Ok(value) if value["keyError"].is_string() => {
                         state.analysis_failures.push(AnalysisFailure {
@@ -2435,6 +2475,7 @@ impl Controller {
                             missing_key: true,
                             phrases: false,
                             energy: false,
+                            vibe: false,
                         });
                     }
                     _ => {}
@@ -2499,6 +2540,7 @@ impl Controller {
             cancel: AtomicBool::new(false),
             ended: Mutex::new(false),
             energy: false,
+            vibe: false,
         });
         state.manual_analysis = Some(Arc::clone(&progress));
         drop(state);
@@ -2553,6 +2595,7 @@ impl Controller {
                             missing_key,
                             phrases: false,
                             energy: false,
+                            vibe: false,
                         });
                     }
                     if state.analysis_failures.len() > 50 {
@@ -2577,6 +2620,7 @@ impl Controller {
             this.notice(&status, error);
             this.refresh_again();
             this.retry_estimates(progress.cancel.load(Ordering::Relaxed));
+            this.retry_vibes(progress.cancel.load(Ordering::Relaxed));
         });
         if let Err(error) = queued {
             self.state().borrow_mut().manual_analysis = None;
@@ -2591,7 +2635,7 @@ impl Controller {
         let mut state = self.state().borrow_mut();
         if let Some(job) = &state.manual_analysis {
             job.cancel.store(true, Ordering::Relaxed);
-            if job.energy {
+            if job.energy || job.vibe {
                 let job = Arc::clone(job);
                 drop(state);
                 self.cancel_estimates(job);
@@ -2617,7 +2661,7 @@ impl Controller {
         };
         let state = self.state().borrow();
         let view = ui.global::<Workspace>();
-        view.set_activity_running(state.analysis_running || state.manual_analysis.is_some());
+        view.set_activity_running(state.analysis_running || state.manual_analysis.is_some() || self.vibes().downloading());
         view.set_activity_pending((state.analysis_candidates.len() + state.phrase_candidates.len()) as i32);
         view.set_activity_errors(state.analysis_failures.len() as i32);
         view.set_activity_failures(refill(
@@ -2653,6 +2697,8 @@ impl Controller {
         self.publish_activity();
         if failure.energy {
             self.run_estimates(vec![failure.id], true);
+        } else if failure.vibe {
+            self.retry_vibe(failure.id);
         } else if failure.missing_key {
             self.analyze_missing_keys(vec![failure.id]);
         } else {
@@ -2693,6 +2739,8 @@ impl Controller {
                 self.retry_phrase(failure.id);
             } else if failure.energy {
                 self.energy().retry_later(failure);
+            } else if failure.vibe {
+                self.vibes().retry_later(failure.id);
             } else {
                 retry_ids.push(failure.id);
             }
@@ -2701,6 +2749,7 @@ impl Controller {
             self.analyze_selection(retry_ids, Vec::new());
         }
         self.retry_estimates(false);
+        self.retry_vibes(false);
     }
 
     pub fn drag_state(&self, active: bool) {
@@ -2752,6 +2801,8 @@ impl Controller {
         for id in ids {
             self.save_draft(id, false);
         }
+        self.0.vibes.finish();
+        self.end_vibes();
         self.0.jobs.finish();
     }
 
@@ -3179,6 +3230,13 @@ mod tests {
         assert_eq!(before, catalog("cues", json!([1])));
         assert_ne!(before, catalog("energySource", json!("manual")));
         assert_ne!(before, catalog("addedAt", json!("2026-06-02T12:00:00Z")));
+        assert_ne!(before, catalog("vibes", json!(["dark"])));
+
+        let named = |name: &str| {
+            let vibe = json!({"id": "custom:1", "name": name});
+            Catalog::new(&json!({"tracks": [track], "customVibes": {"vibes": [vibe]}})).mixing_facts()
+        };
+        assert_ne!(named("Warehouse"), named("Basement"));
 
         let playlist = |field: &str, value: Value| {
             let mut list = list.clone();

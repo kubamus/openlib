@@ -1,5 +1,6 @@
 use super::*;
 use crate::set_curve::{Shape, template};
+use crate::sound::{Custom, Scale};
 use crate::tools::wheel_position;
 
 /// Repeatable random numbers.
@@ -523,10 +524,11 @@ fn an_empty_slot_is_planned_with_room_for_the_others() {
 fn options_come_back_as_given_and_name_what_is_wrong() {
     let full = json!({
         "version": 1, "bpm": 2.5, "halfDouble": false, "key": "strict",
-        "prefer": {"energy": false, "genres": ["Deep House"], "tags": ["Late"], "rating": true},
+        "prefer": {"energy": false, "genres": ["Deep House"], "tags": ["Late"], "rating": true,
+            "vibes": ["dark"], "similar": "very"},
         "filters": {"genres": ["House"], "tags": [], "bpm": {"min": 120, "max": null},
             "energy": {"min": 3, "max": 7}, "playlistId": "p", "addedFrom": "2026-01-01",
-            "addedTo": null},
+            "addedTo": null, "vibes": ["vocal"]},
     });
     assert_eq!(options(full.clone()).show(), full);
     assert_eq!(options(json!(null)), Options::default());
@@ -586,4 +588,346 @@ fn options_come_back_as_given_and_name_what_is_wrong() {
         let error = Options::parse(&wrong).unwrap_err();
         assert_eq!(error.to_string(), message, "{wrong}");
     }
+}
+
+/// A track that sounds like `vector`, whose first two numbers are given.
+fn heard(mut fact: Fact, degrees: f64, positions: [i8; 7], customs: &[Custom]) -> Fact {
+    let mut vector = vec![0.; 512];
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    (vector[0], vector[1]) = (cos as f32, sin as f32);
+    let mut heard = Heard::new(&fact.id, &vector, &Scale::standard(), customs);
+    heard.positions = positions;
+    fact.sound = Some(Arc::new(heard));
+    fact
+}
+
+fn custom(id: &str, degrees: f64) -> Custom {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let mut centre = vec![0.; 512];
+    (centre[0], centre[1]) = (cos as f32, sin as f32);
+    Custom {
+        id: id.into(),
+        name: id.trim_start_matches("custom:").into(),
+        centre: Some(centre),
+        cut: 0.9,
+        examples: HashSet::new(),
+    }
+}
+
+const SIMILAR: &str =
+    r#"{"bpm": "any", "key": "off", "prefer": {"energy": false, "similar": "very"}}"#;
+
+fn just(prefer: Value) -> Options {
+    let mut only = json!({"bpm": "any", "key": "off", "prefer": {"energy": false}});
+    for (name, value) in prefer.as_object().unwrap() {
+        only["prefer"][name] = value.clone();
+    }
+    options(only)
+}
+
+#[test]
+fn steering_adds_points_by_position_and_leaves_nobody_out() {
+    let customs = [custom("custom:Cellar", 0.)];
+    let position = |axis: usize, value: i8| {
+        let mut positions = [0; 7];
+        positions[axis] = value;
+        positions
+    };
+    let facts = [
+        heard(fact("dark", None, ""), 90., position(0, -5), &customs),
+        heard(fact("bright", None, ""), 0., position(0, 5), &customs),
+        heard(fact("middle", None, ""), 90., [0; 7], &customs),
+        fact("unheard", None, ""),
+    ];
+    let plan = slots(&facts, &[None]);
+    let ago = [None; 4];
+    let points = |options: &Options| -> Vec<i64> {
+        let search = Search::new(&facts, options, FREE, &ago, None, &[]).hear(&customs, []);
+        let place = search.place(&plan, 0);
+        assert_eq!(search.find(&place, &[0; 4]).tracks.len(), 4);
+        (0..4)
+            .map(|track| search.rank(&place, track).points)
+            .collect()
+    };
+    assert_eq!(
+        points(&just(json!({"vibes": ["dark"]}))),
+        [20_000, 0, 10_000, 0]
+    );
+    assert_eq!(
+        points(&just(json!({"vibes": ["custom:Cellar"]}))),
+        [0, 20_000, 0, 0]
+    );
+    assert_eq!(
+        points(&just(json!({"vibes": ["dark", "custom:Cellar"]}))),
+        [10_000, 10_000, 5_000, 0]
+    );
+    // One that was deleted is had by nobody and still counts as asked for.
+    assert_eq!(
+        points(&just(json!({"vibes": ["dark", "custom:gone"]}))),
+        [10_000, 0, 5_000, 0]
+    );
+
+    let options = just(json!({"vibes": ["bright", "custom:Cellar", "vocal"]}));
+    let search = Search::new(&facts, &options, FREE, &ago, None, &[]).hear(&customs, []);
+    let reasons = |track| search.row(&plan, &search.place(&plan, 0), track)["reasons"].clone();
+    assert_eq!(
+        reasons(1),
+        json!([{"kind": "vibe", "text": "sounds bright, Cellar",
+            "matched": ["bright", "Cellar"], "wanted": 3}])
+    );
+    assert_eq!((reasons(0), reasons(3)), (json!([]), json!([])));
+}
+
+#[test]
+fn a_vibe_filter_wants_all_and_counts_the_unknown() {
+    let customs = [custom("custom:Cellar", 0.)];
+    let dark = [-3, 0, 0, 0, 0, 0, 0];
+    let facts = [
+        heard(fact("both", None, ""), 0., dark, &customs),
+        heard(fact("dark", None, ""), 90., dark, &customs),
+        heard(
+            fact("custom", None, ""),
+            0.,
+            [-1, 0, 0, 0, 0, 0, 0],
+            &customs,
+        ),
+        fact("unheard", None, ""),
+    ];
+    let plan = slots(&facts, &[None]);
+    let ago = [None; 4];
+    for (vibes, expected) in [
+        (json!(["dark", "custom:Cellar"]), vec![0]),
+        (json!(["dark"]), vec![0, 1]),
+        (json!(["custom:gone"]), vec![]),
+    ] {
+        let options = options(json!({"filters": {"vibes": vibes}}));
+        let search = Search::new(&facts, &options, FREE, &ago, None, &[]).hear(&customs, []);
+        let found = search.find(&search.place(&plan, 0), &[0; 4]);
+        let mut tracks = found.tracks;
+        tracks.sort_unstable();
+        assert_eq!(tracks, expected, "{vibes}");
+        assert_eq!((found.unknown.vibe, found.unknown.tracks), (1, 1));
+        assert_eq!(
+            found.loosen.single,
+            [
+                json!({"rule": "vibes", "label": "Any vibe", "adds": 4 - expected.len(),
+                "change": {"options": {"filters": {"vibes": []}}}})
+            ]
+        );
+    }
+}
+
+#[test]
+fn similar_tracks_are_in_the_order_of_their_cosine() {
+    // Closer together than points can tell, and past both ends of what points measure.
+    let mut degrees = vec![
+        0., 0.01, 1., 1.0001, 20., 40., 45., 60., 79., 80., 89., 150.,
+    ];
+    let mut facts = vec![heard(fact("seed", None, ""), 0., [0; 7], &[])];
+    let mut random = Random::new(3);
+    for index in (1..degrees.len()).rev() {
+        degrees.swap(index, random.below(index + 1));
+    }
+    for (index, degrees) in degrees.iter().enumerate() {
+        facts.push(heard(
+            fact(&format!("t{index:02}"), 124., "8A"),
+            *degrees,
+            [0; 7],
+            &[],
+        ));
+    }
+    facts.push(fact("a unheard", None, ""));
+    let plan = slots(&facts, &[Some(0), None]);
+    let ago = vec![None; facts.len()];
+    let options = options(serde_json::from_str(SIMILAR).unwrap());
+    assert!(options.only_similar());
+    let search = Search::new(&facts, &options, FREE, &ago, None, &[]).hear(&[], [0]);
+    let place = search.place(&plan, 1);
+    let order: Vec<_> = search
+        .find(&place, &search.uses(&plan))
+        .tracks
+        .into_iter()
+        .filter(|track| (1..=degrees.len()).contains(track))
+        .map(|track| degrees[track - 1])
+        .collect();
+    let mut sorted = degrees.clone();
+    sorted.sort_by(f64::total_cmp);
+    // A cosine is stored in 32 bits, which cannot tell 0.01 degrees from none.
+    assert_eq!(order[2..], sorted[2..]);
+    let last = search.find(&place, &search.uses(&plan)).tracks;
+    assert_eq!(last.last(), Some(&(facts.len() - 1)));
+
+    let level = |wanted: f64| {
+        let track = 1 + degrees
+            .iter()
+            .position(|degrees| *degrees == wanted)
+            .unwrap();
+        let row = search.row(&plan, &place, track);
+        let reasons = row["reasons"].as_array().unwrap().clone();
+        (
+            row["similar"].clone(),
+            reasons.last().map(|reason| reason["level"].clone()),
+        )
+    };
+    assert_eq!(level(20.), (json!("close"), Some(json!("close"))));
+    assert_eq!(level(45.), (json!("some"), Some(json!("some"))));
+    assert_eq!(level(60.).0, "far");
+    let same = |track| search.row(&plan, &place, track)["sameRecording"] == true;
+    assert!(same(
+        1 + degrees.iter().position(|degrees| *degrees == 1.).unwrap()
+    ));
+    assert!(!same(
+        1 + degrees.iter().position(|degrees| *degrees == 20.).unwrap()
+    ));
+    assert!(!same(facts.len() - 1));
+}
+
+#[test]
+fn similar_means_the_other_tracks_of_the_set_once_each() {
+    let facts = [
+        heard(fact("a", 124., "8A"), 0., [0; 7], &[]),
+        heard(fact("b", 124., "8A"), 60., [0; 7], &[]),
+        heard(fact("c", 124., "8A"), 90., [0; 7], &[]),
+        fact("unheard", 124., "8A"),
+    ];
+    let plan = slots(&facts, &[Some(0), Some(0), Some(1), Some(3), Some(2)]);
+    let mut others: Vec<_> = plan.anchors(Some(4)).into_iter().collect();
+    others.sort_unstable();
+    assert_eq!(others, [0, 1, 3]);
+    assert!(!plan.anchors(Some(0)).contains(&0));
+    let ago = [None; 4];
+    for (level, most) in [("close", 12.), ("very", 30.)] {
+        let options = just(json!({"similar": level}));
+        let search = Search::new(&facts, &options, FREE, &ago, None, &[]).hear(&[], others.clone());
+        assert_eq!(search.compared(), 2);
+        let place = search.place(&plan, 4);
+        // The mean of the cosines to a and b.
+        for (track, cosine) in [(0, 0.75), (1, 0.75), (2, 30_f64.to_radians().cos() / 2.)] {
+            let expected = most * (cosine - 0.2) / 0.7;
+            let points = search.rank(&place, track).points as f64 / 1000.;
+            assert!((points - expected).abs() < 0.002, "{points} {expected}");
+        }
+        assert_eq!(search.rank(&place, 3).points, 0);
+    }
+    // Nothing to compare with: ratings decide as if it had not been asked.
+    let options = just(json!({"similar": "very"}));
+    let search = Search::new(&facts, &options, FREE, &ago, None, &[]).hear(&[], [3]);
+    let place = search.place(&plan, 4);
+    assert!(search.compared() == 0 && search.undecided(&place));
+    assert_eq!(search.row(&plan, &place, 0)["similar"], Value::Null);
+}
+
+#[test]
+fn a_fill_keeps_to_the_tracks_that_were_there() {
+    // Each is closest to the one before it: a fill that followed itself would end at c.
+    let facts = [
+        heard(fact("start", 124., "8A"), 0., [0; 7], &[]),
+        heard(fact("a", 124., "8A"), 40., [0; 7], &[]),
+        heard(fact("b", 124., "8A"), -50., [0; 7], &[]),
+        heard(fact("c", 124., "8A"), 80., [0; 7], &[]),
+    ];
+    let mut plan = slots(&facts, &[Some(0), None, None]);
+    let options = just(json!({"similar": "very"}));
+    let anchors = plan.anchors(None);
+    let search =
+        Search::new(&facts, &options, Rules::default(), &[None; 4], None, &[]).hear(&[], anchors);
+    assert_eq!(search.fill(&mut plan, &[1, 2]), [Some(1), Some(2)]);
+}
+
+#[test]
+fn vibe_options_come_back_and_name_what_is_wrong() {
+    let full = json!({
+        "prefer": {"vibes": ["dark", "vocal", "custom:x"], "similar": "close"},
+        "filters": {"vibes": ["dark", "bright"]},
+    });
+    let shown = options(full.clone()).show();
+    assert_eq!(shown["prefer"]["vibes"], full["prefer"]["vibes"]);
+    assert_eq!(shown["prefer"]["similar"], "close");
+    assert_eq!(shown["filters"]["vibes"], full["filters"]["vibes"]);
+    assert_eq!(Options::parse(&shown).unwrap().show(), shown);
+    assert!(!options(full).only_similar());
+    // Unused, they are not written: an older OpenLib refuses fields it does not know.
+    let plain = Options::default().show();
+    assert!(plain["prefer"].get("vibes").is_none() && plain["prefer"].get("similar").is_none());
+    assert!(plain["filters"].get("vibes").is_none());
+    for (wrong, message) in [
+        (
+            json!({"prefer": {"vibes": ["dark", "vocal", "bright"]}}),
+            "Choose either dark or bright, not both.",
+        ),
+        (json!({"prefer": {"vibes": ["sad"]}}), "Unknown vibe: sad."),
+        (
+            json!({"filters": {"vibes": "dark"}}),
+            "Vibes must be a list of names.",
+        ),
+        (
+            json!({"prefer": {"vibes": ["dark", "vocal", "hard", "organic", "varied"]}}),
+            "Steer towards at most 4 vibes.",
+        ),
+        (
+            json!({"prefer": {"similar": true}}),
+            "Choose off, close or very for similar.",
+        ),
+    ] {
+        assert_eq!(Options::parse(&wrong).unwrap_err().to_string(), message);
+    }
+}
+
+/// Order and points over many random libraries, as one number. The one compared with was made
+/// by the code before vibes: without being asked, sound must not move or score anything.
+#[test]
+fn without_vibes_order_and_points_are_as_before() {
+    let mut sum = 0xCBF2_9CE4_8422_2325_u64;
+    let mut add = |text: &str| {
+        for byte in text.bytes() {
+            sum = (sum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3);
+        }
+    };
+    let curve = template(Shape::PeaksAndValleys, 20, 90).unwrap();
+    for seed in 0..200 {
+        let mut random = Random::new(seed);
+        let facts = random_facts(&mut random, 60);
+        let mut plan = random_plan(&mut random, &facts, 8);
+        plan.curve = random.chance(50).then_some(&curve);
+        let options = match seed % 4 {
+            0 => Options::default(),
+            1 => options(json!({"bpm": "any", "key": "off", "prefer": {"energy": false}})),
+            2 => options(json!({"bpm": 8, "prefer": {"genres": ["House"], "tags": ["Peak", "x"]}})),
+            _ => options(json!({"key": "strict", "prefer": {"rating": true},
+                "filters": {"tags": ["Vocal"]}})),
+        };
+        let past: Vec<_> = (0..facts.len())
+            .map(|_| Past {
+                kept: random.below(4) as u32,
+                cut: random.below(3) as u32,
+                played: random.below(4) as u32,
+            })
+            .collect();
+        let past = if random.chance(50) { &past[..] } else { &[] };
+        let ago = vec![None; facts.len()];
+        // Known, but not asked for.
+        let facts: Vec<_> = facts
+            .iter()
+            .enumerate()
+            .map(|(index, fact)| match index % 3 {
+                0 => fact.clone(),
+                _ => heard(fact.clone(), index as f64, [index as i8 % 6; 7], &[]),
+            })
+            .collect();
+        let search = Search::new(&facts, &options, Rules::default(), &ago, None, past)
+            .hear(&[], plan.anchors(None));
+        for index in 0..plan.cells.len() {
+            let place = search.place(&plan, index);
+            let found = search.find(&place, &search.uses(&plan));
+            for &track in &found.tracks {
+                add(&format!(
+                    "{} {},",
+                    facts[track].id,
+                    search.rank(&place, track).points
+                ));
+            }
+            add(&format!("{:?};", found.loosen));
+        }
+    }
+    assert_eq!(sum, 15_281_395_125_111_780_694);
 }

@@ -7,6 +7,7 @@ mod phrases;
 mod sets;
 mod suggest;
 mod values;
+mod vibe;
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -30,6 +31,7 @@ pub(crate) use values::public_track;
 pub(crate) use values::signature_from_metadata;
 pub(crate) use values::unique_ids as unique_track_ids;
 use values::*;
+pub use vibe::VibeModelMissing;
 pub use values::{AUDIO_EXTENSIONS, FileSignature, file_signature, is_audio, path};
 
 const TAG_VOCABULARY: &str = "tagVocabulary";
@@ -86,12 +88,16 @@ pub struct Library {
     pub db_path: PathBuf,
     analysis_generation: Arc<AtomicU64>,
     energy_cancelled: Arc<AtomicU64>,
+    vibes_cancelled: Arc<AtomicU64>,
+    /// What tracks sound like, decoded.
+    vibes: Arc<vibe::Memory>,
 }
 
 #[derive(Clone, Copy)]
 enum Table {
     Tracks,
     Playlists,
+    CustomVibes,
 }
 
 impl Table {
@@ -99,6 +105,7 @@ impl Table {
         match self {
             Self::Tracks => "tracks",
             Self::Playlists => "playlists",
+            Self::CustomVibes => "custom_vibes",
         }
     }
 
@@ -106,21 +113,24 @@ impl Table {
         match value.as_str() {
             Some("tracks") => Ok(Self::Tracks),
             Some("playlists") => Ok(Self::Playlists),
+            Some("custom_vibes") => Ok(Self::CustomVibes),
             _ => bail!("Invalid table in undo history."),
         }
     }
 }
 
-use Table::{Playlists, Tracks};
+use Table::{CustomVibes, Playlists, Tracks};
 
 impl Library {
     pub fn open(db_path: &Path) -> Result<Self> {
         let db_path = path(&json!(path_string(db_path)?))?;
         fs::create_dir_all(db_path.parent().context("Invalid catalog path.")?)?;
-        let library = Self {
+        let mut library = Self {
             db_path,
             analysis_generation: Arc::default(),
             energy_cancelled: Arc::default(),
+            vibes_cancelled: Arc::default(),
+            vibes: Arc::default(),
         };
         let db = library.connect()?;
         let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -133,9 +143,11 @@ impl Library {
             db.execute_batch(SCHEMA)?;
             db.execute_batch(sets::SCHEMA)?;
             db.execute_batch(energy::SCHEMA)?;
+            db.execute_batch(vibe::SCHEMA)?;
             migrate_energy(db)?;
             Ok(())
         })?;
+        library.vibes = vibe::Memory::of(&db);
         Ok(library)
     }
 
@@ -464,6 +476,7 @@ impl Library {
                 suggest::dispatch(self, action, payload)
             }
             action if energy::ACTIONS.contains(&action) => energy::dispatch(self, action, payload),
+            action if vibe::ACTIONS.contains(&action) => vibe::dispatch(self, action, payload),
             "importFiles" => self.import_files(payload, None),
             "importLibraryData" => self.import_library(payload),
             "importTagsJson" | "previewTagsJson" => {
@@ -565,6 +578,7 @@ fn remove_energy(table: Table, item: &mut Value) -> bool {
             }
             true
         }
+        CustomVibes => false,
     }
 }
 
@@ -657,6 +671,7 @@ fn require(db: &Connection, table: Table, id: &str) -> Result<Value> {
     one(db, table, id)?.context(match table {
         Tracks => "Track no longer exists.",
         Playlists => "Playlist no longer exists.",
+        CustomVibes => "That vibe no longer exists.",
     })
 }
 
@@ -683,11 +698,12 @@ fn save(db: &Connection, table: Table, item: &Value) -> Result<()> {
                 item["path"].as_str().context("Invalid track path.")?,
                 data
             ])?,
-        Playlists => db
-            .prepare_cached(
-                "INSERT INTO playlists (id, data) VALUES (?, ?)
+        Playlists | CustomVibes => db
+            .prepare_cached(&format!(
+                "INSERT INTO {} (id, data) VALUES (?, ?)
              ON CONFLICT(id) DO UPDATE SET data = excluded.data",
-            )?
+                table.name()
+            ))?
             .execute(params![identifier, data])?,
     };
     Ok(())

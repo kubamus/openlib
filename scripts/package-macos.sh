@@ -27,7 +27,8 @@ mkdir -p "$bundle/Contents/Resources/beat-this"
 cp assets/models/beat-this/beat_this.onnx assets/models/beat-this/beat_this_small.onnx \
     assets/models/beat-this/mel_spectrogram.onnx assets/models/beat-this-LICENSE.txt \
     assets/models/beat-this-NOTICE.txt "$bundle/Contents/Resources/beat-this/"
-cp assets/models/drone-v2-LICENSE.txt "$bundle/Contents/Resources/"
+cp assets/models/drone-v2-LICENSE.txt assets/models/vibe-LICENSE.txt assets/models/vibe-NOTICE.txt \
+    "$bundle/Contents/Resources/"
 printf '%s' 'APPL????' > "$bundle/Contents/PkgInfo"
 
 if [ -n "${OPENLIB_ICON:-}" ]; then

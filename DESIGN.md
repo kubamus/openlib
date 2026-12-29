@@ -26,7 +26,7 @@
 
 Everything in the content column starts and ends on `Theme.gutter` (24 px). The window works down to 820 × 620: labels shorten first, then secondary actions move into a menu. A control never disappears without another way to reach it.
 
-Escape closes the front-most thing: a menu or dialog, then the waveform look or library activity, then the options in Matches or, from a slot's matches, back to the slot, then a side panel that lies over the table. After that it clears the search, leaves a tool page, closes preparation, then the side panel's Details, Queue or Set, back to Matches, and last the message at the bottom.
+Escape closes the front-most thing: a menu or dialog, then the waveform look or library activity, then the options in Matches, or from what sounds alike back to the mixes, or from a slot's matches back to the slot, then a side panel that lies over the table. After that it clears the search, leaves a tool page, closes preparation, then the side panel's Details, Queue or Set, back to Matches, and last the message at the bottom.
 
 ## Tokens
 
@@ -64,6 +64,8 @@ Keys sit on a colour wheel in harmonic order, so keys that mix have neighbouring
 | `AnchoredMenu` | `ui/app-menu.slint` | Every menu in the window, built in `src/desktop/actions/menus.rs`. Icons, sections made of space, and rare file commands in a submenu. macOS draws only the menu bar, text-editing menus and the narrow editor's overflow |
 | `TagGrid` | `ui/tag-grid.slint` | Every tag, always in the same place. Switching one changes its colour, never the layout |
 | `EnergyControl` | `ui/energy.slint` | Ten steps under Rating in Track details. The logic is in `src/desktop/actions/energy.rs`, the page that tunes the scale in `src/desktop/workflows/energy.rs` |
+| `VibeGrid` | `ui/vibe-grid.slint` | Seven pairs of opposites and the user's own vibes, always in the same place. One stop, with arrows inside |
+| `VibeDetails`, `VibeFilter`, `VibeMenu`, `VibeSheets` | `ui/vibes.slint` | The lines in Track details, the filter, and the sheets for the model, a new vibe and genres. The logic is in `src/desktop/actions/vibes.rs`, `vibe_maker.rs` and `genres.rs`, the words in `vibe_words.rs`, the page in Settings in `src/desktop/workflows/vibes.rs` |
 | `Preparation` | `ui/preparation.slint` | |
 | `SidePanel` | `ui/side-panel.slint` | |
 | `SetsPage`, `SetPanel` | `ui/sets.slint` | The list of sets, and the Set tab. The logic is in `src/desktop/sets.rs`, its rules in `src/desktop/sets/plan.rs` |
@@ -74,6 +76,7 @@ Keys sit on a colour wheel in harmonic order, so keys that mix have neighbouring
 | `MixLane`, `MixTrack`, `SideSettings` | `ui/transition.slint` | One side of that preview: its wave on the shared time axis with the lane of its words, its track, and its settings |
 | `Stepper` | `ui/transition.slint` | A value between a quiet − and +. One stop, and arrows change it |
 | `Switch`, `TextButton` | `ui/theme.slint` | On or off at the end of a row, and a quiet button whose words line up with what is above them |
+| `VibePopover` | `ui/suggest.slint` | What the third menu in Matches opens: how close to stay in sound, and up to four vibes to go towards, in a `VibeGrid`. It lies beside the panel, so that the list it steers stays in view. Its words are in `src/desktop/suggest/vibes.rs` |
 | `TrackLine` | `ui/suggest.slint` | A track on two lines, title and reason, in Matches and in "Try another…" |
 
 Waveforms are drawn in Rust by one painter, [`src/desktop/wave_image.rs`](src/desktop/wave_image.rs), so the overview, the detail view and the table rows always share a look. The styles are Layers (the whole envelope in the key colour, mids lighter, highs near white), Blend (one colour mixed from the bands), Bars and Outline. Each can be mirrored or stand on the bottom edge. The played part is at full strength, the rest is dimmed.
@@ -85,6 +88,15 @@ Waveforms are drawn in Rust by one painter, [`src/desktop/wave_image.rs`](src/de
 - **The line under the steps says where the value is from** and offers the one thing to do about it. It keeps its height, so nothing below moves.
 - **Estimating is always asked for.** It never runs at import or with Analyze. The form says that estimates can be wrong.
 - **The steps are one stop.** Arrows change the value, Return agrees with the estimate, Delete clears. Space still plays.
+
+## Vibes
+
+- **A vibe is a word, never a number.** It stands between two opposites, and the clear side is white. In between is a place too, and VoiceOver says "Dark and bright: in between".
+- **It is an estimate and looks like one.** The heading says "estimated". Nothing here can be edited.
+- **The two that are often wrong stand apart.** Instrumental and vocal, varied and hypnotic come under "Less reliable" and are never white. In a grid they are the last two rows. The table leaves them out.
+- **Every word keeps its place.** In the filter all that is chosen must hold, and the other side of a pair goes off by itself. The button names two and counts the rest: "Dark + 2".
+- **Nothing is fetched or analyzed by itself.** One sheet says what the model is, how large, and from where, before its one white button. It can be closed while the download runs, and Library activity shows it.
+- **What changes is shown first.** A new vibe lists the tracks that would have it. Genres are a list to check off, each with the tracks it comes from.
 
 ## The Set tab
 
@@ -122,10 +134,12 @@ Waveforms are drawn in Rust by one painter, [`src/desktop/wave_image.rs`](src/de
 ## Matches
 
 - **One tab answers one question: what goes well here?** Without a set it is about the selected track, and follows the selection. With a set open, two segments choose between that and a slot. The slot's "Find match" button, S, the menus and ⌘K open it. It is the panel's first tab, and the one it rests on. While another track is loaded, "Match loaded track" under More goes to that one, until the selection changes.
-- **It explains itself.** A heading says what is matched, one quiet line what is known of it. The two rules are always in view, in full words. Without a track three short lines say how to begin, and a track with neither BPM nor key offers to be analyzed.
+- **It explains itself.** A heading says what is matched, one quiet line what is known of it. The two rules and the vibe are always in view. In a narrow panel their words get shorter, and VoiceOver still says all of them. Without a track three short lines say how to begin, and a track with neither BPM nor key offers to be analyzed.
 - **What must match is on top, everything else is under "More",** in place of the matches, with a number when something there is not as usual. A changed rule or another track asks again after a short pause. The old rows stay until the new ones come, and dim only when that takes longer than 0.3 s.
+- **A vibe steers, it does not leave out.** The third menu, "Any vibe", changes the order: "Darker", "Close in sound", "Darker + 2". A fifth vibe is refused in words. It counts for a slot, a fill and a preset too. "Must-have vibes" under More does leave tracks out, and only then are tracks without an analysis counted. While nothing in the library is analyzed, the menu stays and offers the analysis.
+- **"Find similar" sorts by sound alone,** at any BPM and key, in the same tab: "Sounds like North Pier". It has no rules and leaves those of the mixes as they were. It belongs to the selected track, also with a set open. "Back to mixes" or Escape goes back. Words, never numbers: "sounds close", "somewhat alike", "same recording".
 - **Every row says why it is there,** in words under the title. For a slot between two tracks that is the way in and the way out. Artist and energy are in the tooltip and in what VoiceOver says. It never shows a score or promises a perfect track. A weak mix has a sign and words.
-- **What is left out is counted,** each track once, on the line above the list: "17 tracks fit, 4 left out without BPM or key".
+- **What is left out is counted,** each track once, on the line above the list: "17 tracks fit, 4 left out without BPM or key". "More" is on the same line.
 - **When five tracks or fewer fit, up to three rows loosen a rule** and say how many tracks each adds. The whole row is the button. A rule of the set says "in the whole set" and is one step to undo.
 - **Nothing is added by itself.** A click chooses, Space or a double click plays, "Surprise me" only chooses. Return, the row's plus or the one primary button adds the track to the queue or puts it in the slot, and the button says which. Then the tab goes to the next empty slot and says so. A replaced track keeps it where it is.
 - **What shows is what is used.** Title, neighbours and button all belong to the answer on screen. When the set has changed since, nothing is put in: the tab asks again and says why. A question the library refuses leaves no rows behind, only the reason.
@@ -164,7 +178,7 @@ Only the pointer gets motion: 110 ms for hover and press, 180 ms for menus and b
 - **In a set:** A on a track adds it. In the slots, Return marks the target, ⌥↑ and ⌥↓ move, M moves to Maybe, P pins or unpins, ⌫ removes. In Maybe, Return or M puts a track back.
 - **In the preview of a fill or a new order:** the list is one stop and has the keyboard first. ↑ and ↓ go from slot to slot, Space plays, Return ticks a proposed track. Escape leaves the set as it is.
 - **In an energy curve:** the plot is one stop. ← and → choose a point, ↑ and ↓ change its energy by 0.5, ⌥← and ⌥→ move it in time, A adds one, ⌫ removes it. Its time and energy can also be typed below. In a timeline the arrows go from track to track. Every change is said.
-- **In Matches:** S on a slot opens them, with the keyboard on the first. The tracks are one stop: Space plays, Return adds to the queue or puts in the slot, A adds to the open set, ⇧F10 opens the track's menu. ← and → go to the slot before and after. Escape leaves the options, then goes back to the slot.
+- **In Matches:** S on a slot opens them, with the keyboard on the first. The tracks are one stop: Space plays, Return adds to the queue or puts in the slot, A adds to the open set, ⇧F10 opens the track's menu. ← and → go to the slot before and after. Escape leaves the options, then goes back from what sounds alike to the mixes, or to the slot. In the vibe menu the grid is one stop: the arrows go from word to word, Space chooses, Escape closes.
 - **In a transition preview:** Space plays wherever the keyboard is, and Return presses a button. On "Mix out" and "Mix in" ← and → move the point by a bar, with ⇧ by a beat. In "Try another…" ↑ and ↓ choose, Return puts the track into the preview. Escape leaves the list, then closes the sheet.
 - **VoiceOver reads names in plain words.** A row says its title first, then what helps to choose it. State is said as state (checked, selected, expanded), not only shown as a colour. Decoration and repeated text have no role.
 - **Announce only what changes out of sight:** messages, progress, and the command that ⌘K would choose.
@@ -177,7 +191,7 @@ Only the pointer gets motion: 110 ms for hover and press, 180 ms for menus and b
 - Give a list or group with one stop `accessible-delegate-focus`: the index of the current row among the rows that exist. A `ListView` only builds the rows in view, so use `Focus.row-in-view`, which gives -1 when the row is not among them.
 - Before a window-wide shortcut acts, ask `Focus.typing()`. Bindings use `Focus.in-text`. Do not keep flags for single fields.
 - Replacing a model builds its rows anew, and the keyboard goes with the row it was on. Use `refill` in `src/desktop/workspace.rs`.
-- A new shortcut also goes in `SHORTCUTS` in `src/desktop/actions/commands.rs`. The smoke test presses real keys; its steps are in `src/desktop/actions/keys.rs`, those of energy in `src/desktop/actions/energy_steps.rs`, those of the set builder in `src/desktop/actions/set_steps.rs`, with pins, filling and reordering in `set_plan_steps.rs` beside it, and those of matches in `src/desktop/actions/suggest_steps.rs`.
+- A new shortcut also goes in `SHORTCUTS` in `src/desktop/actions/commands.rs`. The smoke test presses real keys; its steps are in `src/desktop/actions/keys.rs`, those of energy in `src/desktop/actions/energy_steps.rs`, those of vibes in `src/desktop/actions/vibe_steps.rs`, those of the set builder in `src/desktop/actions/set_steps.rs`, with pins, filling and reordering in `set_plan_steps.rs` beside it, and those of matches in `src/desktop/actions/suggest_steps.rs`.
 - Animate `transform-scale-x` and `transform-scale-y`, not `transform-scale`. Otherwise the element disappears.
 - Any "binding loop" message is a bug.
 - Check visual changes in the native renderer. `OPENLIB_DATA_DIR=$(mktemp -d) OPENLIB_SMOKE_SCREENSHOT=/tmp/ui.png cargo run --locked -- --smoke-test` saves a screenshot without touching your library, and `OPENLIB_SMOKE_WIDTH=820` sets the width. `--smoke-test=matches` runs one part.

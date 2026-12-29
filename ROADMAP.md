@@ -136,17 +136,18 @@ This extends the existing phrase pre-alignment and hard-cut preview.
 
 ## Phase 6: Vibe, similarity and groups
 
-- [ ] Choose a local audio model with a suitable licence, download size and speed
-- [ ] Vibe scores: dark/bright, driving/chilled, hard/smooth, vocal/instrumental, organic/electronic, percussive/melodic and hypnotic
+- [x] Choose a local audio model with a suitable licence, download size and speed
+- [x] Vibe scores: dark/bright, driving/chilled, hard/smooth, vocal/instrumental, organic/electronic, percussive/melodic and hypnotic
 - [ ] Optional danceability, popularity and happiness fields; popularity needs outside data
-- [ ] Vibe filters that can be combined
-- [ ] Custom vibes learned from example tracks
-- [ ] Vibe steering in suggestions, such as "more vocal" or "darker", with presets
-- [ ] Cohesion control that keeps suggestions close to the rest of the set
-- [ ] Similar tracks list
-- [ ] Genre suggestions to review
+- [x] Vibe filters that can be combined
+- [x] Custom vibes learned from example tracks
+- [x] Vibe steering in suggestions, such as "more vocal" or "darker", with presets
+- [x] Cohesion control that keeps suggestions close to the rest of the set
+- [x] Similar tracks list
+- [x] Genre suggestions to review
 - [ ] Group sets: unordered pools such as warm-up, mid and closing, each with its own rules
 - [ ] Library map where nearby tracks sound alike, with preview and area selection
+- [ ] Check the vibes by ear on more than one library, above all vocal/instrumental and hypnotic/varied, which are marked as less reliable
 
 ## Phase 7: Cues, beatgrids and library tools
 
@@ -296,5 +297,5 @@ Phases 2 to 6 come first. The assistant should use the same tools as the UI.
 - [ ] **Design direction** for Phase 1.
 - [ ] **Project licence.** The repository has no licence file yet. Choose one that works with Slint, the bundled models and future dependencies.
 - [ ] **Energy method.** Decide how to measure accuracy and what result is good enough to enable it by default.
-- [ ] **Audio models.** Agree limits for download size, memory and analysis time, and which model licences are acceptable.
+- [x] **Audio models.** Vibes use LAION's CLAP for music and speech (Apache-2.0), downloaded once when the user asks: 282 MB, about 300 MB of memory while it runs. Models for non-commercial use only, such as MuQ, MERT and MAEST, were left out.
 - [x] **Key matching.** One definition, used in sets and suggestions, and later in transition previews. Strict is the same key or its relative major or minor. Loose adds one step up or down the wheel in the same mode.

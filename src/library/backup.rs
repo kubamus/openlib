@@ -91,6 +91,8 @@ impl Library {
         let has_plays = has_table(&snapshot, "play_events")?;
         let has_phrases = has_table(&snapshot, "phrase_maps")?;
         let has_energy = has_table(&snapshot, "energy_estimates")?;
+        let has_vibes = has_table(&snapshot, "track_vibes")?;
+        let has_custom_vibes = has_table(&snapshot, "custom_vibes")?;
         let sets = sets::read_backup(&snapshot)?;
 
         let previous_backup = self
@@ -136,6 +138,8 @@ impl Library {
                 energy::copy_snapshot(&snapshot, db)?;
             }
             energy::copy_scale(has_settings.then_some(&*snapshot), db)?;
+            vibe::copy_snapshot(&snapshot, has_vibes, has_custom_vibes, db)?;
+            vibe::copy_scale(has_settings.then_some(&*snapshot), db)?;
             sets::replace(db, &sets)?;
             suggest::copy_presets(has_settings.then_some(&*snapshot), db)?;
             db.execute("DELETE FROM history", [])?;

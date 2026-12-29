@@ -1,0 +1,11 @@
+Vibes use LAION's CLAP model "larger_clap_music_and_speech", licensed under the Apache License 2.0
+(vibe-LICENSE.txt).
+
+https://huggingface.co/laion/larger_clap_music_and_speech
+
+vibe-axes.bin was made for OpenLib from what the model's text encoder says about descriptions of
+sounds. The audio encoder is not part of OpenLib. OpenLib downloads its ONNX conversion, unchanged,
+when the user asks for it:
+
+https://huggingface.co/Xenova/larger_clap_music_and_speech
+Revision e9fd5ac1dbf3280936a7fc3ec8a020453ff184db

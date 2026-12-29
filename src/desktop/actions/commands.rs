@@ -77,6 +77,8 @@ impl Controller {
             add("Save filters as smart playlist…", "Turn the current search and filters into a live smart playlist", "Library", "smartlist rules save filter", "smart-from-filter");
         }
         add("Track columns…", "Show, hide, reorder columns, or toggle compact row density", "Library", "table layout columns density compact", "track-columns");
+        add("Filter by vibe…", "Tracks that sound dark, driving, or like a vibe of yours", "Library", "vibe mood sound dark bright chilled driving hard smooth", "vibe-filter");
+        add("New vibe from examples…", "Teach OpenLib a sound with a few tracks that have it", "Library", "vibe custom own examples similar", "new-vibe");
         if state.catalog.can_undo {
             add("Undo last library edit", "Revert the most recent catalog change (⌘Z)", "Library", "revert undo", "undo");
         }
@@ -137,11 +139,14 @@ impl Controller {
 
         // Track prep & Health
         add("Find matches", "Tracks that go well after the selected one", "Track prep", "mixable tracks suggest suggestions harmonic mixing camelot key bpm compatible", "find-matches");
+        add("Find similar", "Tracks that sound like the selected one, at any BPM and key", "Track prep", "similar sound alike vibe close resembles", "find-similar");
         add("Generate cues from a template…", "Batch-create intro, drop, break, and outro cues or loops", "Track prep", "cue template loops batch markers", "workflow:cues");
         add("Match a set list…", "Paste a tracklist and match it against your library", "Track prep", "setlist tracklist match playlist", "workflow:setlist");
         add("Clean up metadata…", "Run batch text cleanup recipes on titles, artists, genres", "Track prep", "batch recipe cleanup titlecase regex split", "workflow:recipes");
         add("Analyze tracks with missing waveforms", "Compute waveforms, BPM, and keys for unanalyzed tracks", "Library health", "waveform bpm key analysis", "analyze-unanalyzed");
         add("Analyze missing musical keys", "Detect musical keys for tracks without a key", "Library health", "key detection drone myna", "missing-keys");
+        add("Analyze every track without a vibe…", "How your tracks sound: dark or bright, chilled or driving", "Library health", "vibe mood sound listen analysis", "analyze-vibe-all");
+        add("Suggest genres…", "For tracks without one, from tracks of yours that sound alike", "Library health", "genre missing vibe sound similar", "suggest-genres");
         add("Find duplicates", "Compare duplicate tracks by metadata, file content, or audio signature", "Library health", "duplicates fingerprint audio reconcile", "workflow:duplicates");
         add("Relink missing files…", "Locate moved audio files by filename or folder path", "Library health", "relink missing files path", "workflow:relink");
         add("Write audio file tags…", "Write catalog metadata into MP3, FLAC, and M4A ID3/Vorbis tags", "Library health", "id3 vorbis write file tags metadata", "workflow:write-tags");
@@ -156,6 +161,7 @@ impl Controller {
         add("Waveform look…", "Style, shape, and colors of every waveform", "Settings & help", "waveform style colors theme bars outline appearance", "waveform-look");
         add("Key analysis settings…", "Switch between Drone-v2 and KeyMyna key detection engines", "Settings & help", "drone keymyna key engine", "workflow:key");
         add("Tune energy estimates…", "Fit the estimates to tracks you know", "Settings & help", "energy scale reference calibrate", "workflow:energy");
+        add("Vibe settings…", "The model, how it fits your library, and vibes of your own", "Settings & help", "vibe model download scale fit custom", "workflow:vibes");
         add("Match settings…", "Learn from your sets, or start over", "Settings & help", "matches suggestions suggestion learning learn reset", "workflow:suggestions");
         add("Local API settings…", "Enable and inspect the local HTTP API and bearer token", "Settings & help", "http api token curl automation", "workflow:api");
         add("Keyboard shortcuts", "View all keyboard shortcuts", "Settings & help", "hotkeys keybindings help", "shortcuts");
@@ -180,6 +186,7 @@ impl Controller {
             add("Add or remove tags for selected tracks…", "Quickly tag or untag the current selection", "Selected tracks", "tag selection", "tag-selection");
             add("Export selected tracks…", "Export only the selected tracks to a DJ file", "Selected tracks", "export selection", "workflow:export");
             add("Analyze selected tracks…", "Analyze or re-analyze BPM, key, beatgrid, or waveform", "Selected tracks", "analyze reanalyze bpm key", "analyze");
+            add("New vibe from selection…", "Teach OpenLib the sound the selected tracks share", "Selected tracks", "vibe custom own examples similar", "new-vibe-selection");
             add("Play selected tracks next", "Insert selected tracks at the front of Up Next", "Selected tracks", "queue play next", "play-next");
             add("Add selected tracks to playback queue", "Append selected tracks to the Up Next queue", "Selected tracks", "queue append", "queue");
             add("Copy selected track titles", "Copy artist – title list to clipboard", "Selected tracks", "copy clipboard titles", "copy-titles");
@@ -203,6 +210,7 @@ impl Controller {
         // On the selection, or else on the track at the cursor.
         if !state.selected.is_empty() || state.cursor.is_some() {
             add("Estimate energy…", "From rhythm, bass and brightness. Your own values are kept", "Selected tracks", "energy analyze level", "energy-estimate");
+            add("Analyze vibe…", "How they sound: dark or bright, chilled or driving", "Selected tracks", "vibe mood sound listen analysis", "analyze-vibe");
             add("Copy energy to stars or comment…", "So other DJ apps can show it", "Selected tracks", "energy rating export E07", "energy-copy");
             for level in 1..=10 {
                 add(&format!("Set energy to {level}"), "", "Selected tracks", "energy level", &format!("energy:{level}"));

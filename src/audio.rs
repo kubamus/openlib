@@ -12,6 +12,7 @@ mod region;
 mod spectrogram;
 #[cfg(target_os = "macos")]
 mod thumbnail;
+pub(crate) mod vibe;
 
 pub use detail::DetailWave;
 pub use region::{Region, read_region};
@@ -316,12 +317,14 @@ enum DecodePurpose {
     Analyze { sample_seconds: u32 },
     Detail,
     Energy,
+    /// `frames` overrides the length in the header.
+    Vibe { frames: Option<u64> },
 }
 
 impl DecodePurpose {
     fn sample_seconds(self) -> u32 {
         match self {
-            Self::Verify | Self::Detail | Self::Energy => 0,
+            Self::Verify | Self::Detail | Self::Energy | Self::Vibe { .. } => 0,
             Self::Fingerprint => KEY_SAMPLE_SECONDS,
             Self::Phrase => 15 * 60,
             Self::Key => FAST_KEY_SAMPLE_SECONDS,
@@ -337,6 +340,7 @@ struct DecodedAudio {
     waveform: Option<Waveform>,
     detail: Option<detail::DetailBuilder>,
     energy: Option<energy::EnergyBuilder>,
+    vibe: Option<vibe::Collector>,
 }
 
 pub(crate) fn decode_first_audio(path: &Path) -> Result<()> {
@@ -375,9 +379,10 @@ fn decode_while(
             // Energy needs both channels and the treble that the other analyses do without.
             let format = match purpose {
                 DecodePurpose::Energy => compatibility::WIDE,
+                DecodePurpose::Vibe { .. } => ["1", "48000"],
                 _ => compatibility::NARROW,
             };
-            compatibility::convert(path, &wave, seconds, format).with_context(|| {
+            compatibility::convert_while(path, &wave, seconds, format, wanted).with_context(|| {
                 format!("The native decoder does not support this audio format ({error})")
             })?;
             decode_native(&wave, purpose, wanted)
@@ -455,6 +460,7 @@ fn decode_native(
         .default_track(TrackType::Audio)
         .context("The file contains no audio track.")?;
     let track_id = track.id;
+    let header_frames = track.num_frames;
     let params = track
         .codec_params
         .as_ref()
@@ -469,7 +475,19 @@ fn decode_native(
     let mut step = 1usize;
     let mut frame_limit = 0usize;
     let mut sample_limit = 0usize;
-    while let Some(packet) = container.next_packet()? {
+    loop {
+        let packet = match container.next_packet() {
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
+            // A header that promises more than the file holds. A vibe can do with what there is.
+            Err(DecodeError::IoError(error))
+                if matches!(purpose, DecodePurpose::Vibe { .. })
+                    && error.kind() == io::ErrorKind::UnexpectedEof =>
+            {
+                break;
+            }
+            Err(error) => return Err(error.into()),
+        };
         ensure!(wanted(), "Decoding was cancelled.");
         if packet.track_id != track_id {
             continue;
@@ -489,7 +507,8 @@ fn decode_native(
         );
         // The analysis buffers grow with the rate, and a damaged header can claim any.
         ensure!(
-            !matches!(purpose, DecodePurpose::Energy) || rate <= energy::MAX_RATE,
+            !matches!(purpose, DecodePurpose::Energy | DecodePurpose::Vibe { .. })
+                || rate <= energy::MAX_RATE,
             "The audio file claims an impossible sample rate."
         );
         let channels = audio.spec().channels().count();
@@ -513,6 +532,12 @@ fn decode_native(
                     .then(|| detail::DetailBuilder::new(f64::from(source_rate), step)),
                 energy: matches!(purpose, DecodePurpose::Energy)
                     .then(|| energy::EnergyBuilder::new(f64::from(source_rate), channels)),
+                vibe: match purpose {
+                    DecodePurpose::Vibe { frames } => {
+                        Some(vibe::Collector::new(source_rate, frames.or(header_frames)))
+                    }
+                    _ => None,
+                },
             }
         });
         if matches!(purpose, DecodePurpose::Verify) {
@@ -520,7 +545,10 @@ fn decode_native(
         }
         let frames = audio.frames().min(frame_limit - frame_count);
         let start = (step - frame_count % step) % step;
-        if let Some(energy) = result.energy.as_mut() {
+        if let Some(vibe) = result.vibe.as_mut() {
+            audio.copy_to_vec_interleaved(&mut interleaved);
+            vibe.push(&interleaved[..frames * channels], channels);
+        } else if let Some(energy) = result.energy.as_mut() {
             audio.copy_to_vec_interleaved(&mut interleaved);
             energy.push(&interleaved[..frames * channels], channels)?;
         } else if let Some(detail) = result.detail.as_mut() {

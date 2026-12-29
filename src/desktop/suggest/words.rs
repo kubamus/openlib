@@ -139,6 +139,16 @@ pub(super) fn heading(answer: &Value, slots: usize) -> String {
     }
 }
 
+/// What sounds like this track: the heading, what is asked, and how the track is said.
+pub(super) fn like(track: &Value) -> [String; 3] {
+    let [_, _, said] = self::track(track);
+    [
+        format!("Sounds like {}", title(track)),
+        "Any BPM and key, closest first".to_owned(),
+        said,
+    ]
+}
+
 /// "17 tracks fit, 4 left out without BPM or key".
 pub(super) fn count_text(answer: &Value) -> String {
     let fit = match answer["total"].as_u64().unwrap_or_default() as usize {
@@ -146,7 +156,12 @@ pub(super) fn count_text(answer: &Value) -> String {
         1 => "1 track fits".into(),
         total => format!("{} fit", count(total, "track")),
     };
-    let unknown = [("bpm", "BPM"), ("key", "key"), ("energy", "energy")];
+    let unknown = [
+        ("bpm", "BPM"),
+        ("key", "key"),
+        ("energy", "energy"),
+        ("vibe", "vibe"),
+    ];
     let unknown = unknown.into_iter().filter(|(field, _)| {
         answer["unknown"][field]
             .as_u64()
@@ -203,36 +218,95 @@ pub(super) fn note(text: &str) -> &str {
     }
 }
 
-fn capital(text: &str) -> String {
+pub(super) fn capital(text: &str) -> String {
     let mut letters = text.chars();
     let first = letters.next().map(char::to_uppercase);
     first.into_iter().flatten().chain(letters).collect()
 }
 
+/// A reason in words. What tracks sound like is said the same everywhere.
+pub(in crate::desktop) fn reason_text(part: &Value) -> String {
+    match (string(part, "kind"), string(part, "level")) {
+        ("similar", "close") => "sounds close".into(),
+        ("similar", _) => "somewhat alike".into(),
+        ("vibe", _) => {
+            let matched = array(&part["matched"]).iter();
+            let matched: Vec<_> = matched.filter_map(Value::as_str).collect();
+            matched.join(", ")
+        }
+        _ => string(part, "text").to_owned(),
+    }
+}
+
+/// How a track goes with the one that others are to sound like, as it shows and as it is said.
+/// `shared` are vibes that both have.
+fn alike(row: &Value, shared: &[String]) -> [String; 2] {
+    let near = match string(row, "similar") {
+        _ if row["sameRecording"] == true => "same recording",
+        "close" => "sounds close",
+        "some" => "somewhat alike",
+        _ => "sounds different",
+    };
+    let mix = array(&row["reasons"])
+        .iter()
+        .find(|part| part["kind"] == "mix");
+    let mix = mix.map_or("", |mix| string(mix, "text"));
+    let mix = mix.strip_prefix("In ").unwrap_or(mix);
+    let mix: Vec<_> = mix.split(", ").filter(|part| !part.is_empty()).collect();
+    let words = |all: bool| {
+        // BPM and key stand at the end of the row, so only what helps is said of them.
+        let quiet =
+            |part: &str| part == "same tempo" || part == "key clash" || part.ends_with("unknown");
+        let mix = mix.iter().filter(|part| all || !quiet(part));
+        let shared = shared.iter().map(String::as_str);
+        let parts: Vec<_> = std::iter::once(near)
+            .chain(mix.copied())
+            .chain(shared)
+            .collect();
+        capital(&parts.join(", "))
+    };
+    [words(false), words(true)]
+}
+
 /// A row, without its cover. Outside of a set there is only one way in to speak of.
 pub(in crate::desktop) fn row(row: &Value, in_set: bool) -> SuggestRow {
-    let shown = make_row(row, false);
-    let level = row["energyLevel"].as_u64();
-    let estimated = row["energySource"] == "estimate";
     // The energy stands beside the artist, so what shows of the reason leaves it out. Where the
     // track only goes in, "In" says nothing.
     let words = |field: &str, all: bool| {
-        let parts = array(&row[field]).iter();
-        let parts =
-            parts.filter(|part| all || !matches!(string(part, "kind"), "energy" | "noEnergy"));
-        let texts = parts.map(|part| {
-            let text = string(part, "text");
-            match text.strip_prefix("In ") {
-                Some(rest)
-                    if part["kind"] == "mix" && !(in_set && (all || text.contains(" · Out "))) =>
-                {
-                    rest
+        let sound = |part: &Value| matches!(string(part, "kind"), "vibe" | "similar");
+        let (heard, rest): (Vec<_>, Vec<_>) = array(&row[field])
+            .iter()
+            .filter(|part| all || !matches!(string(part, "kind"), "energy" | "noEnergy"))
+            .partition(|part| sound(part));
+        let mut texts: Vec<_> = rest
+            .into_iter()
+            .map(|part| {
+                let text = reason_text(part);
+                match text.strip_prefix("In ") {
+                    Some(rest)
+                        if part["kind"] == "mix"
+                            && !(in_set && (all || text.contains(" · Out "))) =>
+                    {
+                        rest.to_owned()
+                    }
+                    _ if !in_set && part["kind"] == "weakIn" => "Weak mix".to_owned(),
+                    _ => text,
                 }
-                _ if !in_set && part["kind"] == "weakIn" => "Weak mix",
-                _ => text,
+            })
+            .collect();
+        if !heard.is_empty() {
+            let heard: Vec<_> = heard.into_iter().map(reason_text).collect();
+            let heard = heard.join(", ");
+            // How it sounds goes with the BPM and key it follows.
+            match texts.first_mut() {
+                Some(mix) if !mix.contains(" · ") => {
+                    let short = mix.strip_prefix("same tempo, ").filter(|_| !all);
+                    *mix = format!("{}, {heard}", short.unwrap_or(mix));
+                }
+                _ => texts.insert(texts.len().min(1), heard),
             }
-        });
-        texts.collect::<Vec<_>>().join(" · ")
+        }
+        texts.join(" · ")
     };
     let weak = array(&row["warnings"])
         .iter()
@@ -242,6 +316,19 @@ pub(in crate::desktop) fn row(row: &Value, in_set: bool) -> SuggestRow {
         let parts = parts.filter(|part| !part.is_empty()).collect::<Vec<_>>();
         capital(&parts.join(" · "))
     };
+    line(row, [reason(false), reason(true)], weak)
+}
+
+/// The same for a track that sounds like the one that is matched, at any BPM and key.
+pub(super) fn similar_row(row: &Value, shared: &[String]) -> SuggestRow {
+    line(row, alike(row, shared), false)
+}
+
+/// `reason` is what shows of it, then all of it.
+fn line(row: &Value, [reason, whole]: [String; 2], weak: bool) -> SuggestRow {
+    let shown = make_row(row, false);
+    let level = row["energyLevel"].as_u64();
+    let estimated = row["energySource"] == "estimate";
     let energy = level.map(|level| format!("energy {}{level}", if estimated { "~" } else { "" }));
     let detail = [Some(shown.artist.to_string()), energy]
         .into_iter()
@@ -267,8 +354,8 @@ pub(in crate::desktop) fn row(row: &Value, in_set: bool) -> SuggestRow {
         1 => Some("1 star".to_owned()),
         stars => Some(format!("{stars} stars")),
     });
-    said.extend(Some(reason(true)).filter(|reason| !reason.is_empty()));
-    let tip = [shown.title.to_string(), detail.join(" · "), reason(false)];
+    said.extend(Some(whole).filter(|reason| !reason.is_empty()));
+    let tip = [shown.title.to_string(), detail.join(" · "), reason.clone()];
     let tip: Vec<_> = tip.into_iter().filter(|line| !line.is_empty()).collect();
     SuggestRow {
         id: string(row, "trackId").into(),
@@ -276,7 +363,7 @@ pub(in crate::desktop) fn row(row: &Value, in_set: bool) -> SuggestRow {
         tip: tip.join("\n").into(),
         bpm: shown.bpm,
         key: shown.key,
-        reason: reason(false).into(),
+        reason: reason.into(),
         weak,
         spoken: said.join(", ").into(),
         ..Default::default()
@@ -432,9 +519,91 @@ pub(super) fn without_rows(mut answer: Value) -> (Value, Vec<Value>) {
     (answer, rows)
 }
 
+/// An answer about what sounds alike, from the row at `offset` on. Tracks that were never
+/// listened to come last, and nothing can be said about them.
+pub(super) fn only_heard(mut answer: Value, offset: usize) -> Value {
+    let rows = answer["rows"].as_array_mut();
+    let kept = rows.and_then(|rows| {
+        let before = rows.len();
+        rows.retain(|row| !row["similar"].is_null());
+        (rows.len() < before).then_some(rows.len())
+    });
+    if let Some(kept) = kept {
+        answer["total"] = json!(offset + kept);
+    }
+    answer
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_it_sounds_follows_bpm_and_key() {
+        let sound = [
+            json!({"kind": "vibe", "text": "sounds dark, Warehouse", "matched": ["dark", "Warehouse"]}),
+            json!({"kind": "similar", "text": "sounds very similar", "level": "close"}),
+        ];
+        let shown = |mix: &str, in_set| {
+            let mut reasons = vec![
+                json!({"kind": "mix", "text": mix}),
+                json!({"kind": "genre", "text": "Disco"}),
+            ];
+            reasons.extend(sound.clone());
+            row(
+                &json!({"title": "River Glow", "reasons": reasons, "warnings": []}),
+                in_set,
+            )
+        };
+        let track = shown("In same tempo, same key", false);
+        assert_eq!(
+            track.reason,
+            "Same key, dark, Warehouse, sounds close · Disco"
+        );
+        assert!(
+            track
+                .spoken
+                .ends_with("Same tempo, same key, dark, Warehouse, sounds close · Disco")
+        );
+        assert_eq!(
+            shown("In key up · Out key down", true).reason,
+            "In key up · Out key down · dark, Warehouse, sounds close · Disco"
+        );
+    }
+
+    #[test]
+    fn what_sounds_alike_says_so_first() {
+        let shown = |mix: &str, similar: &str, same: bool, shared: &[&str]| {
+            let shared: Vec<_> = shared.iter().map(|vibe| (*vibe).to_owned()).collect();
+            let row = json!({
+                "title": "River Glow", "similar": similar, "sameRecording": same,
+                "reasons": [{"kind": "mix", "text": mix}],
+                "warnings": [{"kind": "weakIn", "text": "Weak mix in"}],
+            });
+            similar_row(&row, &shared)
+        };
+        let far = shown("In +20 BPM, key clash", "close", false, &[]);
+        assert_eq!(far.reason, "Sounds close, +20 BPM");
+        assert!(!far.weak && far.spoken.ends_with("+20 BPM, key clash"));
+        assert_eq!(
+            shown("In same tempo, same key", "some", false, &["dark"]).reason,
+            "Somewhat alike, same key, dark"
+        );
+        assert_eq!(
+            shown("In same tempo, same key", "close", true, &[]).reason,
+            "Same recording, same key"
+        );
+        assert_eq!(shown("", "far", false, &[]).reason, "Sounds different");
+    }
+
+    #[test]
+    fn tracks_nobody_listened_to_are_not_alike() {
+        let rows = json!([{"similar": "close"}, {"similar": "far"}, {"similar": null}]);
+        let cut = only_heard(json!({"rows": rows, "total": 90}), 60);
+        assert_eq!((array(&cut["rows"]).len(), &cut["total"]), (2, &json!(62)));
+        let whole = only_heard(json!({"rows": [{"similar": "far"}], "total": 90}), 0);
+        assert_eq!(whole["total"], 90);
+    }
 
     fn track(title: &str, bpm: Value, key: Value) -> Value {
         json!({"title": title, "bpm": bpm, "key": key, "inLibrary": true})
@@ -508,6 +677,12 @@ mod tests {
         assert_eq!(
             left(3, 2, 1),
             "17 tracks fit, 4 left out without BPM, key or energy"
+        );
+
+        let vibe = json!({"total": 1, "leftOut": 3, "unknown": {"bpm": 1, "vibe": 2}});
+        assert_eq!(
+            count_text(&vibe),
+            "1 track fits, 3 left out without BPM or vibe"
         );
 
         let empty = json!({"slotId": "a", "slot": 4, "current": null});

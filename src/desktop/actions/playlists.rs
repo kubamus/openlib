@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use slint::Model;
 
 use super::{
-    Controller, Filters, Form, FormKind, array, choice_field, fold, manual, number, options, shown,
-    string, text_field,
+    Controller, EditorField, Filters, Form, FormKind, OwnVibe, array, choice_field, fold, manual,
+    number, options, shown, string, text_field, vibe_words,
 };
 
 impl Controller {
@@ -115,7 +115,7 @@ impl Controller {
             ),
         ];
         for rule in rules {
-            append_rule(&mut form, &rule);
+            append_rule(&mut form, &rule, &state.catalog.vibes);
         }
         form.actions = options(&["Add smart rule", "Remove last rule"]);
         drop(state);
@@ -516,7 +516,7 @@ impl Controller {
         });
         let rules = (5..form.fields.len())
             .step_by(3)
-            .map(|index| parse_rule(form, index))
+            .map(|index| parse_rule(form, index, &state.catalog.vibes))
             .collect::<Result<Vec<_>>>();
         let rules = if kind == "Smart playlist" {
             let rules = rules?;
@@ -618,6 +618,7 @@ const RULE_FIELDS: &[(&str, &str)] = &[
     ("BPM", "bpm"),
     ("Rating", "rating"),
     ("Energy", "energyLevel"),
+    ("Vibe", "vibes"),
     ("Track search", "trackSearch"),
     ("Preparation", "prepStatus"),
     ("Collection", "collection"),
@@ -639,8 +640,23 @@ const RULE_OPERATORS: &[(&str, &str)] = &[
     ("Has a value", "notEmpty"),
 ];
 
+/// A track has a vibe or it does not.
+const VIBE_OPERATORS: &[(&str, &str)] = &[
+    ("Is", "is"),
+    ("Is not", "isNot"),
+    ("Is empty", "empty"),
+    ("Has a value", "notEmpty"),
+];
+
+fn operators_of(field: &str) -> &'static [(&'static str, &'static str)] {
+    if field == "Vibe" { VIBE_OPERATORS } else { RULE_OPERATORS }
+}
+
 /// Energy is compared as a number only.
 fn operators(field: &str) -> Vec<String> {
+    if field == "Vibe" {
+        return VIBE_OPERATORS.iter().map(|(name, _)| (*name).to_owned()).collect();
+    }
     RULE_OPERATORS
         .iter()
         .filter(|(_, id)| {
@@ -651,29 +667,60 @@ fn operators(field: &str) -> Vec<String> {
         .collect()
 }
 
-/// After another field is chosen for a rule, offers what it can be compared with.
-pub(super) fn offer_operators(form: &mut Form, index: usize) -> Option<usize> {
-    let chosen = index.checked_sub(5).filter(|rule| rule % 3 == 0)?;
-    let choices = operators(form.value(chosen + 5));
-    let old = form.fields.get(index + 1)?;
-    if old.options.row_count() == choices.len() {
-        return None;
+/// What a rule compares with. A vibe is chosen by its name, everything else is typed.
+fn value_field(field: &str, value: &str, own: &[OwnVibe]) -> EditorField {
+    if field != "Vibe" {
+        return text_field(
+            "Value",
+            value,
+            "For ranges, enter two numbers separated by a comma",
+        );
     }
-    let kept = choices.iter().find(|choice| old.value == **choice);
-    let choice = kept.map_or("At least", String::as_str).to_owned();
-    form.fields[index + 1] = choice_field("Operator", &choice, choices);
-    Some(index + 1)
+    let mut choices = vibe_words::choices(own);
+    if !value.is_empty() && !choices.iter().any(|choice| choice.0 == value) {
+        choices.push((value.to_owned(), vibe_words::DELETED.to_owned()));
+    }
+    let chosen = choices.iter().find(|choice| choice.0 == value).unwrap_or(&choices[0]);
+    let name = chosen.1.clone();
+    choice_field("Value", &name, choices.into_iter().map(|choice| choice.1).collect())
 }
 
-pub(super) fn append_rule(form: &mut Form, rule: &Value) {
+/// After another field is chosen for a rule, offers what it can be compared with. The two fields
+/// after it changed if this is true.
+pub(super) fn offer_operators(form: &mut Form, index: usize, own: &[OwnVibe]) -> bool {
+    let Some(chosen) = index.checked_sub(5).filter(|rule| rule % 3 == 0) else {
+        return false;
+    };
+    let field = form.value(chosen + 5).to_owned();
+    let choices = operators(&field);
+    let (Some(old), Some(value)) = (form.fields.get(index + 1), form.fields.get(index + 2)) else {
+        return false;
+    };
+    let by_name = field == "Vibe";
+    if old.options.row_count() == choices.len() && by_name == (value.options.row_count() > 0) {
+        return false;
+    }
+    let kept = choices.iter().find(|choice| old.value == **choice);
+    let first = if field == "Energy" { "At least" } else { choices[0].as_str() };
+    let choice = kept.map_or(first, String::as_str).to_owned();
+    if by_name != (value.options.row_count() > 0) {
+        form.fields[index + 2] = value_field(&field, "", own);
+    }
+    form.fields[index + 1] = choice_field("Operator", &choice, choices);
+    true
+}
+
+pub(super) fn append_rule(form: &mut Form, rule: &Value, own: &[OwnVibe]) {
     let field = RULE_FIELDS
         .iter()
         .find(|(_, id)| rule["field"] == *id)
         .map_or("Artist", |(name, _)| *name);
-    let operator = RULE_OPERATORS
+    // For a vibe the library takes "contains" and "is" alike.
+    let first = operators_of(field)[0].0;
+    let operator = operators_of(field)
         .iter()
         .find(|(_, id)| rule["operator"] == *id)
-        .map_or("Contains", |(name, _)| *name);
+        .map_or(first, |(name, _)| *name);
     let mut fields = RULE_FIELDS
         .iter()
         .map(|(name, _)| (*name).to_owned())
@@ -701,20 +748,16 @@ pub(super) fn append_rule(form: &mut Form, rule: &Value) {
             operator,
             operators(field),
         ),
-        text_field(
-            "Value",
-            &value,
-            "For ranges, enter two numbers separated by a comma",
-        ),
+        value_field(field, &value, own),
     ]);
 }
 
-fn parse_rule(form: &Form, index: usize) -> Result<Value> {
+fn parse_rule(form: &Form, index: usize, own: &[OwnVibe]) -> Result<Value> {
     let field = RULE_FIELDS
         .iter()
         .find(|(name, _)| *name == form.value(index))
         .map_or(form.value(index), |(_, id)| *id);
-    let operator = RULE_OPERATORS
+    let operator = operators_of(form.value(index))
         .iter()
         .find(|(name, _)| *name == form.value(index + 1))
         .map_or("contains", |(_, id)| *id);
@@ -731,6 +774,11 @@ fn parse_rule(form: &Form, index: usize) -> Result<Value> {
             );
             ensure!(low <= high, "Enter the lower range bound first.");
             json!([low, high])
+        }
+        _ if field == "vibes" => {
+            let choices = vibe_words::choices(own);
+            let chosen = choices.iter().find(|choice| choice.1 == value);
+            json!(chosen.context("Choose a vibe for each smart rule. One of them was deleted.")?.0)
         }
         _ => {
             ensure!(!value.is_empty(), "Enter a value for each smart rule.");
@@ -773,6 +821,9 @@ fn rules_from_filters(filters: &Filters, query: &str, view: &str) -> Vec<Value> 
         .filter(|tag| !tag.is_empty())
     {
         rules.push(json!({"field":"tags", "operator":"is", "value":tag}));
+    }
+    for vibe in &filters.vibes {
+        rules.push(json!({"field":"vibes", "operator":"is", "value":vibe}));
     }
     if !filters.missing.is_empty() {
         rules.push(json!({"field":filters.missing, "operator":"empty", "value":""}));
@@ -818,5 +869,50 @@ mod tests {
             rules_from_filters(&missing, "", "library"),
             [json!({"field": "energyLevel", "operator": "empty", "value": ""})]
         );
+    }
+
+    fn form() -> Form {
+        let mut form = Form::new(FormKind::Report, "", "", "");
+        form.fields = vec![EditorField::default(); 5];
+        form
+    }
+
+    #[test]
+    fn a_vibe_rule_is_chosen_by_name_and_keeps_its_id() {
+        let own = [("custom:1".to_owned(), "Warehouse".to_owned())];
+        for rule in [
+            json!({"field": "vibes", "operator": "is", "value": "driving"}),
+            json!({"field": "vibes", "operator": "isNot", "value": "custom:1"}),
+            json!({"field": "vibes", "operator": "empty", "value": ""}),
+        ] {
+            let mut form = form();
+            append_rule(&mut form, &rule, &own);
+            assert_eq!(form.fields[7].options.row_count(), 15);
+            assert_eq!(parse_rule(&form, 5, &own).unwrap(), rule);
+        }
+        let filters = Filters { vibes: vec!["custom:1".into()], ..Default::default() };
+        let rules = rules_from_filters(&filters, "", "library");
+        assert_eq!(rules, [json!({"field": "vibes", "operator": "is", "value": "custom:1"})]);
+        // The vibe is gone: the rule says so, and cannot be saved like that.
+        let mut form = form();
+        append_rule(&mut form, &rules[0], &[]);
+        assert_eq!(form.value(7), vibe_words::DELETED);
+        assert!(parse_rule(&form, 5, &[]).is_err());
+    }
+
+    #[test]
+    fn choosing_the_field_changes_what_it_is_compared_with() {
+        let mut form = form();
+        append_rule(&mut form, &json!({"field": "artist", "operator": "contains", "value": "Mere"}), &[]);
+        let mut choose = |field: &str| {
+            super::super::set_choice(&mut form.fields[5], field);
+            let changed = offer_operators(&mut form, 5, &[]);
+            (changed, form.value(6).to_owned(), form.value(7).to_owned())
+        };
+        assert_eq!(choose("Title"), (false, "Contains".into(), "Mere".into()));
+        assert_eq!(choose("Vibe"), (true, "Is".into(), "Dark".into()));
+        assert_eq!(choose("Energy"), (true, "At least".into(), "".into()));
+        assert_eq!(choose("Vibe"), (true, "Is".into(), "Dark".into()));
+        assert_eq!(choose("Genre"), (true, "Contains".into(), "".into()));
     }
 }

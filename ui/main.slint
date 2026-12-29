@@ -20,7 +20,8 @@ import { SpectrogramState, SpectrogramOverlay, SpectrogramTick } from "spectrogr
 import { Curves, CurveSheet } from "curve.slint";
 import { SetPlan, SetPlanSheet } from "set-plan.slint";
 import { Transition, TransitionSheet } from "transition.slint";
-import { Suggest } from "suggest.slint";
+import { Suggest, VibePopover } from "suggest.slint";
+import { Vibes, VibeFilter, VibeMenu, VibeDownload, VibeSheets } from "vibes.slint";
 
 export { Theme } from "tokens.slint";
 export { Focus } from "focus.slint";
@@ -29,6 +30,8 @@ export { Workspace, TrackRow, NavigationRow, EditorField, MarkerRow, CommandItem
 export { TableLayout, TrackColumn, ColumnOption } from "table-layout.slint";
 export { Deck, WavePalette, CueMark, CuePad, DeckPhrase, DeckSection, QueueTrack, WaveBin, BeatSegment, GridLabel, RulerTick } from "deck.slint";
 export { Energy } from "energy.slint";
+export { VibeCell } from "vibe-grid.slint";
+export { Vibes, VibeLine, VibeRow } from "vibes.slint";
 export { Workflows, WorkflowField, WorkflowMarker, WorkflowRow, WorkflowAction } from "workflows.slint";
 export { WorkflowPhraseMark } from "phrase-timeline.slint";
 export { SpectrogramState, SpectrogramTick } from "spectrogram.slint";
@@ -102,6 +105,8 @@ component ActivityPopover inherits Sheet {
                 font-size: 12px;
                 accessible-live-region: polite;
             }
+
+            if Vibes.downloading : VibeDownload {}
 
             // Visual progress bar when manual analysis is running
             if Workspace.manual-analysis : VerticalLayout {
@@ -272,7 +277,7 @@ export component MainWindow inherits Window {
     private property <bool> notice-over-panel: root.matches-shown && !root.docks;
     private property <bool> editor-open: Workspace.form-title != "";
     private property <bool> about-open;
-    private property <bool> modal-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Curves.open || SetPlan.open || Transition.open || Workspace.menu-open;
+    private property <bool> modal-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Curves.open || SetPlan.open || Transition.open || Vibes.dialog != "" || Workspace.menu-open || Suggest.vibe-open;
     private property <bool> can-run-menu: !root.modal-open && !Workspace.busy;
     // A panel over the table has its own buttons where the bar would be.
     private property <bool> multi-bar-open: !root.tools-open && (!root.panel-shown || root.docks) && (Workspace.selection-count > 1 || Workspace.hidden-selection-count > 0);
@@ -291,7 +296,7 @@ export component MainWindow inherits Window {
     }
 
     // A dialog that keeps the keyboard to itself.
-    private property <bool> dialog-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Curves.open || SetPlan.open || Transition.open;
+    private property <bool> dialog-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Curves.open || SetPlan.open || Transition.open || Vibes.dialog != "";
     private property <bool> has-rows: Workspace.tracks.length > 0;
     // The table takes over from an empty view, and hands over to one.
     changed has-rows => {
@@ -300,8 +305,14 @@ export component MainWindow inherits Window {
     }
     private property <bool> look-open: Deck.look-open;
     changed look-open => { if (!root.look-open) { Focus.settle(); } }
+    private property <bool> vibe-open: Suggest.vibe-open;
+    changed vibe-open => { if (!root.vibe-open && !root.dialog-open) { Focus.settle(); } }
     private property <bool> activity-open: Workspace.activity-open;
     changed activity-open => { if (!root.activity-open) { Focus.settle(); } }
+
+    private property <bool> vibe-menu-open: Vibes.menu-open;
+    changed filter-row => { if (!root.filter-row) { Vibes.menu-open = false; } }
+    changed vibe-menu-open => { if (!root.vibe-menu-open && !root.dialog-open) { Focus.settle(); } }
 
     public function reset-table() { table.reset-scroll(); }
     // Where the keyboard goes when nothing better is known: always somewhere that shows.
@@ -317,7 +328,7 @@ export component MainWindow inherits Window {
     }
 
     public function forget-openers() {
-        if (!root.modal-open && !Deck.look-open && !Workspace.activity-open) { Focus.forget(); }
+        if (!root.modal-open && !Deck.look-open && !Workspace.activity-open && !Vibes.menu-open) { Focus.forget(); }
     }
 
     // F6 goes around: sidebar, stage, preparation, filters, table or page, side panel.
@@ -342,7 +353,7 @@ export component MainWindow inherits Window {
     }
     public function reveal-cursor() { table.reveal-cursor(); }
     public function file-drop-enabled() -> bool {
-        return !Workflows.open && !root.editor-open && !root.about-open && !TableLayout.editor-open && !SpectrogramState.open && !Curves.open && !SetPlan.open && !Transition.open && !Workspace.menu-open && !Workspace.busy;
+        return !Workflows.open && !root.editor-open && !root.about-open && !TableLayout.editor-open && !SpectrogramState.open && !Curves.open && !SetPlan.open && !Transition.open && Vibes.dialog == "" && !Workspace.menu-open && !Workspace.busy;
     }
     public function file-drop-destination(x: float, y: float) -> string {
         if (!root.file-drop-enabled()) { return ""; }
@@ -419,9 +430,12 @@ export component MainWindow inherits Window {
             MenuSeparator {}
             MenuItem { title: "Analyze Selected Tracks…"; enabled: root.can-run-menu; activated => { Workspace.command("analyze"); } }
             MenuItem { title: "Estimate Energy…"; enabled: root.can-run-menu && (Workspace.selection-count > 0 || Workspace.cursor-index >= 0); activated => { Workspace.command("energy-estimate"); } }
+            MenuItem { title: "Analyze Vibe…"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("analyze-vibe"); } }
+            MenuItem { title: "New Vibe from Selection…"; enabled: root.can-run-menu && Workspace.selection-count > 0; activated => { Workspace.command("new-vibe-selection"); } }
             MenuItem { title: "Toggle Phrase Analysis for New Imports"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("toggle-phrase-background"); } }
             MenuItem { title: "Analyze Missing Keys"; enabled: root.can-run-menu; activated => { Workspace.command("missing-keys"); } }
             MenuItem { title: "Find Matches"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("find-matches"); } }
+            MenuItem { title: "Find Similar"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("find-similar"); } }
             MenuItem { title: "Phrase Prep…"; enabled: root.can-run-menu && Workspace.cursor-index >= 0; activated => { Workspace.command("workflow:phrases"); } }
             MenuItem { title: "View Track Spectrogram"; enabled: root.can-run-menu; activated => { Workspace.command("spectrogram"); } }
             MenuSeparator {}
@@ -444,7 +458,7 @@ export component MainWindow inherits Window {
             MenuItem { title: "Forward"; enabled: root.can-run-menu && Workspace.can-go-forward && !root.tools-open; activated => { Workspace.go-forward(); } }
             MenuSeparator {}
             MenuItem { title: "Search Library"; shortcut: @keys(Control + F); enabled: root.can-run-menu && !root.tools-open; activated => { root.find(); } }
-            MenuItem { title: "Commands…"; shortcut: @keys(Control + K); enabled: !TableLayout.editor-open && !root.about-open && !SpectrogramState.open && !Curves.open && !SetPlan.open && !Transition.open && (!root.editor-open || Workspace.command-mode) && !Workspace.busy; activated => { Workspace.close-menu(); Workspace.command("commands"); } }
+            MenuItem { title: "Commands…"; shortcut: @keys(Control + K); enabled: !TableLayout.editor-open && !root.about-open && !SpectrogramState.open && !Curves.open && !SetPlan.open && !Transition.open && Vibes.dialog == "" && (!root.editor-open || Workspace.command-mode) && !Workspace.busy; activated => { Workspace.close-menu(); Suggest.vibe-open = false; Workspace.command("commands"); } }
             MenuItem { title: "Waveform Look…"; enabled: root.can-run-menu; activated => { Workspace.command("waveform-look"); } }
             MenuItem { title: "Track Columns…"; enabled: root.can-run-menu; activated => { Workspace.command("track-columns"); } }
             MenuItem { title: root.matches-shown ? "Hide Matches" : "Show Matches"; enabled: root.can-run-menu && !Workflows.busy; activated => { if (root.matches-shown) { root.toggle-panel(); } else { Workspace.command("panel:matches"); } } }
@@ -491,11 +505,13 @@ export component MainWindow inherits Window {
                 if (!root.modal-open) { root.change-region(!event.modifiers.shift); }
                 return accept;
             }
+            if (event.text == Key.Escape && Suggest.vibe-open) { Suggest.vibe-open = false; return accept; }
             if (event.text == Key.Escape && Workspace.menu-open) { Workspace.close-menu(); return accept; }
             if (event.text == Key.Escape && SpectrogramState.open) { SpectrogramState.close(); return accept; }
             if (event.text == Key.Escape && Curves.open) { Curves.cancel(); return accept; }
             if (event.text == Key.Escape && SetPlan.open) { SetPlan.cancel(); return accept; }
             if (event.text == Key.Escape && Transition.open) { Transition.escape(); return accept; }
+            if (event.text == Key.Escape && Vibes.dialog != "") { Vibes.close(); return accept; }
             if (event.text == Key.Escape && TableLayout.editor-open) { TableLayout.cancel-editor(); return accept; }
             if (event.text == Key.Escape && root.about-open) { root.close-about(); return accept; }
             if (event.text == Key.Escape && root.editor-open) {
@@ -503,6 +519,7 @@ export component MainWindow inherits Window {
                 return accept;
             }
             if (event.text == Key.Escape && Deck.look-open) { Deck.look-open = false; return accept; }
+            if (event.text == Key.Escape && Vibes.menu-open) { Vibes.menu-open = false; return accept; }
             if (event.text == Key.Escape && Workspace.activity-open) { Workspace.activity-open = false; return accept; }
             if (event.text == Key.Escape && root.matches-shown && Suggest.escape(root.region-at() == 5)) { return accept; }
             if (event.text == Key.Escape && root.panel-shown && !root.panel-docked) { Workspace.command("panel:dismiss"); return accept; }
@@ -690,10 +707,10 @@ export component MainWindow inherits Window {
                         private property <bool> tight: self.width < 960px;
                         // Active filters show their value; together they get what the rest of the row leaves.
                         private property <int> chosen: (Workspace.bpm-index > 0 ? 1 : 0) + (Workspace.genre-index > 0 ? 1 : 0) +
-                            (Workspace.tag-index > 0 ? 1 : 0) + (Workspace.prep-index > 0 ? 1 : 0);
+                            (Workspace.tag-index > 0 ? 1 : 0) + (Vibes.chosen != "" ? 1 : 0) + (Workspace.prep-index > 0 ? 1 : 0);
                         private property <length> chip-limit: clamp(
                             (self.width - (self.width >= 1500px ? 960px : 790px) - (self.width >= 1300px && Workspace.prep-index <= 0 ? 120px : 0px)
-                                - max(0, 3 - self.chosen) * 86px) / max(1, self.chosen) - 6px, 84px, 170px);
+                                - max(0, (self.width >= 1040px ? 4 : 3) - (Workspace.tag-options.length > 1 ? 0 : 1) - self.chosen) * 86px) / max(1, self.chosen) - 6px, 84px, 170px);
                         private property <length> search-width: clamp(self.width - 48px - find-tools.preferred-width - 6px - view-tools.preferred-width - 16px, 130px, 264px);
                         search := TextField {
                             x: Theme.gutter; y: 10px;
@@ -771,6 +788,10 @@ export component MainWindow inherits Window {
                                 current-index: Workspace.tag-index;
                                 active: Workspace.tag-index > 0;
                                 chosen(index, value) => { Workspace.set-quick-filter("tag", value); }
+                            }
+                            if filters.width >= 1040px || (Vibes.chosen != "" && !filters.tight) : VibeFilter {
+                                // Room for two words. The search field gives way.
+                                fit-limit: max(filters.chip-limit, 134px);
                             }
                             if filters.width >= 1300px || (Workspace.prep-index > 0 && filters.width >= 1100px) : Select {
                                 accessible-label: "Filter by preparation status";
@@ -1142,6 +1163,18 @@ export component MainWindow inherits Window {
             }
         }
 
+        if Vibes.menu-open && root.filter-row : Rectangle {
+            TouchArea { clicked => { Vibes.menu-open = false; } }
+            Arrive {
+                from: -6px;
+                VibeMenu {
+                    x: clamp(Vibes.anchor-x, root.sidebar-width + 12px, parent.width - self.width - 12px);
+                    y: below.y + filters.y + 46px;
+                    room: root.height - self.y - 12px;
+                }
+            }
+        }
+
         if Deck.look-open : Arrive {
             WaveLook {
                 x: max(12px, parent.width - self.width - 20px);
@@ -1215,6 +1248,11 @@ export component MainWindow inherits Window {
             }
         }
 
+        if Suggest.vibe-open : VibePopover {
+            viewport-width: root.width;
+            viewport-height: root.height;
+        }
+
         if Workspace.menu-open : AppMenu {
             viewport-width: root.width;
             viewport-height: root.height;
@@ -1250,6 +1288,7 @@ export component MainWindow inherits Window {
         if Curves.open : CurveSheet {}
         if SetPlan.open : SetPlanSheet {}
         if Transition.open : TransitionSheet {}
+        if Vibes.dialog != "" : VibeSheets {}
         Rectangle {
             visible: root.about-open;
             background: Theme.scrim;

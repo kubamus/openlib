@@ -53,15 +53,25 @@ struct Row {
     raw: Option<f64>,
 }
 
+/// Whether something measured for a track is of its file. Size and time decide: the other parts
+/// of a signature change when a drive is mounted again, and the path when the track is relinked
+/// to the file it had. A file that is away keeps what it has.
+pub(super) fn same_file(
+    (stored_path, stored): (&str, Option<FileSignature>),
+    path: &str,
+    signature: Option<FileSignature>,
+) -> bool {
+    stored.is_some_and(|stored| match signature {
+        Some(current) => current[2..4] == stored[2..4],
+        None => path == stored_path,
+    })
+}
+
 impl Row {
-    /// Whether the estimate is of this file. Size and time decide: the other parts of a
-    /// signature change when a drive is mounted again. A file that is away keeps its estimate.
+    /// Whether the estimate is of this file.
     fn describes(&self, path: &str, signature: Option<FileSignature>) -> bool {
         self.extractor == estimator::EXTRACTOR
-            && self.path == path
-            && self
-                .signature
-                .is_some_and(|stored| signature.is_none_or(|current| current[2..4] == stored[2..4]))
+            && same_file((&self.path, self.signature), path, signature)
     }
 }
 
@@ -80,7 +90,7 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Row)> {
     ))
 }
 
-fn decode_signature(bytes: &[u8]) -> Option<FileSignature> {
+pub(super) fn decode_signature(bytes: &[u8]) -> Option<FileSignature> {
     let (fields, []) = bytes.as_chunks::<8>() else {
         return None;
     };
@@ -282,10 +292,11 @@ impl Scale {
     }
 }
 
-/// Resolves energy for tracks read in bulk.
+/// Resolves energy and vibes for tracks read in bulk.
 pub(super) struct Reader {
     scale: Scale,
     rows: HashMap<String, Row>,
+    pub(super) vibes: Arc<vibe::Known>,
 }
 
 impl Reader {
@@ -294,6 +305,7 @@ impl Reader {
         Ok(Self {
             scale: Scale::load(db)?,
             rows: query.query_map([], row)?.collect::<rusqlite::Result<_>>()?,
+            vibes: vibe::known(db)?,
         })
     }
 
@@ -310,10 +322,12 @@ impl Reader {
         Ok(Self {
             scale: Scale::load(db)?,
             rows,
+            vibes: vibe::known(db)?,
         })
     }
 
-    /// `public_track` with energy, for the one look at the file that `missing` takes anyway.
+    /// `public_track` with energy and vibes, for the one look at the file that `missing` takes
+    /// anyway.
     pub(super) fn public(&self, mut track: Value) -> Value {
         let signature = track["path"]
             .as_str()
@@ -321,9 +335,11 @@ impl Reader {
             .filter(|path| path.is_absolute())
             .and_then(media_file_signature);
         track["missing"] = json!(signature.is_none());
+        self.vibes.publish(&mut track, signature);
         let row = track["id"].as_str().and_then(|id| self.rows.get(id));
-        let current = row
-            .is_some_and(|row| row.describes(track["path"].as_str().unwrap_or_default(), signature));
+        let current = row.is_some_and(|row| {
+            row.describes(track["path"].as_str().unwrap_or_default(), signature)
+        });
         let estimate = row
             .filter(|_| current)
             .and_then(|row| row.raw)
@@ -414,12 +430,17 @@ pub(super) fn levels<'a>(
     Ok(levels)
 }
 
-/// Lets an estimate follow a file that OpenLib itself moved.
+/// What is measured from the audio, and is still true when OpenLib moves or tags the file.
+const MEASURED: [&str; 2] = ["energy_estimates", "track_vibes"];
+
+/// Lets an estimate and an analysis follow a file that OpenLib itself moved.
 pub(super) fn moved(db: &Connection, track_id: &str, from: &str, to: &str) -> Result<()> {
-    db.execute(
-        "UPDATE energy_estimates SET source_path = ? WHERE track_id = ? AND source_path = ?",
-        params![to, track_id, from],
-    )?;
+    for table in MEASURED {
+        db.execute(
+            &format!("UPDATE {table} SET source_path = ? WHERE track_id = ? AND source_path = ?"),
+            params![to, track_id, from],
+        )?;
+    }
     Ok(())
 }
 
@@ -841,6 +862,14 @@ fn saved_estimate(db: &Connection, track_id: &str, status: &str) -> Result<Value
     }))
 }
 
+pub(super) fn location(db: &Connection, track_id: &str) -> Result<Option<String>> {
+    Ok(db
+        .query_row("SELECT path FROM tracks WHERE id = ?", [track_id], |row| {
+            row.get(0)
+        })
+        .optional()?)
+}
+
 type Estimator<'a> = &'a dyn Fn(&Path, &dyn Fn() -> bool) -> Result<Option<estimator::Estimate>>;
 
 impl Library {
@@ -883,13 +912,8 @@ impl Library {
         estimator: Estimator<'_>,
     ) -> Result<Value> {
         let (location, saved) = self.transaction(false, |db| {
-            let location: Option<String> = db
-                .query_row("SELECT path FROM tracks WHERE id = ?", [track_id], |row| {
-                    row.get(0)
-                })
-                .optional()?;
             Ok((
-                location.context("Track no longer exists.")?,
+                location(db, track_id)?.context("Track no longer exists.")?,
                 stored(db, track_id)?,
             ))
         })?;
@@ -906,17 +930,7 @@ impl Library {
             return Ok(json!({"status": "cancelled"}));
         };
         self.transaction(true, |db| {
-            let current: Option<String> = db
-                .query_row("SELECT path FROM tracks WHERE id = ?", [track_id], |row| {
-                    row.get(0)
-                })
-                .optional()?;
-            ensure!(
-                generation == self.analysis_generation()
-                    && current.as_deref() == Some(location.as_str())
-                    && media_file_signature(path) == Some(signature),
-                "Track source changed during analysis. Try again."
-            );
+            self.check_source(db, track_id, &location, signature, generation)?;
             // Stopped while this waited for its turn to write.
             if !wanted() {
                 return Ok(json!({"status": "cancelled"}));
@@ -938,7 +952,25 @@ impl Library {
         })
     }
 
-    /// Keeps the estimate of a file whose tags OpenLib just wrote. `stamp` is from
+    /// Refuses a result that is no longer about the track it was measured for.
+    pub(super) fn check_source(
+        &self,
+        db: &Connection,
+        track_id: &str,
+        path: &str,
+        signature: FileSignature,
+        generation: u64,
+    ) -> Result<()> {
+        ensure!(
+            generation == self.analysis_generation()
+                && location(db, track_id)?.as_deref() == Some(path)
+                && media_file_signature(Path::new(path)) == Some(signature),
+            "Track source changed during analysis. Try again."
+        );
+        Ok(())
+    }
+
+    /// Keeps the estimate and the vibes of a file whose tags OpenLib just wrote. `stamp` is from
     /// `filetools::stamp`, taken before, and `written` is the file it put there.
     pub(crate) fn keep_energy_estimate(
         &self,
@@ -953,18 +985,27 @@ impl Library {
                 .and_then(|text| text.parse::<i64>().ok())
         };
         self.transaction(true, |db| {
-            if let Some(row) = stored(db, track_id)?
-                && let Some(signature) = row.signature
-                && Path::new(&row.path) == path
-                && Some(signature[2]) == before(2)
-                && Some(signature[3]) == before(3)
-                && let Some(signature) = media_file_signature(path)
-                && signature[..4] == written[..4]
-            {
-                db.execute(
-                    "UPDATE energy_estimates SET signature = ? WHERE track_id = ?",
-                    params![&signature_bytes(signature)[..], track_id],
-                )?;
+            for table in MEASURED {
+                let row: Option<(String, Vec<u8>)> = db
+                    .query_row(
+                        &format!("SELECT source_path, signature FROM {table} WHERE track_id = ?"),
+                        [track_id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                if let Some((source, signature)) = row
+                    && let Some(signature) = decode_signature(&signature)
+                    && Path::new(&source) == path
+                    && Some(signature[2]) == before(2)
+                    && Some(signature[3]) == before(3)
+                    && let Some(signature) = media_file_signature(path)
+                    && signature[..4] == written[..4]
+                {
+                    db.execute(
+                        &format!("UPDATE {table} SET signature = ? WHERE track_id = ?"),
+                        params![&signature_bytes(signature)[..], track_id],
+                    )?;
+                }
             }
             Ok(())
         })

@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
     fs,
     path::Path,
     rc::Rc,
@@ -19,7 +20,7 @@ use slint::{
 use super::set_steps::{Act, COMMAND, Check, SHIFT, Stage, hold, step};
 use super::{Deck, Workspace, array, string};
 use crate::desktop::{
-    SetPlan, Sets, Suggest, Workflows,
+    SetPlan, Sets, Suggest, Vibes, Workflows,
     focus::{controls, find, follow_typing, voice},
 };
 
@@ -412,6 +413,7 @@ pub(super) fn steps() -> Vec<Step> {
     steps.extend(limits());
     steps.extend(late());
     steps.extend(among_the_set());
+    steps.extend(vibes());
     steps
 }
 
@@ -2409,6 +2411,446 @@ fn among_the_set() -> Vec<Step> {
         step(
             "all of that put away",
             |stage| {
+                stage.controller.close_set();
+                stage.command("panel:matches");
+                stage.command("panel:dismiss");
+                Ok(())
+            },
+            |stage| stage.ui().global::<Sets>().get_open_id().is_empty(),
+        ),
+    ]
+}
+
+/// A made-up sound for a track: how much it has of two things that tracks can have in common,
+/// then how dark (or bright, below zero) and how vocal it is.
+const SOUNDS: [(&str, [f32; 4]); 9] = [
+    ("North Pier", [1.0, 0.0, 0.5, 0.0]),
+    ("Paper Moon", [1.0, 0.0, 0.5, 0.0]),
+    ("Clear Water", [1.0, 0.3, 0.5, 0.0]),
+    ("Long Shadow", [1.0, 0.9, 0.5, 0.0]),
+    ("Soft Engine", [1.0, 0.1, -0.5, 0.0]),
+    ("Tin Roof", [1.0, 0.9, -0.5, 0.0]),
+    ("Wrong Key", [1.0, 0.2, 0.0, 0.0]),
+    ("Harbor Bell", [0.0, 1.0, 0.0, 0.3]),
+    ("Bare Walls", [1.0, 0.3, 0.0, 0.0]),
+];
+
+/// As if these tracks had been listened to. The model is not there in a test.
+fn seed_vibes(stage: &Stage) -> Result<()> {
+    const AXES: &[u8] = include_bytes!("../../../assets/models/vibe-axes.bin");
+    const LONG: usize = 512;
+    let along = |axis: usize, at: usize| {
+        let at = (axis * LONG + at) * 4;
+        f32::from_le_bytes([AXES[at], AXES[at + 1], AXES[at + 2], AXES[at + 3]])
+    };
+    let state = stage.backend.run("state", json!({}))?;
+    let tracks = array(&state["tracks"]);
+    let path = string(tracks.first().context("No tracks.")?, "path");
+    let library = Path::new(path)
+        .ancestors()
+        .find(|folder| folder.join("library.sqlite").exists());
+    let db = rusqlite::Connection::open(library.context("No library.")?.join("library.sqlite"))?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    for (title, [one, other, dark, vocal]) in SOUNDS {
+        let mut sound: Vec<_> = (0..LONG)
+            .map(|at| vocal * along(3, at) - dark * along(0, at))
+            .collect();
+        sound[10] += one;
+        sound[11] += other;
+        let long = sound.iter().map(|part| part * part).sum::<f32>().sqrt();
+        let bytes: Vec<_> = sound
+            .iter()
+            .flat_map(|part| (part / long).to_le_bytes())
+            .collect();
+        let track = tracks.iter().find(|track| track["title"] == title);
+        let track = track.context("A track is gone.")?;
+        let path = string(track, "path");
+        db.execute(
+            "INSERT OR REPLACE INTO track_vibes VALUES (?1, ?2, ?3, 1, ?4, 60.0)",
+            rusqlite::params![string(track, "id"), path, signature(path)?, bytes],
+        )?;
+    }
+    stage.controller.refresh();
+    Ok(())
+}
+
+fn vibe_words(stage: &Stage) -> String {
+    view!(stage).get_vibe_words().into()
+}
+
+/// These come in this order, whatever stands between them.
+fn in_order(stage: &Stage, titles: &[&str]) -> bool {
+    let shown = shown(stage);
+    let mut rest = shown.iter();
+    titles.iter().all(|title| rest.any(|shown| shown == title))
+}
+
+fn similar_to(stage: &Stage, title: &str) -> bool {
+    at_track(stage, title)
+        && view!(stage).get_like()
+        && view!(stage).get_heading() == format!("Sounds like {title}")
+}
+
+/// What the sound of tracks does here: the third menu, a filter, and what sounds alike.
+fn vibes() -> Vec<Step> {
+    fn planning(stage: &Stage) -> bool {
+        stage.ui().global::<SetPlan>().get_open()
+    }
+    vec![
+        step(
+            "a library nobody listened to",
+            |stage| {
+                stage.command("panel:matches");
+                select(stage, "North Pier")
+            },
+            |stage| at_track(stage, "North Pier") && vibe_words(stage) == "Any vibe",
+        ),
+        step(
+            "its vibe menu only offers to analyze",
+            |stage| stage.click("Vibe"),
+            |stage| {
+                let ui = stage.ui();
+                view!(stage).get_vibe_open()
+                    && find(&ui, "Analyze vibe…").is_some()
+                    && find(&ui, "Go more towards").is_none()
+                    && voice(&ui).inside("Vibe of the matches")
+            },
+        ),
+        step("Escape closes only that", escape, |stage| {
+            !view!(stage).get_vibe_open()
+                && at_track(stage, "North Pier")
+                && voice(&stage.ui()).label == "Vibe"
+        }),
+        step(
+            "what sounds like a track nobody listened to",
+            |stage| {
+                stage.picture("OPENLIB_SMOKE_MATCHES_VIBE_SCREENSHOT")?;
+                stage.click("Find similar, ")
+            },
+            |stage| {
+                similar_to(stage, "North Pier")
+                    && view!(stage).get_gap() == "track"
+                    && shown(stage).is_empty()
+                    && find(&stage.ui(), "Analyze vibe…").is_some()
+                    && find(&stage.ui(), "BPM rule").is_none()
+            },
+        ),
+        step(
+            "its analysis is of this track, also with others selected",
+            |stage| {
+                let others = HashSet::from([
+                    track_id(stage, "Clear Water")?,
+                    track_id(stage, "Long Shadow")?,
+                ]);
+                stage.controller.state().borrow_mut().selected = others;
+                stage.click("Analyze vibe…")
+            },
+            |stage| {
+                let ui = stage.ui();
+                let vibes = ui.global::<Vibes>();
+                vibes.get_dialog() == "model"
+                    && vibes.get_purpose() == "Then it analyzes 1 track."
+                    && track_id(stage, "North Pier")
+                        .is_ok_and(|id| stage.controller.vibes().waiting_ids() == [id])
+            },
+        ),
+        step(
+            "not of one that is about to take its place",
+            |stage| {
+                escape(stage)?;
+                select(stage, "Tin Roof")?;
+                stage.click("Analyze vibe…")?;
+                let dialog = stage.ui().global::<Vibes>().get_dialog();
+                ensure!(dialog.is_empty(), "It asks about a track that does not show yet.");
+                Ok(())
+            },
+            |stage| similar_to(stage, "Tin Roof"),
+        ),
+        step(
+            "back to the first",
+            |stage| select(stage, "North Pier"),
+            |stage| {
+                stage.ui().global::<Vibes>().get_dialog().is_empty()
+                    && similar_to(stage, "North Pier")
+            },
+        ),
+        step("Escape goes back to the mixes", escape, |stage| {
+            at_track(stage, "North Pier") && !view!(stage).get_like() && fits(stage, "Clear Water")
+        }),
+        step("the same tracks, listened to", seed_vibes, |stage| {
+            answered(stage) && !view!(stage).get_no_vibes()
+        }),
+        step(
+            "the vibe menu by the keys",
+            |stage| {
+                click_row(stage, 0)?;
+                // Past More.
+                stage.press(SHIFT, Key::Backtab)?;
+                stage.press(SHIFT, Key::Backtab)?;
+                stage.letter(&[], " ")
+            },
+            |stage| {
+                let now = voice(&stage.ui());
+                view!(stage).get_vibe_open()
+                    && now.inside("Stay close to this track’s sound")
+                    && now.label == "Off"
+            },
+        ),
+        step(
+            "darker",
+            |stage| {
+                stage.press(&[], Key::Tab)?;
+                stage.letter(&[], " ")
+            },
+            |stage| {
+                answered(stage)
+                    && vibe_words(stage) == "Darker"
+                    && voice(&stage.ui()).label == "Dark"
+                    && reason(stage, "Clear Water") == "Same key, dark"
+                    && !reason(stage, "Soft Engine").contains("dark")
+                    && in_order(stage, &["Clear Water", "Long Shadow", "Soft Engine"])
+            },
+        ),
+        step(
+            "and close, with the arrows",
+            |stage| {
+                stage.picture("OPENLIB_SMOKE_MATCHES_VIBES_SCREENSHOT")?;
+                stage.press(SHIFT, Key::Backtab)?;
+                stage.press(&[], Key::RightArrow)
+            },
+            |stage| {
+                answered(stage)
+                    && vibe_words(stage) == "Darker, close in sound"
+                    && reason(stage, "Clear Water") == "Same key, dark, sounds close"
+                    && reason(stage, "Long Shadow").contains("dark, somewhat alike")
+            },
+        ),
+        step(
+            "its opposite takes its place",
+            |stage| stage.click("Bright"),
+            |stage| {
+                let poles = view!(stage).get_poles();
+                answered(stage)
+                    && vibe_words(stage) == "Brighter, close in sound"
+                    && poles.iter().filter(|pole| pole.on).count() == 1
+            },
+        ),
+        step(
+            "a fifth is refused",
+            |stage| {
+                for name in ["Driving", "Hard", "Organic", "Vocal"] {
+                    stage.click(name)?;
+                }
+                Ok(())
+            },
+            |stage| {
+                answered(stage)
+                    && vibe_words(stage) == "Brighter + 4"
+                    && view!(stage).get_vibe_note() == "Four at most. Switch one off."
+                    && find(&stage.ui(), "Four at most").is_some()
+            },
+        ),
+        step(
+            "all of it is remembered",
+            |stage| {
+                stage.picture("OPENLIB_SMOKE_MATCHES_VIBES_FULL_SCREENSHOT")?;
+                escape(stage)?;
+                stage.command("panel:hide");
+                Ok(())
+            },
+            closed,
+        ),
+        step(
+            "when the tab is back",
+            |stage| {
+                stage.command("panel:matches");
+                Ok(())
+            },
+            |stage| at_track(stage, "North Pier") && vibe_words(stage) == "Brighter + 4",
+        ),
+        step(
+            "and saved in a preset",
+            |stage| {
+                stage.click("More options")?;
+                option(stage, "Presets, ")?;
+                stage.choose("preset-save")?;
+                change_form(stage, "Bright ones");
+                Ok(())
+            },
+            |stage| {
+                let title = stage.ui().global::<Workspace>().get_form_title();
+                title.is_empty()
+                    && answered(stage)
+                    && view!(stage).get_preset_label() == "Bright ones"
+            },
+        ),
+        step(
+            "Reset takes it away",
+            |stage| stage.click("Reset all rules"),
+            |stage| answered(stage) && vibe_words(stage) == "Any vibe",
+        ),
+        step(
+            "a vibe a track must have",
+            |stage| {
+                option(stage, "Must-have vibes")?;
+                option(stage, "Dark")
+            },
+            |stage| {
+                answered(stage)
+                    && view!(stage).get_option_count() == 1
+                    && view!(stage).get_must_words() == "Dark"
+                    && view!(stage)
+                        .get_count()
+                        .contains(" left out without BPM, key or vibe")
+                    && shown(stage).len() == 3
+                    && !fits(stage, "Soft Engine")
+            },
+        ),
+        step(
+            "can be loosened",
+            |stage| {
+                stage.picture("OPENLIB_SMOKE_MATCHES_MUST_SCREENSHOT")?;
+                escape(stage)
+            },
+            |stage| answered(stage) && !view!(stage).get_options_open(),
+        ),
+        step(
+            "by the row under the list",
+            |stage| {
+                // A notice from before may still lie over the row.
+                stage.ui().global::<Workspace>().invoke_dismiss_notice();
+                stage.click("Any vibe, adds")
+            },
+            |stage| {
+                answered(stage)
+                    && view!(stage).get_option_count() == 0
+                    && fits(stage, "Soft Engine")
+            },
+        ),
+        step(
+            "a rule that must stay",
+            |stage| pick(stage, "BPM rule", 0),
+            |stage| answered(stage) && view!(stage).get_bpm_mode() == 0,
+        ),
+        step(
+            "what sounds alike, from the menu of a track",
+            |stage| {
+                stage.ui().invoke_focus_table();
+                stage.press(SHIFT, Key::F10)?;
+                stage.choose("find-similar")
+            },
+            |stage| {
+                similar_to(stage, "North Pier")
+                    // Only what was listened to, the closest first, at any BPM and key.
+                    && in_order(stage, &["Paper Moon", "Clear Water", "Long Shadow", "Harbor Bell"])
+                    && shown(stage).len() == SOUNDS.len() - 1
+                    && reason(stage, "Paper Moon").starts_with("Same recording")
+                    && reason(stage, "Clear Water").starts_with("Sounds close, same key, dark")
+                    && reason(stage, "Harbor Bell").starts_with("Sounds different, +8 BPM, same key")
+            },
+        ),
+        step(
+            "follows the selection",
+            |stage| {
+                stage.picture("OPENLIB_SMOKE_MATCHES_SIMILAR_SCREENSHOT")?;
+                select(stage, "Long Shadow")
+            },
+            |stage| similar_to(stage, "Long Shadow") && shown(stage)[0] != "Long Shadow",
+        ),
+        step(
+            "and works without a BPM and a key",
+            |stage| select(stage, "Bare Walls"),
+            |stage| similar_to(stage, "Bare Walls") && fits(stage, "Clear Water"),
+        ),
+        step(
+            "Return adds one to the queue",
+            |stage| {
+                click_row(stage, 0)?;
+                keep_first(stage)?;
+                stage.press(&[], Key::Return)
+            },
+            |stage| queued(stage).last() == Some(&kept(stage)) && similar_to(stage, "Bare Walls"),
+        ),
+        step(
+            "a row's own menu",
+            |stage| {
+                stage.press(SHIFT, Key::F10)?;
+                stage.choose("similar")
+            },
+            |stage| similar_to(stage, &kept(stage)),
+        ),
+        step(
+            "back to the mixes, with their rules",
+            |stage| {
+                stage.ui().global::<Deck>().invoke_clear_queue();
+                select(stage, "North Pier")?;
+                stage.click("Back to mixes")
+            },
+            |stage| {
+                at_track(stage, "North Pier")
+                    && !view!(stage).get_like()
+                    && view!(stage).get_heading() == "Goes with North Pier"
+                    && view!(stage).get_bpm_mode() == 0
+                    && vibe_words(stage) == "Any vibe"
+            },
+        ),
+        step(
+            "the set again",
+            |stage| {
+                pick(stage, "BPM rule", 1)?;
+                let id = string(&stage.saved(SET), "id").to_owned();
+                stage.controller.open_set(&id);
+                Ok(())
+            },
+            |stage| closed(stage) && !stage.ui().global::<Sets>().get_open_id().is_empty(),
+        ),
+        step(
+            "with its own matches",
+            |stage| {
+                stage.controller.open_suggestions(None);
+                Ok(())
+            },
+            |stage| ready(stage) && view!(stage).get_in_slot(),
+        ),
+        step(
+            "close to the sound of the set, by the same menu",
+            |stage| {
+                stage.click("Vibe")?;
+                let heading = find(&stage.ui(), "Stay close to the sound of this set");
+                ensure!(heading.is_some(), "The menu is not about the set.");
+                stage.click("Very close")?;
+                stage.click("Dark")?;
+                escape(stage)
+            },
+            |stage| ready(stage) && vibe_words(stage) == "Darker, very close in sound",
+        ),
+        step(
+            "a fill uses it too",
+            |stage| set_command(stage, "fill"),
+            |stage| {
+                let rules = stage.ui().global::<SetPlan>().get_rules();
+                planning(stage) && rules.contains("darker, very close in sound")
+            },
+        ),
+        step(
+            "what sounds alike belongs to the selected track",
+            |stage| {
+                escape(stage)?;
+                stage.command("find-similar");
+                Ok(())
+            },
+            |stage| similar_to(stage, "North Pier") && !planning(stage),
+        ),
+        step(
+            "and the slot is still there",
+            |stage| stage.click("Set slot"),
+            |stage| ready(stage) && view!(stage).get_in_slot() && !view!(stage).get_like(),
+        ),
+        step(
+            "all of the vibes put away",
+            |stage| {
+                stage.click("More options")?;
+                stage.click("Reset all rules")?;
                 stage.controller.close_set();
                 stage.command("panel:matches");
                 stage.command("panel:dismiss");

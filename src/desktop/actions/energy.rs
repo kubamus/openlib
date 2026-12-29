@@ -178,7 +178,7 @@ fn copy_previews(backend: &Backend, ids: &[String]) -> Result<Value> {
 }
 
 /// Runs an edit. Gives what it returned and its undo step, which is null when nothing changed.
-fn edit_once(backend: &Backend, action: &str, payload: Value) -> Result<(Value, Value)> {
+pub(super) fn edit_once(backend: &Backend, action: &str, payload: Value) -> Result<(Value, Value)> {
     let before = backend.run("libraryStep", json!({}))?;
     let result = backend.run(action, payload)?;
     let after = backend.run("libraryStep", json!({}))?;
@@ -571,6 +571,7 @@ impl Controller {
                 cancel: AtomicBool::new(false),
                 ended: Mutex::new(false),
                 energy: true,
+                vibe: false,
             });
             state.manual_analysis = Some(Arc::clone(&job));
             job
@@ -619,7 +620,7 @@ impl Controller {
         }
     }
 
-    fn show_estimating(&self, on: bool) {
+    pub(super) fn show_estimating(&self, on: bool) {
         if let Some(ui) = self.ui() {
             ui.global::<Workspace>().set_manual_analysis(on);
         }
@@ -642,6 +643,7 @@ impl Controller {
                         missing_key: false,
                         phrases: false,
                         energy: true,
+                        vibe: false,
                     });
                 }
                 let excess = state.analysis_failures.len().saturating_sub(50);
@@ -659,6 +661,7 @@ impl Controller {
         self.set_analysis_status(&message);
         self.notice(&message, trouble);
         self.refresh_again();
+        self.retry_vibes(job.cancel.load(Ordering::Relaxed));
     }
 
     /// Reads the table again for the estimates that came in, a batch at a time.
@@ -676,8 +679,9 @@ impl Controller {
 
     /// The analysis worker is busy with the track, so another one has to tell it.
     pub(in crate::desktop) fn cancel_estimates(&self, job: Arc<AnalysisProgress>) {
+        let action = if job.vibe { "cancelVibes" } else { "cancelEnergy" };
         let sent = self.assets().submit(
-            move |backend| job.unless_ended(|| backend.run("cancelEnergy", json!({}))),
+            move |backend| job.unless_ended(|| backend.run(action, json!({}))),
             |_| {},
         );
         if let Err(error) = sent {
@@ -782,6 +786,7 @@ impl Controller {
         let Some(ui) = self.ui() else { return };
         let view = ui.global::<Workspace>();
         let mut state = self.state().borrow_mut();
+        let own = state.catalog.vibes.clone();
         let Some(form) = state.form.as_mut() else {
             return;
         };
@@ -793,11 +798,13 @@ impl Controller {
             view.set_form_description(note.into());
             view.set_form_error("".into());
         } else if matches!(form.kind, FormKind::Playlist(..))
-            && let Some(changed) = playlists::offer_operators(form, index)
+            && playlists::offer_operators(form, index, &own)
         {
-            let field = form.fields[changed].clone();
+            let changed: Vec<_> = form.fields[index + 1..].iter().take(2).cloned().collect();
             drop(state);
-            view.get_form_fields().set_row_data(changed, field);
+            for (offset, field) in changed.into_iter().enumerate() {
+                view.get_form_fields().set_row_data(index + 1 + offset, field);
+            }
         }
     }
 }
@@ -950,6 +957,7 @@ mod tests {
             cancel: AtomicBool::new(true),
             ended: Mutex::new(false),
             energy: true,
+            vibe: false,
         };
         let told = Cell::new(0);
         let tell = || {

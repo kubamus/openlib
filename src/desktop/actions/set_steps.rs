@@ -378,6 +378,7 @@ fn all_steps(parts: &Parts) -> (Vec<Step>, Vec<(&'static str, usize)>) {
         ("plans", super::set_plan_steps::steps()),
         ("matches", super::suggest_steps::steps()),
         ("transitions", super::transition_steps::steps()),
+        ("vibes", super::vibe_steps::steps()),
     ] {
         if parts.has(part) {
             steps.extend(inside);

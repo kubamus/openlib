@@ -11,9 +11,11 @@ mod mix_phrase;
 mod rekordbox;
 pub mod set_curve;
 pub mod set_mix;
+mod sound;
 mod suggest;
 mod tools;
 pub mod transition;
+pub mod vibe_model;
 
 pub use audio::{DetailWave, Region, grid_is_protected, read_region};
 pub use envelope::{blend, envelope};

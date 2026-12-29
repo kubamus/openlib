@@ -52,6 +52,7 @@ const COLUMNS: &[Column] = &[
     column("genre", "Genre", 110),
     numeric("duration", "Time", 72),
     numeric("energyLevel", "Energy", 76),
+    column("vibes", "Vibe", 130),
     column("artist", "Artist", 114),
     column("tags", "Tags", 76),
     column("cueCount", "Cues", 58),
@@ -238,6 +239,7 @@ impl Table {
 
     pub fn update_row(&self, row: &mut TrackRow, track: &Value) {
         (row.energy, row.energy_level, row.energy_estimated) = super::actions::energy_cell(track);
+        row.vibe = string(track, "vibeWords").into();
         row.tags = tags(track).into();
         row.album = string(track, "album").into();
         row.album_artist = string(track, "albumArtist").into();
@@ -475,6 +477,8 @@ impl Table {
             for track in tracks.iter() {
                 let key = if field == "tags" {
                     fold(&tags(track))
+                } else if field == "vibes" {
+                    fold(string(track, "vibeWords"))
                 } else if field == "key" {
                     fold(&tint::key_code(string(track, field)))
                 } else {

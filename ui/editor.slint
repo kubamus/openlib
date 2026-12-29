@@ -5,6 +5,7 @@ import { Workspace, EditorField } from "workspace-data.slint";
 import { CommandPalette, ShortcutList } from "command-palette.slint";
 import { Focus, FocusTrap } from "focus.slint";
 import { EnergyControl } from "energy.slint";
+import { VibeDetails } from "vibes.slint";
 
 component Field inherits VerticalLayout {
     in property <EditorField> field;
@@ -223,6 +224,8 @@ export component Inspector inherits Rectangle {
                             }
 
                             EnergyControl { }
+
+                            VibeDetails { }
 
                             InspectorTags { }
 

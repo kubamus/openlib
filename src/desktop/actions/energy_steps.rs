@@ -181,6 +181,7 @@ impl Stage {
                 missing_key: false,
                 phrases: false,
                 energy,
+                vibe: false,
             });
         self.controller.state().borrow_mut().analysis_failures = failures.collect();
     }

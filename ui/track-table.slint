@@ -230,6 +230,7 @@ component RowCell inherits Rectangle {
         root.column.id == "trackNumber" ? root.track.track-number :
         root.column.id == "addedAt" ? root.track.added-at :
         root.column.id == "energyLevel" ? root.track.energy :
+        root.column.id == "vibes" ? root.track.vibe :
         root.column.id == "audioSpecs" ? root.track.audio-specs : "";
     private property <bool> quick-edit: root.column.id == "tags";
     private property <bool> plain: root.column.id != "cueCount" && root.column.id != "title" && root.column.id != "key" && root.column.id != "rating" && root.column.id != "waveform";

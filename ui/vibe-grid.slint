@@ -1,0 +1,116 @@
+import { Theme, TipBody } from "theme.slint";
+import { Focus } from "focus.slint";
+
+export struct VibeCell {
+    id: string,
+    label: string,
+    on: bool,
+    // Only some of what it stands for has it.
+    partial: bool,
+}
+
+component Cell inherits Rectangle {
+    in property <VibeCell> vibe;
+    in property <bool> ring;
+    callback chosen();
+    height: 28px;
+    border-radius: Theme.radius;
+    background: root.vibe.on ? Theme.accent : hit.pressed ? Theme.press : hit.has-hover ? Theme.surface-hi : Theme.hover;
+    border-width: root.vibe.partial && !root.vibe.on ? 1px : 0px;
+    border-color: Theme.line-hi;
+    accessible-role: checkbox;
+    accessible-label: root.vibe.partial && !root.vibe.on ? root.vibe.label + " (some)" : root.vibe.label;
+    accessible-checkable: true;
+    accessible-checked: root.vibe.on;
+    accessible-action-default => { root.chosen(); }
+    label := Text {
+        x: 10px; width: parent.width - 20px; height: 100%;
+        text: root.vibe.label;
+        color: root.vibe.on ? Theme.ink : root.vibe.partial || hit.has-hover ? Theme.fg : Theme.muted;
+        font-size: 13px; font-weight: root.vibe.on ? 650 : 450;
+        vertical-alignment: center; overflow: elide;
+        accessible-role: none;
+    }
+    // Around the cell, so that it also shows on a white one.
+    if root.ring : Rectangle {
+        x: -2px; y: -2px; width: parent.width + 4px; height: parent.height + 4px;
+        border-radius: Theme.radius + 2px; border-width: 2px; border-color: Theme.focus;
+    }
+    hit := TouchArea { clicked => { root.chosen(); } }
+    if label.preferred-width > label.width : Tooltip { TipBody { text: root.vibe.label; } }
+}
+
+// The vibes as pairs of opposites, two columns, then the user's own. Every word keeps its place.
+// One stop: the arrows move inside, Space or Return switches.
+export component VibeGrid inherits Rectangle {
+    in property <[VibeCell]> poles;
+    in property <[VibeCell]> yours;
+    in property <string> label;
+    callback toggled(string);
+    private property <int> cursor;
+    // Where the cell of the keyboard is, for what scrolls the grid.
+    out property <length> cursor-top: root.cursor < root.poles.length ? floor(root.cursor / 2) * 32px :
+        root.yours-top + floor((root.cursor - root.poles.length) / 2) * 32px;
+    private property <int> count: root.poles.length + root.yours.length;
+    private property <length> column: (root.width - 4px) / 2;
+    private property <length> poles-height: ceil(root.poles.length / 2) * 32px - 4px;
+    private property <length> yours-top: root.poles-height + 36px;
+    private property <bool> ring: keys.has-focus && Focus.by-keys;
+    height: root.yours.length > 0 ? root.yours-top + ceil(root.yours.length / 2) * 32px - 4px : root.poles-height;
+    vertical-stretch: 0;
+    forward-focus: keys;
+    accessible-role: groupbox;
+    accessible-label: root.label;
+    accessible-delegate-focus: root.cursor;
+    // The cursor stays on something that is there.
+    changed count => { root.cursor = clamp(root.cursor, 0, max(0, root.count - 1)); }
+
+    function switch(index: int) {
+        root.cursor = index;
+        if (index < root.poles.length) { root.toggled(root.poles[index].id); }
+        else if (index < root.count) { root.toggled(root.yours[index - root.poles.length].id); }
+    }
+    function go(to: int) { if (to >= 0 && to < root.count) { root.cursor = to; } }
+
+    for vibe[index] in root.poles : Cell {
+        x: Math.mod(index, 2) * (root.column + 4px);
+        y: floor(index / 2) * 32px;
+        width: root.column;
+        vibe: vibe;
+        ring: root.ring && root.cursor == index;
+        chosen => { keys.focus(); root.switch(index); }
+    }
+    for vibe[index] in root.yours : Cell {
+        x: Math.mod(index, 2) * (root.column + 4px);
+        y: root.yours-top + floor(index / 2) * 32px;
+        width: root.column;
+        vibe: vibe;
+        ring: root.ring && root.cursor == root.poles.length + index;
+        chosen => { keys.focus(); root.switch(root.poles.length + index); }
+    }
+    if root.yours.length > 0 : Text {
+        y: root.poles-height + 12px; height: 18px;
+        x: 0px;
+        text: "Yours"; color: Theme.faint; font-size: 12px; font-weight: 550;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    // Last, so that VoiceOver counts the cells from the first.
+    keys := FocusScope {
+        width: 0px; height: 0px;
+        key-pressed(event) => {
+            if (event.modifiers.alt || event.modifiers.control || event.modifiers.meta) { return reject; }
+            if (event.text == Key.LeftArrow) { root.go(root.cursor - 1); return accept; }
+            if (event.text == Key.RightArrow) { root.go(root.cursor + 1); return accept; }
+            if (event.text == Key.UpArrow) { root.go(root.cursor - 2); return accept; }
+            if (event.text == Key.DownArrow) { root.go(root.cursor + 2); return accept; }
+            if (event.text == Key.Home) { root.go(0); return accept; }
+            if (event.text == Key.End) { root.go(root.count - 1); return accept; }
+            if (event.text == " " || event.text == Key.Return) {
+                if (!event.repeat) { root.switch(root.cursor); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+}

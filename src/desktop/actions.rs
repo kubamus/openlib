@@ -6,6 +6,7 @@ mod column_steps;
 #[cfg(debug_assertions)]
 mod curve_steps;
 mod energy;
+mod genres;
 #[cfg(debug_assertions)]
 mod energy_steps;
 mod icons;
@@ -30,11 +31,18 @@ mod suggest;
 mod suggest_steps;
 #[cfg(debug_assertions)]
 mod transition_steps;
+mod vibe_maker;
+#[cfg(debug_assertions)]
+mod vibe_steps;
+mod vibe_words;
+mod vibes;
 
 pub(super) use analyze::fields_for as analysis_fields;
 use commands::CommandEntry;
 pub(super) use energy::{Energy, cell as energy_cell, progress as estimate_progress};
 pub(super) use menus::MenuTarget;
+pub(super) use vibe_words::{Own as OwnVibe, own_vibes, words_of_tracks as vibe_words};
+pub(super) use vibes::{Vibes, progress as vibe_progress};
 use playlists::append_rule;
 #[cfg(debug_assertions)]
 pub(super) use playback::{generate as generate_playback_library, run_playback};
@@ -102,6 +110,7 @@ enum FormKind {
     EstimateEnergy(energy::Targets),
     CopyEnergy(energy::Copy),
     Preset(suggest::PresetForm),
+    AnalyzeVibe(vibes::Offers),
 }
 
 #[derive(Clone)]
@@ -417,6 +426,7 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
                                 | "load-deck"
                                 | "workflow:phrases"
                                 | "find-matches"
+                                | "find-similar"
                         ) && state.cursor.as_ref() != Some(*id)
                 })
                 .cloned()
@@ -477,6 +487,7 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
     workspace.on_quick_rate(move |index, stars| this.apply_quick_rate(index, stars));
     menus::bind(&workspace, controller);
     energy::bind(ui, controller);
+    vibes::bind(ui, controller);
     let this = controller.clone();
     workspace.on_close_quick_rate(move || {
         if let Some(ui) = this.ui() {
@@ -702,6 +713,7 @@ impl Controller {
         }
         if self.set_builder_command(command, &ids, playlist.as_ref())?
             || self.energy_command(command, &ids, cursor.as_deref())?
+            || self.vibe_command(command, &ids, cursor.as_deref())?
         {
             return Ok(());
         }
@@ -777,6 +789,16 @@ impl Controller {
             }
             action if action.starts_with("panel:") => self.show_panel(&action["panel:".len()..]),
             "find-matches" => self.find_matches(None),
+            "find-similar" => {
+                // The button in Track details goes with its tab, so the keyboard moves along.
+                if self
+                    .ui()
+                    .is_some_and(|ui| ui.global::<Workspace>().get_inspector_open())
+                {
+                    self.take_keyboard();
+                }
+                self.find_similar(None);
+            }
             // From a button that goes with the tab it is in, so the keyboard moves along.
             "inspected-matches" => {
                 self.take_keyboard();
@@ -1261,7 +1283,11 @@ impl Controller {
     }
 
     fn filters_form(&self) {
-        let filters = self.state().borrow().filters.clone();
+        let (filters, vibes) = {
+            let state = self.state().borrow();
+            let vibes = vibe_words::write(&state.filters.vibes, &state.catalog.vibes);
+            (state.filters.clone(), vibes)
+        };
         let text = |value: Option<f64>| value.map(|value| value.to_string()).unwrap_or_default();
         let mut form = Form::new(
             FormKind::Filters,
@@ -1286,6 +1312,7 @@ impl Controller {
             ),
             text_field("Energy from", &shown(&json!(filters.energy_min)), "Any, 1 to 10"),
             text_field("Energy to", &shown(&json!(filters.energy_max)), "Any, 1 to 10"),
+            text_field("Vibe", &vibes, "Such as Dark, Driving"),
             choice_field(
                 "Preparation",
                 &filters.prep,
@@ -1300,6 +1327,7 @@ impl Controller {
             "bpm" => "BPM",
             "rating" => "Rating",
             "energyLevel" => "Energy",
+            "vibes" => "Vibe",
             "tags" => "Tags",
             _ => "Any",
         };
@@ -1315,6 +1343,7 @@ impl Controller {
                 "BPM",
                 "Rating",
                 "Energy",
+                "Vibe",
                 "Tags",
             ]),
         ));
@@ -1438,7 +1467,7 @@ impl Controller {
                 self.save_playlist(&form, old.as_ref(), ids.as_deref())?
             },
             FormKind::Filters => {
-                let filters = read_filters(&form)?;
+                let filters = read_filters(&form, &self.state().borrow().catalog.vibes)?;
                 self.apply_form_filters(filters);
                 self.dismiss_form();
                 self.render_tracks();
@@ -1475,6 +1504,7 @@ impl Controller {
             }
             FormKind::EstimateEnergy(targets) => self.submit_estimate(&form, targets)?,
             FormKind::CopyEnergy(copy) => self.submit_energy_copy(&form, copy)?,
+            FormKind::AnalyzeVibe(offers) => self.submit_vibes(&form, offers)?,
             FormKind::Analyze(ids) => self.submit_analysis(&form, ids),
             FormKind::Compare(choices) => self.submit_comparison(&form, choices)?,
             FormKind::NewSet(_) | FormKind::SetDetails(..) => self.submit_set_form(&form)?,
@@ -1496,6 +1526,7 @@ impl Controller {
                     append_rule(
                         &mut form,
                         &json!({"field": "artist", "operator": "contains", "value": ""}),
+                        &[],
                     );
                     set_choice(&mut form.fields[1], "Smart playlist");
                 } else if form.fields.len() > 5 {
@@ -1512,7 +1543,8 @@ impl Controller {
                     self.dismiss_form();
                     self.command("clear-filters")?;
                 } else {
-                    self.apply_form_filters(read_filters(&form)?);
+                    let filters = read_filters(&form, &self.state().borrow().catalog.vibes)?;
+                    self.apply_form_filters(filters);
                     self.dismiss_form();
                     self.render_tracks();
                     self.command("smart-from-filter")?;
@@ -1592,7 +1624,7 @@ fn number(value: &str, label: &str) -> Result<f64> {
     Ok(number)
 }
 
-fn read_filters(form: &Form) -> Result<Filters> {
+fn read_filters(form: &Form, own: &[OwnVibe]) -> Result<Filters> {
     let bpm_min = metadata_change("bpm", form.value(0))?.as_f64();
     let bpm_max = metadata_change("bpm", form.value(1))?.as_f64();
     ensure!(
@@ -1613,17 +1645,19 @@ fn read_filters(form: &Form) -> Result<Filters> {
         genre: form.value(3).into(),
         tag: form.value(4).into(),
         rating: metadata_change("rating", form.value(5))?.as_i64(),
+        vibes: vibe_words::read(form.value(8), own)?,
         mix: None,
-        missing: match form.value(9) {
+        missing: match form.value(10) {
             "Musical key" => "key".into(),
             "Energy" => "energyLevel".into(),
+            "Vibe" => "vibes".into(),
             "Any" | "" => "".into(),
             value => value.to_ascii_lowercase(),
         },
-        prep: if form.value(8) == "Any" {
+        prep: if form.value(9) == "Any" {
             String::new()
         } else {
-            form.value(8).into()
+            form.value(9).into()
         },
     })
 }

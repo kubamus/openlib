@@ -336,7 +336,7 @@ fn downmix(channels: &Channels) -> Vec<[f32; 2]> {
 }
 
 /// A windowed sinc, read between table entries for any ratio of rates.
-struct Kernel {
+pub(super) struct Kernel {
     rate: u32,
     /// Input frames on each side of the wanted moment.
     half: usize,
@@ -350,7 +350,7 @@ impl Kernel {
     /// Kaiser window: about 90 dB of rejection.
     const BETA: f64 = 9.0;
 
-    fn new(rate: u32) -> Self {
+    pub(super) fn new(rate: u32) -> Self {
         // Going down, everything above the new limit must go.
         let cutoff = (f64::from(Region::RATE) / f64::from(rate)).min(1.0) * 0.96;
         let half = (Self::CROSSINGS / cutoff).ceil() as usize;
@@ -376,6 +376,11 @@ impl Kernel {
         Self { rate, half, table }
     }
 
+    /// Input frames used on each side of the wanted moment, and one more.
+    pub(super) fn reach(&self) -> usize {
+        self.half + 1
+    }
+
     /// `count` output frames from output frame `first`, where `input` begins at the track's
     /// frame `from`.
     fn resample(
@@ -396,7 +401,7 @@ impl Kernel {
     }
 
     /// The input between frames `index` and `index + 1`. Around the input is silence.
-    fn at(&self, input: &[f32], index: i64, fraction: f64) -> f32 {
+    pub(super) fn at(&self, input: &[f32], index: i64, fraction: f64) -> f32 {
         let width = self.half * 2;
         let phase = fraction * Self::PHASES as f64;
         let row = phase as usize * width;

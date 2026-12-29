@@ -64,7 +64,7 @@ fn note(row: &Value, line: &str) -> String {
         .filter(|warning| !matches!(string(warning, "kind"), "weakIn" | "weakOut"));
     let mut said: Vec<String> = reasons
         .chain(warnings)
-        .map(|reason| string(reason, "text").to_owned())
+        .map(crate::desktop::suggest::reason_text)
         .collect();
     if !line.trim().is_empty() {
         said.insert(0, format!("instead of “{}”", line.trim()));

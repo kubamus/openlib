@@ -131,6 +131,8 @@ export component Select inherits Rectangle {
     in property <bool> active;
     // Shown instead of the first option, which means "no filter".
     in property <string> caption;
+    // In place of the chosen option, where there is little room.
+    in property <string> brief;
     // As wide as its text, for toolbars.
     in property <bool> fit;
     in property <length> fit-limit: 170px;
@@ -139,7 +141,7 @@ export component Select inherits Rectangle {
     in property <bool> quiet;
     private property <length> natural: caption-text.preferred-width + 2 * root.horizontal-padding + (root.quiet ? 14px : 19px);
     private property <brush> ink: root.quiet ? (hit.has-hover || focus.has-focus ? Theme.fg : Theme.muted) : root.fit && !root.active ? Theme.muted : Theme.fg;
-    private property <string> label: root.caption != "" && root.shown <= 0 ? root.caption : root.model[root.shown];
+    private property <string> label: root.brief != "" ? root.brief : root.caption != "" && root.shown <= 0 ? root.caption : root.model[root.shown];
     out property <bool> has-focus: focus.has-focus || root.open;
     callback chosen(int, string);
 

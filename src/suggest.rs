@@ -3,19 +3,24 @@
 
 mod options;
 mod reorder;
+mod vibes;
 
 pub use options::{Options, PlaylistGone, Rules, day, whole};
 pub use reorder::{movable, reorder};
+pub use vibes::Similar;
 
 use crate::library::fold;
 use crate::set_curve::{self, Curve};
 use crate::set_mix::{self, Side};
+use crate::sound::Heard;
 use crate::tools::{KeyRelation, KeyRule, fold_tempo, key_relation};
 use chrono::NaiveDate;
 use reorder::Joins;
 use serde_json::{Value, json};
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::sync::Arc;
+use vibes::{Anchor, Wish};
 
 /// How far a track may be from the plan and still fit it, in levels.
 const ROOM: f64 = 1.5;
@@ -39,6 +44,8 @@ pub struct Fact {
     pub rating: Option<f64>,
     pub duration: Option<f64>,
     pub added: Option<NaiveDate>,
+    /// None while it was not analysed for vibes.
+    pub sound: Option<Arc<Heard>>,
     /// Neither archived nor incoming, and the file is there.
     pub available: bool,
     pub folded_title: String,
@@ -161,6 +168,19 @@ impl Plan<'_> {
             .collect()
     }
 
+    /// The tracks others can be compared with, each once, but for the one in slot `but`.
+    pub fn anchors(&self, but: Option<usize>) -> HashSet<usize> {
+        let track = |cell: &Cell| match cell.who {
+            Who::Track(track) => Some(track),
+            _ => None,
+        };
+        let mut tracks: HashSet<_> = self.cells.iter().filter_map(track).collect();
+        if let Some(own) = but.and_then(|index| track(&self.cells[index])) {
+            tracks.remove(&own);
+        }
+        tracks
+    }
+
     /// The planned level in the middle of each slot, for slots as long as `durations` says.
     fn targets(&self, durations: &[Option<f64>]) -> Option<Vec<f64>> {
         let curve = self.curve?;
@@ -247,6 +267,7 @@ const ADDED: Mask = 1 << 7;
 const REPEATS: Mask = 1 << 8;
 const SPACING: Mask = 1 << 9;
 const SESSIONS: Mask = 1 << 10;
+const VIBES: Mask = 1 << 11;
 
 /// The other side of a mix.
 #[derive(Clone, Copy, PartialEq)]
@@ -291,6 +312,8 @@ struct Ranked {
     /// In thousandths, so that equal means equal.
     points: i64,
     worse_side: i64,
+    /// The mean cosine to what is compared with, 0 for all where that plays no part.
+    alike: f64,
     track: usize,
 }
 
@@ -301,6 +324,7 @@ pub struct Unknown {
     pub bpm: usize,
     pub key: usize,
     pub energy: usize,
+    pub vibe: usize,
 }
 
 pub struct Found {
@@ -375,6 +399,9 @@ pub struct Search<'a> {
     base: Vec<(Mask, Mask, f64)>,
     genres: HashSet<String>,
     tags: Vec<String>,
+    /// The preferred vibes, and what tracks should sound like. See `hear`.
+    wishes: Vec<Wish<'a>>,
+    anchor: Option<Anchor>,
 }
 
 impl<'a> Search<'a> {
@@ -401,6 +428,8 @@ impl<'a> Search<'a> {
                 .map(|name| fold(name))
                 .collect(),
             tags: options.prefer.tags.iter().map(|name| fold(name)).collect(),
+            wishes: Vec::new(),
+            anchor: None,
         };
         let filters = &options.filters;
         let genres: HashSet<_> = filters.genres.iter().map(|name| fold(name)).collect();
@@ -648,6 +677,7 @@ impl<'a> Search<'a> {
         Ranked {
             points: (points * 1000.).round() as i64,
             worse_side: (worse * 1000.).round() as i64,
+            alike: self.alike(track),
             track,
         }
     }
@@ -661,13 +691,16 @@ impl<'a> Search<'a> {
             || prefer.energy && place.target.is_some()
             || prefer.rating
             || !prefer.genres.is_empty()
-            || !prefer.tags.is_empty())
+            || !prefer.tags.is_empty()
+            || !prefer.vibes.is_empty()
+            || self.anchor.is_some())
     }
 
     fn order(&self, undecided: bool, a: &Ranked, b: &Ranked) -> Ordering {
         let (one, other) = (&self.facts[a.track], &self.facts[b.track]);
         (b.points, b.worse_side)
             .cmp(&(a.points, a.worse_side))
+            .then_with(|| b.alike.total_cmp(&a.alike))
             .then_with(|| match undecided {
                 true => other
                     .rating
@@ -700,6 +733,7 @@ impl<'a> Search<'a> {
                         unknown.bpm += usize::from(missing & (TEMPO | BPM_RANGE) != 0);
                         unknown.key += usize::from(missing & KEY != 0);
                         unknown.energy += usize::from(missing & ENERGY_RANGE != 0);
+                        unknown.vibe += usize::from(missing & VIBES != 0);
                     }
                     if failed.count_ones() <= 2 {
                         rejected.push((track, failed));
@@ -806,6 +840,13 @@ impl<'a> Search<'a> {
                 "added",
                 "Any date added",
                 json!({"addedFrom": null, "addedTo": null}),
+            ),
+            (
+                !filters.vibes.is_empty(),
+                VIBES,
+                "vibes",
+                "Any vibe",
+                json!({"vibes": []}),
             ),
         ] {
             if used {
@@ -990,6 +1031,7 @@ impl<'a> Search<'a> {
                 "wanted": self.tags.len(),
             }));
         }
+        reasons.extend(self.vibe_reasons(track));
         if let Some(rating) = fact.rating.filter(|&rating| rating > 0.)
             && (prefer.rating || self.undecided(place))
         {
@@ -1021,14 +1063,16 @@ impl<'a> Search<'a> {
             let text = "No energy level to compare with the plan";
             warnings.push(json!({"kind": "noEnergy", "text": text}));
         }
-        json!({
+        let mut row = json!({
             "trackId": fact.id, "title": fact.title, "artist": fact.artist,
             "bpm": fact.side.bpm, "key": Some(&fact.key).filter(|key| !key.is_empty()),
             "energyLevel": fact.energy.map(|(level, _)| level),
             "energySource": fact.energy.map(|(_, source)| source),
             "rating": fact.rating, "genre": fact.genre, "duration": fact.duration,
             "reasons": reasons, "warnings": warnings,
-        })
+        });
+        self.show_similar(track, &mut row);
+        row
     }
 
     /// The slots each track is in.

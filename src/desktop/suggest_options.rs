@@ -5,6 +5,7 @@ use openlib::{KeyRule, key_relation, wheel_position};
 use serde_json::{Value, json};
 
 use super::{
+    suggest::vibes::{self, Own, SIMILAR},
     tint::key_code,
     workspace::{array, string},
 };
@@ -23,10 +24,16 @@ pub(super) struct SuggestOptions {
     pub prefer_rating: bool,
     pub prefer_genres: Vec<String>,
     pub prefer_tags: Vec<String>,
+    /// Vibes to go towards, by id.
+    pub prefer_vibes: Vec<String>,
+    /// How much it counts to sound alike: a place in `SIMILAR`.
+    pub similar: usize,
     /// Any of them.
     pub genres: Vec<String>,
     /// All of them.
     pub tags: Vec<String>,
+    /// All of them, by id.
+    pub vibes: Vec<String>,
     pub bpm_range: Range,
     pub energy_range: Range,
     pub playlist: Option<String>,
@@ -44,8 +51,11 @@ impl Default for SuggestOptions {
             prefer_rating: false,
             prefer_genres: Vec::new(),
             prefer_tags: Vec::new(),
+            prefer_vibes: Vec::new(),
+            similar: 0,
             genres: Vec::new(),
             tags: Vec::new(),
+            vibes: Vec::new(),
             bpm_range: [None; 2],
             energy_range: [None; 2],
             playlist: None,
@@ -198,8 +208,14 @@ impl SuggestOptions {
             prefer_rating: prefer["rating"] == true,
             prefer_genres: names(&prefer["genres"]),
             prefer_tags: names(&prefer["tags"]),
+            prefer_vibes: names(&prefer["vibes"]),
+            similar: SIMILAR
+                .iter()
+                .position(|similar| prefer["similar"] == *similar)
+                .unwrap_or(usual.similar),
             genres: names(&filters["genres"]),
             tags: names(&filters["tags"]),
+            vibes: names(&filters["vibes"]),
             bpm_range: range(&filters["bpm"]),
             energy_range: range(&filters["energy"]),
             playlist: filters["playlistId"].as_str().map(str::to_owned),
@@ -208,7 +224,7 @@ impl SuggestOptions {
     }
 
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut value = json!({
             "version": 1,
             "bpm": self.bpm.map_or(json!("any"), number),
             "halfDouble": self.half_double,
@@ -227,13 +243,23 @@ impl SuggestOptions {
                 "playlistId": self.playlist,
                 "addedFrom": self.added[0], "addedTo": self.added[1],
             },
-        })
+        });
+        // The library writes these only where they are used, and saved options are compared.
+        if !self.prefer_vibes.is_empty() {
+            value["prefer"]["vibes"] = json!(self.prefer_vibes);
+        }
+        if self.similar > 0 {
+            value["prefer"]["similar"] = json!(SIMILAR[self.similar]);
+        }
+        if !self.vibes.is_empty() {
+            value["filters"]["vibes"] = json!(self.vibes);
+        }
+        value
     }
 
-    /// In one line: "±3 BPM, loose keys, near the energy plan, Deep House".
-    // The preview that fills a set shows it.
-    #[allow(dead_code)]
-    pub fn summary(&self) -> String {
+    /// In one line: "±3 BPM, loose keys, near the energy plan, darker, Deep House". `own` names
+    /// the user's vibes.
+    pub fn summary(&self, own: &Own) -> String {
         let mut parts = vec![
             match self.bpm {
                 None => "any BPM".to_owned(),
@@ -253,8 +279,11 @@ impl SuggestOptions {
         if self.prefer_rating {
             parts.push("higher ratings".into());
         }
+        parts.extend(vibes::steering(&self.prefer_vibes, self.similar, own));
         parts.extend(self.prefer_genres.iter().chain(&self.prefer_tags).cloned());
-        let only: Vec<_> = self.genres.iter().chain(&self.tags).cloned().collect();
+        let must = self.vibes.iter().map(|id| vibes::name(id, own));
+        let only = self.genres.iter().chain(&self.tags).map(String::as_str);
+        let only: Vec<_> = only.chain(must).collect();
         if !only.is_empty() {
             parts.push(format!("only {}", only.join(", ")));
         }
@@ -330,6 +359,7 @@ impl SuggestOptions {
         [
             !self.genres.is_empty(),
             !self.tags.is_empty(),
+            !self.vibes.is_empty(),
             self.bpm_range != [None; 2],
             self.energy_range != [None; 2],
             self.playlist.is_some(),
@@ -439,12 +469,17 @@ pub(super) fn accepted_keys(rule: KeyRule, before: &str, after: &str, in_set: bo
 mod tests {
     use super::*;
 
+    fn own() -> Own {
+        vec![("custom:1".into(), "Warehouse".into())]
+    }
+
     fn full() -> Value {
         json!({
             "version": 1, "bpm": 4.5, "halfDouble": false, "key": "strict",
-            "prefer": {"energy": false, "rating": true, "genres": ["Deep House"], "tags": ["Late"]},
+            "prefer": {"energy": false, "rating": true, "genres": ["Deep House"], "tags": ["Late"],
+                "vibes": ["dark", "custom:1"], "similar": "very"},
             "filters": {
-                "genres": ["House", "Disco"], "tags": ["Vocal"],
+                "genres": ["House", "Disco"], "tags": ["Vocal"], "vibes": ["hypnotic"],
                 "bpm": {"min": 120, "max": 128.5}, "energy": {"min": 5, "max": null},
                 "playlistId": "p1", "addedFrom": "2026-01-01", "addedTo": null,
             },
@@ -484,32 +519,35 @@ mod tests {
     fn a_summary_in_one_line() {
         let mut options = SuggestOptions::default();
         assert_eq!(
-            options.summary(),
+            options.summary(&own()),
             "±3 BPM, loose keys, near the energy plan"
         );
         options.prefer_genres = vec!["Deep House".into()];
         assert_eq!(
-            options.summary(),
+            options.summary(&own()),
             "±3 BPM, loose keys, near the energy plan, Deep House"
         );
         assert_eq!(
-            SuggestOptions::from_json(&full()).summary(),
-            "±4.5 BPM, strict keys, higher ratings, Deep House, Late, only House, Disco, Vocal, \
-             120–128.5 BPM, energy 5 and up, one playlist, by date added"
+            SuggestOptions::from_json(&full()).summary(&own()),
+            "±4.5 BPM, strict keys, higher ratings, darker, more Warehouse, \
+             very close in sound, Deep House, Late, only House, Disco, Vocal, hypnotic, 120–128.5 BPM, energy 5 and up, one playlist, by date added"
         );
         options =
             options.changed(&json!({"bpm": "any", "key": "off", "prefer": {"energy": false}}));
-        assert_eq!(options.summary(), "any BPM, any key, Deep House");
+        assert_eq!(options.summary(&own()), "any BPM, any key, Deep House");
     }
 
     #[test]
     fn a_proposed_change_leaves_the_rest() {
         let options = SuggestOptions::from_json(&full());
         let changed = options.changed(&json!({"filters": {"genres": [], "bpm": null}}));
+        let any = options.changed(&json!({"filters": {"vibes": []}}));
+        assert!(any.vibes.is_empty() && any.to_json()["filters"].get("vibes").is_none());
+        assert_eq!(changed.vibes, ["hypnotic"]);
         assert!(changed.genres.is_empty() && changed.bpm_range == [None; 2]);
         assert_eq!(changed.tags, ["Vocal"]);
         assert_eq!(changed.bpm, Some(4.5));
-        assert_eq!((options.filter_count(), changed.filter_count()), (6, 4));
+        assert_eq!((options.filter_count(), changed.filter_count()), (7, 5));
     }
 
     #[test]

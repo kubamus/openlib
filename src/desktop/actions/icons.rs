@@ -12,7 +12,7 @@ pub(super) fn icon(command: &str) -> &'static str {
         "bulk-edit" | "edit-playlist" | "edit" | "preset-rename" => "edit",
         "inspect" | "panel:details" => "info",
         "load-deck" | "load" => "record",
-        "find-matches" | "matches" | "panel:matches" | "suggest" | "suggest-tracks"
+        "find-matches" | "find-similar" | "similar" | "matches" | "panel:matches" | "suggest" | "suggest-tracks"
         | "workflow:suggestions" => "mix",
         "analyze" | "analyze-unanalyzed" | "waveform-look" => "waveform",
         "missing-keys" | "workflow:key" => "key",
@@ -39,6 +39,8 @@ pub(super) fn icon(command: &str) -> &'static str {
         "energy-menu" | "energy-estimate" | "energy-copy" | "workflow:energy" => "energy",
         "energy:clear" => "close",
         action if action.starts_with("energy:") => "energy",
+        "analyze-vibe" | "analyze-vibe-all" | "vibe-filter" | "new-vibe" | "new-vibe-selection"
+        | "suggest-genres" | "workflow:vibes" => "vibe",
         "track-columns" => "columns",
         "undo" => "undo",
         "activity" | "curve" | "set-curve" | "timeline" | "set-timeline" | "playlist-timeline" | "session-timeline" => "activity",

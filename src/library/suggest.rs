@@ -5,8 +5,8 @@ use super::sets::{Contents, Set, Slot};
 use super::*;
 use crate::set_mix;
 use crate::suggest::{
-    Cell, Fact, Found, Options, Past, Place, Plan, PlaylistGone, Search, Who, credit, movable,
-    reorder, tenth, whole,
+    Cell, Fact, Found, Options, Past, Place, Plan, PlaylistGone, Search, Similar, Who, credit,
+    movable, reorder, tenth, whole,
 };
 use chrono::{DateTime, Local, NaiveDate, SecondsFormat, Utc};
 use serde::Deserialize;
@@ -56,6 +56,7 @@ struct Facts {
     tracks: Vec<Fact>,
     by_id: HashMap<String, usize>,
     credits: HashMap<String, usize>,
+    vibes: Arc<vibe::Known>,
 }
 
 /// The local day a track was added. Some imports only know a day.
@@ -99,6 +100,7 @@ fn fact(id: String, path: String, data: &str, reader: &energy::Reader) -> Result
         rating: sets::positive(&track.rating),
         duration: sets::positive(&track.duration),
         added: added(&track.added_at),
+        sound: reader.vibes.published(&public),
         available: !truthy(&track.archived)
             && !truthy(&track.incoming)
             && public["missing"] == false,
@@ -137,6 +139,7 @@ impl Facts {
                 (rows, energy::Reader::only(db, ids.iter().copied())?)
             }
         };
+        let vibes = Arc::clone(&reader.vibes);
         let tracks = rows
             .into_par_iter()
             .map(|(id, path, data)| fact(id, path, &data, &reader))
@@ -149,6 +152,7 @@ impl Facts {
                 .collect(),
             tracks,
             credits: HashMap::new(),
+            vibes,
         };
         for index in 0..facts.tracks.len() {
             facts.tracks[index].credit = facts.credit(&facts.tracks[index].artist.clone());
@@ -252,7 +256,13 @@ impl Loaded {
         })
     }
 
-    fn search<'a>(&'a self, set: &Set, options: &'a Options) -> Search<'a> {
+    /// `anchors` are the tracks that others are to sound like.
+    fn search<'a>(
+        &'a self,
+        set: &Set,
+        options: &'a Options,
+        anchors: HashSet<usize>,
+    ) -> Search<'a> {
         Search::new(
             &self.facts.tracks,
             options,
@@ -261,6 +271,7 @@ impl Loaded {
             self.members.as_deref(),
             &self.past,
         )
+        .hear(&self.facts.vibes.customs, anchors)
     }
 }
 
@@ -361,9 +372,13 @@ fn suggest_slot(
         let index = *index.context("That track is no longer in your library.")?;
         // It does not go after itself, whatever is loosened.
         loaded.facts.tracks[index].available = false;
+        if options.only_similar() {
+            // Then nothing else may change the order, not even past choices.
+            loaded.past.clear();
+        }
     }
     let plan = loaded.facts.plan(&set.contents);
-    let search = loaded.search(&set, &options);
+    let search = loaded.search(&set, &options, plan.anchors(Some(index)));
     let place = search.place(&plan, index);
     let Found {
         tracks,
@@ -392,10 +407,17 @@ fn suggest_slot(
         "rows": tracks.iter().skip(offset).take(limit).map(row).collect::<Vec<_>>(),
         "message": tracks.is_empty().then_some("No track fits these rules."),
         "loosen": loosen.single, "loosenPair": loosen.pair,
-        "unknown": {"bpm": unknown.bpm, "key": unknown.key, "energy": unknown.energy},
+        "unknown": {"bpm": unknown.bpm, "key": unknown.key, "energy": unknown.energy, "vibe": unknown.vibe},
         "leftOut": unknown.tracks,
         "notes": notes,
     });
+    if options.prefer.similar != Similar::Off {
+        let compared = search.compared();
+        result["comparedWith"] = json!(compared);
+        if alone.is_some() && compared == 0 {
+            result["code"] = json!("trackNotAnalyzed");
+        }
+    }
     if let Some(kept) = payload["keepTrackId"].as_str()
         && !tracks
             .iter()
@@ -435,7 +457,8 @@ fn preview_fill(db: &Connection, payload: &Value) -> Result<Value> {
     };
     let mut loaded = Loaded::new(db, &set, &options)?;
     let mut plan = loaded.facts.plan(&set.contents);
-    let search = loaded.search(&set, &options);
+    // The tracks there are now, for every slot: what is filled in must not pull the rest along.
+    let search = loaded.search(&set, &options, plan.anchors(None));
     let before = plan.summary(search.facts);
 
     let (mut holes, mut skipped) = (Vec::new(), Vec::new());
@@ -726,6 +749,24 @@ impl Presets {
         }
         presets.save(db)
     }
+}
+
+/// The presets and remembered options that ask for a vibe.
+pub(super) fn vibe_uses(db: &Connection, vibe: &str) -> Vec<Value> {
+    // Presets of a newer version cannot be looked into.
+    let presets = Presets::load(db).unwrap_or_default();
+    let asks = |options: &Options| {
+        let mut asked = options.prefer.vibes.iter().chain(&options.filters.vibes);
+        asked.any(|id| id == vibe)
+    };
+    let using = presets.list.iter().filter(|preset| asks(&preset.options));
+    let mut found: Vec<_> = using
+        .map(|preset| json!({"kind": "preset", "id": preset.id, "name": preset.name}))
+        .collect();
+    if presets.last.as_ref().is_some_and(asks) {
+        found.push(json!({"kind": "options"}));
+    }
+    found
 }
 
 /// Takes over the presets of a backup. One without any leaves none; one whose presets cannot

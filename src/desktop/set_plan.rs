@@ -21,6 +21,7 @@ use super::{
     Deck, MainWindow, PlanRow, SetPlan as View, Workspace,
     actions::energy_cell,
     sets::{count, slot_text},
+    suggest::vibes::{self, Own},
     suggest_options::SuggestOptions,
     workspace::{Controller, array, make_row, model, refill, string},
 };
@@ -77,6 +78,8 @@ enum Kind {
 struct Fill {
     /// The rules used last, then the presets. Empty until they were read.
     rules: Vec<(String, SuggestOptions)>,
+    /// The user's vibes, which the rules can name.
+    vibes: Own,
     chosen: usize,
     named: bool,
     /// Slots that are to stay empty.
@@ -156,7 +159,7 @@ impl Sheet {
             options["prefer"]["energy"] = json!(false);
         }
         let of_set = words::set_rules(&self.set["rules"]);
-        let options = SuggestOptions::from_json(&options).summary();
+        let options = SuggestOptions::from_json(&options).summary(&fill.vibes);
         if of_set.is_empty() {
             format!("Rules: {options}")
         } else {
@@ -175,7 +178,8 @@ fn plan_fill(
     let (presets, options) = match options {
         Some(options) => (Value::Null, options),
         None => {
-            let presets = backend.run("suggestPresets", json!({}))?;
+            let mut presets = backend.run("suggestPresets", json!({}))?;
+            presets["vibes"] = vibes::own(backend);
             let last = presets["last"].clone();
             (presets, last)
         }
@@ -447,6 +451,7 @@ impl Controller {
             {
                 let presets = &answer["presets"];
                 let last = SuggestOptions::from_json(&presets["last"]);
+                fill.vibes = vibes::read_own(&presets["vibes"]);
                 fill.rules = vec![("Rules used last".to_owned(), last)];
                 fill.rules
                     .extend(array(&presets["presets"]).iter().map(|preset| {

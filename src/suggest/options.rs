@@ -1,6 +1,8 @@
 //! What the user asks of suggestions, and the rules a whole set keeps to.
 
+use super::Similar;
 use crate::library::fold;
+use crate::sound::Vibe;
 use crate::tools::KeyRule;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::NaiveDate;
@@ -11,6 +13,7 @@ use std::ops::RangeInclusive;
 
 const VERSION: u32 = 1;
 const MAX_NAMES: usize = 100;
+const MAX_STEER: usize = 4;
 
 /// The source playlist of the options was deleted. The search is never widened instead.
 #[derive(Debug)]
@@ -109,6 +112,9 @@ pub struct Prefer {
     pub genres: Vec<String>,
     pub tags: Vec<String>,
     pub rating: bool,
+    /// Vibes to steer towards.
+    pub vibes: Vec<String>,
+    pub similar: Similar,
 }
 
 /// Lowest and highest, at least one of them.
@@ -123,6 +129,8 @@ pub struct Filters {
     pub playlist: Option<String>,
     pub added_from: Option<NaiveDate>,
     pub added_to: Option<NaiveDate>,
+    /// All of them.
+    pub vibes: Vec<String>,
 }
 
 impl Default for Options {
@@ -136,6 +144,8 @@ impl Default for Options {
                 genres: Vec::new(),
                 tags: Vec::new(),
                 rating: false,
+                vibes: Vec::new(),
+                similar: Similar::Off,
             },
             filters: Filters::default(),
         }
@@ -194,6 +204,15 @@ fn names(value: &Value, label: &str) -> Result<Vec<String>> {
         }
     }
     Ok(names)
+}
+
+/// Vibes by id. One that was deleted is still an id: no track has it.
+fn vibes(value: &Value) -> Result<Vec<String>> {
+    let vibes = names(value, "Vibes")?;
+    for id in &vibes {
+        ensure!(Vibe::parse(id).is_some(), "Unknown vibe: {id}.");
+    }
+    Ok(vibes)
 }
 
 fn range(
@@ -291,12 +310,24 @@ impl Options {
         Ok(options)
     }
 
+    /// Whether nothing but sounding alike is asked for.
+    pub fn only_similar(&self) -> bool {
+        let prefer = &self.prefer;
+        prefer.similar != Similar::Off
+            && self.bpm.is_none()
+            && self.key == KeyRule::Off
+            && !(prefer.energy || prefer.rating)
+            && prefer.genres.is_empty()
+            && prefer.tags.is_empty()
+            && prefer.vibes.is_empty()
+    }
+
     pub fn show(&self) -> Value {
         let range = |range: Option<Range>| {
             range.map(|(min, max)| json!({"min": min.map(number), "max": max.map(number)}))
         };
         let (prefer, filters) = (&self.prefer, &self.filters);
-        json!({
+        let mut shown = json!({
             "version": VERSION,
             "bpm": self.bpm.map_or(json!("any"), number),
             "halfDouble": self.half_double,
@@ -316,7 +347,22 @@ impl Options {
                 "addedFrom": filters.added_from.map(|day| day.to_string()),
                 "addedTo": filters.added_to.map(|day| day.to_string()),
             },
-        })
+        });
+        // Only where they are used, so that options without them stay readable for an OpenLib
+        // from before vibes.
+        if !prefer.vibes.is_empty() {
+            shown["prefer"]["vibes"] = json!(prefer.vibes);
+        }
+        if prefer.similar != Similar::Off {
+            let name = Similar::NAMES
+                .iter()
+                .find(|(similar, _)| *similar == prefer.similar);
+            shown["prefer"]["similar"] = json!(name.map(|(_, name)| name));
+        }
+        if !filters.vibes.is_empty() {
+            shown["filters"]["vibes"] = json!(filters.vibes);
+        }
+        shown
     }
 }
 
@@ -328,6 +374,33 @@ impl Prefer {
                 "genres" => self.genres = names(value, "Genres")?,
                 "tags" => self.tags = names(value, "Tags")?,
                 "rating" => self.rating = switch(value, "Prefer rating")?,
+                "vibes" => {
+                    let ids = vibes(value)?;
+                    ensure!(
+                        ids.len() <= MAX_STEER,
+                        "Steer towards at most {MAX_STEER} vibes."
+                    );
+                    let parsed: Vec<_> = ids.iter().filter_map(|id| Vibe::parse(id)).collect();
+                    for (index, one) in parsed.iter().enumerate() {
+                        if let Some(other) = parsed[index + 1..]
+                            .iter()
+                            .position(|other| one.opposite(*other))
+                        {
+                            bail!(
+                                "Choose either {} or {}, not both.",
+                                ids[index],
+                                ids[index + 1 + other]
+                            );
+                        }
+                    }
+                    self.vibes = ids;
+                }
+                "similar" => {
+                    self.similar = Similar::NAMES
+                        .iter()
+                        .find_map(|(similar, name)| (value == name).then_some(*similar))
+                        .context("Choose off, close or very for similar.")?;
+                }
                 _ => return unknown(&format!("prefer.{field}")),
             }
         }
@@ -360,6 +433,7 @@ impl Filters {
                 }
                 "addedFrom" => self.added_from = optional_day(value)?,
                 "addedTo" => self.added_to = optional_day(value)?,
+                "vibes" => self.vibes = vibes(value)?,
                 _ => return unknown(&format!("filters.{field}")),
             }
         }

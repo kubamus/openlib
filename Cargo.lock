@@ -3414,6 +3414,8 @@ dependencies = [
  "regex",
  "rfd",
  "roxmltree",
+ "rten",
+ "rten-tensor",
  "rusqlite",
  "rustfft",
  "serde",

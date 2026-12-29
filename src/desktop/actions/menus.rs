@@ -111,11 +111,15 @@ fn track_menu(menu: TrackMenu<'_>) -> (Vec<MenuOption>, Vec<MenuOption>) {
     }
     if one {
         items.push(section(item("Find matches", "find-matches")));
+        items.push(item("Find similar", "find-similar"));
         items.push(enabled(item("Analyze…", "analyze"), found));
+        items.push(enabled(item("Analyze vibe…", "analyze-vibe"), found));
         items.push(item("Phrases…", "workflow:phrases"));
         items.push(enabled(item("Spectrogram", "spectrogram"), found));
     } else {
         items.push(section(enabled(item("Analyze…", "analyze"), found)));
+        items.push(enabled(item("Analyze vibe…", "analyze-vibe"), found));
+        items.push(item("New vibe from selection…", "new-vibe-selection"));
     }
     match menu.view {
         "incoming" => items.push(item("Mark as reviewed", "review-incoming")),
@@ -373,6 +377,7 @@ impl Controller {
                         ..item("Preview transition…", "transition")
                     }),
                     item("Find matches", "matches"),
+                    item("Find similar", "similar"),
                     item("Show in library", "show"),
                 ];
                 if self.sets().open_id().is_some() {
@@ -536,7 +541,7 @@ mod tests {
     #[test]
     fn one_track_gets_the_whole_menu() {
         let (items, files) = track_menu(TrackMenu { count: 1, view: "library", ..Default::default() });
-        assert_eq!(items.len(), 15);
+        assert_eq!(items.len(), 17);
         assert_eq!(items[0].label, "Play");
         assert_eq!(items.iter().filter(|item| item.section).count(), 3);
         assert!(items.iter().chain(&files).all(|item| !item.icon.is_empty() && !item.disabled));
@@ -553,7 +558,7 @@ mod tests {
     #[test]
     fn several_tracks_leave_out_what_needs_one() {
         let (items, files) = track_menu(TrackMenu { count: 3, manual: true, ..Default::default() });
-        for action in ["play", "inspect", "spectrogram", "workflow:phrases", "find-matches"] {
+        for action in ["play", "inspect", "spectrogram", "workflow:phrases", "find-matches", "find-similar"] {
             assert!(!actions(&items).contains(&action), "{action}");
         }
         for action in ["reveal", "copy-track-path", "load-deck", "relink"] {

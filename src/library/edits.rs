@@ -55,6 +55,9 @@ pub(super) fn playlist(db: &Connection, value: &Value, old: Option<&Value>) -> R
             if rule["field"] == "energyLevel" {
                 energy::check_rule(rule)?;
             }
+            if rule["field"] == "vibes" {
+                vibe::check_rule(rule)?;
+            }
         }
         if rules.is_empty() {
             playlist["smartRules"] = Value::Null;

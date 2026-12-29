@@ -1,0 +1,744 @@
+import { ListView, ScrollView } from "std-widgets.slint";
+import { ActionButton, IconButton, TextButton, TextField, Theme, Sheet, VectorIcon } from "theme.slint";
+import { VibeCell, VibeGrid } from "vibe-grid.slint";
+import { Workspace } from "workspace-data.slint";
+import { Focus, FocusTrap } from "focus.slint";
+import { Deck } from "deck.slint";
+
+// A line between two opposites.
+export struct VibeLine {
+    left: string,
+    right: string,
+    // From -5, all the way to the left, to 5.
+    position: int,
+    // The side that is clear, -1 or 1, or 0.
+    clear: int,
+    spoken: string,
+}
+
+// A track in one of the lists of the sheets.
+export struct VibeRow {
+    id: string,
+    title: string,
+    detail: string,
+    // Something is wrong with it, and `detail` says what.
+    warn: bool,
+    genre: string,
+    note: string,
+    ticked: bool,
+    spoken: string,
+}
+
+// What tracks sound like. The logic is in src/desktop/actions/vibes.rs, that of the sheets in
+// vibe_maker.rs and genres.rs beside it.
+export global Vibes {
+    // Track details.
+    in property <bool> known;
+    in property <[VibeLine]> lines;
+    in property <[VibeLine]> less-lines;
+    in property <string> own;
+
+    // The filter.
+    in property <bool> any-known;
+    in property <[VibeCell]> poles;
+    in property <[VibeCell]> yours;
+    // What is chosen, in the words of the button. Empty for nothing.
+    in property <string> chosen;
+    in-out property <bool> menu-open;
+    in-out property <length> anchor-x;
+    callback toggle(string);
+    callback clear();
+
+    // The sheet that is open: "model", "maker", "genres" or none.
+    in property <string> dialog;
+    callback close();
+    // A click beside the sheet. It must not throw away what was typed.
+    callback close-beside();
+
+    // The download, which goes on without its sheet.
+    in property <bool> downloading;
+    in property <float> share;
+    in property <string> progress;
+    // What happens after it.
+    in property <string> purpose;
+    in property <string> model-error;
+    in property <string> model-submit;
+    callback download();
+    callback cancel-download();
+
+    // The lists.
+    callback play(string);
+
+    in-out property <string> name;
+    in-out property <string> search;
+    in property <[VibeRow]> found;
+    in property <[VibeRow]> examples;
+    in property <string> examples-title;
+    in property <[VibeRow]> having;
+    in property <string> having-title;
+    // In place of the list while there is nothing to show in it.
+    in property <string> having-hint;
+    in property <string> maker-note;
+    in property <string> maker-error;
+    // Some examples are not analyzed, and could be.
+    in property <bool> maker-offers;
+    in property <bool> maker-ready;
+    callback typed();
+    callback searched();
+    callback add(int);
+    callback remove(int);
+    callback analyze-examples();
+    callback save();
+
+    in property <[VibeRow]> genres;
+    in property <string> genres-line;
+    in property <string> genres-note;
+    in property <string> genres-error;
+    in property <string> genres-submit;
+    in property <bool> genres-offer;
+    callback tick(int);
+    callback apply-genres();
+}
+
+component Pole inherits Text {
+    in property <bool> clear;
+    width: 84px; height: 100%;
+    color: root.clear ? Theme.fg : Theme.faint;
+    font-size: 12.5px; font-weight: root.clear ? 600 : 450;
+    vertical-alignment: center;
+    accessible-role: none;
+}
+
+component Line inherits Rectangle {
+    in property <VibeLine> line;
+    in property <int> index;
+    in property <bool> ring;
+    height: 25px;
+    accessible-role: list-item;
+    accessible-label: root.line.spoken;
+    accessible-item-index: root.index;
+    Pole { x: 0px; text: root.line.left; clear: root.line.clear < 0; }
+    bar := Rectangle {
+        x: 96px; width: parent.width - 192px;
+        y: 10px; height: 4px;
+        border-radius: 2px;
+        background: Theme.surface-hi;
+        Rectangle { x: (parent.width - 1px) / 2; y: -2px; width: 1px; height: 8px; background: Theme.field-focus; }
+        Rectangle {
+            x: parent.width * (50 + 9 * root.line.position) / 100 - 5px; y: -3px;
+            width: 10px; height: 10px; border-radius: 5px;
+            background: root.line.clear != 0 ? Theme.fg : Theme.faint;
+        }
+    }
+    Pole { x: parent.width - self.width; text: root.line.right; clear: root.line.clear > 0; horizontal-alignment: right; }
+    if root.ring : Rectangle {
+        x: -6px; width: parent.width + 12px; y: 1px; height: 23px;
+        border-radius: Theme.radius-nav; border-width: 2px; border-color: Theme.focus;
+    }
+}
+
+component Small inherits Text {
+    height: 20px;
+    color: Theme.faint; font-size: 12px; font-weight: 550;
+    vertical-alignment: center;
+    accessible-role: none;
+}
+
+// What the track in Track details sounds like. Only to read: the lines are one stop.
+export component VibeDetails inherits VerticalLayout {
+    spacing: 4px;
+    HorizontalLayout {
+        height: 20px;
+        Text { accessible-role: none; text: "Vibe"; color: Theme.muted; font-size: 12px; font-weight: 500; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+        if Vibes.known : Text { accessible-role: none; text: "estimated"; color: Theme.faint; font-size: 12px; vertical-alignment: center; }
+    }
+    if !Vibes.known : HorizontalLayout {
+        height: 30px;
+        Text { horizontal-stretch: 1; min-width: 0px; text: "Not analyzed yet"; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
+        TextButton {
+            label: "Analyze vibe…"; text-size: 12px;
+            enabled: !Workspace.inspector-missing && !Workspace.busy;
+            clicked => { Workspace.command("analyze-vibe"); Focus.settle(); }
+        }
+    }
+    if Vibes.known : group := Rectangle {
+        private property <int> cursor;
+        private property <int> count: Vibes.lines.length + Vibes.less-lines.length + (Vibes.own != "" ? 1 : 0);
+        private property <length> less-top: Vibes.lines.length * 25px + 8px;
+        private property <length> own-top: self.less-top + 20px + Vibes.less-lines.length * 25px + 8px;
+        private property <bool> ring: keys.has-focus && Focus.by-keys;
+        changed count => { self.cursor = min(self.cursor, self.count - 1); }
+        height: Vibes.own != "" ? self.own-top + max(20px, own.preferred-height) : self.own-top - 8px;
+        accessible-role: AccessibleRole.list;
+        accessible-label: "Vibe, estimated";
+        accessible-item-count: self.count;
+        accessible-delegate-focus: self.cursor;
+        forward-focus: keys;
+        TouchArea { clicked => { keys.focus(); } }
+        for line[index] in Vibes.lines : Line {
+            y: index * 25px;
+            line: line; index: index;
+            ring: group.ring && group.cursor == index;
+        }
+        Small { x: 0px; y: group.less-top; text: "Less reliable"; }
+        for line[index] in Vibes.less-lines : Line {
+            y: group.less-top + 20px + index * 25px;
+            line: line; index: Vibes.lines.length + index;
+            ring: group.ring && group.cursor == Vibes.lines.length + index;
+        }
+        if Vibes.own != "" : Rectangle {
+            y: group.own-top; height: max(20px, own.preferred-height);
+            accessible-role: list-item;
+            accessible-label: "Yours: " + Vibes.own;
+            accessible-item-index: group.count - 1;
+            Small { x: 0px; y: 0px; text: "Yours"; }
+            if group.ring && group.cursor == group.count - 1 : Rectangle {
+                x: -6px; width: parent.width + 12px; y: -1px; height: parent.height + 2px;
+                border-radius: Theme.radius-nav; border-width: 2px; border-color: Theme.focus;
+            }
+        }
+        own := Text {
+            visible: Vibes.own != "";
+            x: 60px; y: group.own-top; width: parent.width - 60px;
+            text: Vibes.own; color: Theme.fg; font-size: 12.5px; font-weight: 600;
+            horizontal-alignment: right; wrap: word-wrap;
+            accessible-role: none;
+        }
+        keys := FocusScope {
+            width: 0px; height: 0px;
+            key-pressed(event) => {
+                if (event.modifiers.alt || event.modifiers.control || event.modifiers.meta) { return reject; }
+                if (event.text == Key.UpArrow || event.text == Key.LeftArrow) { group.cursor = max(0, group.cursor - 1); return accept; }
+                if (event.text == Key.DownArrow || event.text == Key.RightArrow) { group.cursor = min(group.count - 1, group.cursor + 1); return accept; }
+                if (event.text == Key.Home) { group.cursor = 0; return accept; }
+                if (event.text == Key.End) { group.cursor = group.count - 1; return accept; }
+                return reject;
+            }
+        }
+    }
+    if Vibes.known : HorizontalLayout {
+        height: 30px;
+        Rectangle { horizontal-stretch: 1; }
+        TextButton {
+            label: "Find similar"; text-size: 12.5px; text-weight: 550;
+            tooltip: "Tracks that sound close to this one";
+            clicked => { Workspace.command("find-similar"); }
+        }
+    }
+}
+
+// Looks like the other filters, but opens the grid.
+export component VibeFilter inherits Rectangle {
+    in property <length> fit-limit: 170px;
+    private property <bool> active: Vibes.chosen != "";
+    private property <brush> ink: root.active || Vibes.menu-open ? Theme.fg : Theme.muted;
+    private property <length> here: self.absolute-position.x;
+    init => { Vibes.anchor-x = self.absolute-position.x; }
+    changed here => { Vibes.anchor-x = root.here; }
+    function open() {
+        Vibes.anchor-x = self.absolute-position.x;
+        Vibes.menu-open = !Vibes.menu-open;
+    }
+    min-width: min(caption.preferred-width + 43px, root.fit-limit);
+    max-width: self.min-width;
+    height: 30px;
+    horizontal-stretch: 0;
+    border-radius: Theme.radius;
+    border-width: focus.has-focus && Focus.by-keys ? 2px : 0px;
+    border-color: Theme.focus;
+    background: hit.pressed || root.active || Vibes.menu-open ? Theme.press : hit.has-hover ? Theme.surface-hi : Theme.surface;
+    animate background { duration: Theme.quick; easing: ease; }
+    forward-focus: focus;
+    accessible-role: button;
+    accessible-label: "Filter by vibe" + (root.active ? ": " + Vibes.chosen : "");
+    accessible-expandable: true;
+    accessible-expanded: Vibes.menu-open;
+    accessible-action-default => { root.open(); }
+    accessible-action-expand => { root.open(); }
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 12px; spacing: 7px;
+        caption := Text {
+            horizontal-stretch: 1; min-width: 0px;
+            text: root.active ? Vibes.chosen : "Vibe";
+            color: root.ink; font-size: 12.5px; font-weight: 600;
+            vertical-alignment: center; overflow: elide;
+            accessible-role: none;
+        }
+        VectorIcon { name: "chevron-down"; size: 12px; tint: root.ink; y: (parent.height - self.size) / 2; }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return || event.text == Key.DownArrow) { root.open(); return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea { clicked => { focus.focus(); root.open(); } }
+}
+
+export component VibeMenu inherits Rectangle {
+    // From the top of the menu to the end of the window.
+    in property <length> room;
+    // What the grid needs, as in vibe-grid.slint.
+    private property <length> grid-height: ceil(Vibes.poles.length / 2) * 32px - 4px +
+        (Vibes.yours.length > 0 ? 32px + ceil(Vibes.yours.length / 2) * 32px : 0px);
+    private property <length> grid-room: min(root.grid-height, root.room - 78px);
+    private property <bool> scrolls: root.grid-height > root.grid-room;
+    width: 300px;
+    height: Vibes.any-known ? root.grid-room + 66px : hint.preferred-height + 72px;
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Theme.line-hi;
+    background: Theme.over;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: Theme.shadow;
+    drop-shadow-offset-y: 8px;
+    accessible-role: groupbox;
+    accessible-label: "Filter by vibe";
+    init => { trap.enter(); }
+    TouchArea {}
+    trap := FocusTrap {
+        loose: true;
+        hint := Text {
+            visible: !Vibes.any-known;
+            x: 14px; y: 14px; width: parent.width - 28px;
+            text: "No track is analyzed yet. OpenLib listens to a few parts of a track to describe its vibe.";
+            color: Theme.muted; font-size: 13px; wrap: word-wrap;
+        }
+        if !Vibes.any-known : ActionButton {
+            x: 14px; y: hint.preferred-height + 26px; width: self.preferred-width;
+            label: "Analyze vibe…";
+            clicked => { Vibes.menu-open = false; Workspace.command("analyze-vibe-all"); }
+        }
+        if Vibes.any-known : scroll := ScrollView {
+            x: 11px; y: 11px;
+            width: parent.width - 22px; height: root.grid-room + 6px;
+            horizontal-scrollbar-policy: always-off;
+            vertical-scrollbar-policy: root.scrolls ? as-needed : always-off;
+            content-width: self.width;
+            content-height: root.grid-height + 6px;
+            grid := VibeGrid {
+                x: 3px; y: 3px; width: root.width - 28px - (root.scrolls ? 10px : 0px);
+                label: "Vibes a track must have";
+                poles: Vibes.poles; yours: Vibes.yours;
+                toggled(id) => { Vibes.toggle(id); }
+                changed cursor-top => {
+                    if (self.cursor-top < -scroll.content-y) { scroll.content-y = -self.cursor-top; }
+                    else if (self.cursor-top + 34px > scroll.height - scroll.content-y) { scroll.content-y = scroll.height - self.cursor-top - 34px; }
+                }
+            }
+        }
+        if Vibes.any-known : HorizontalLayout {
+            x: 14px; y: root.height - 40px; width: parent.width - 28px; height: 30px;
+            TextButton { label: "New from examples…"; clicked => { Vibes.menu-open = false; Workspace.command("new-vibe"); } }
+            Rectangle { horizontal-stretch: 1; }
+            TextButton { label: "Clear"; description: "Clear vibes"; enabled: Vibes.chosen != ""; clicked => { Vibes.clear(); } }
+        }
+    }
+}
+
+component Bar inherits Rectangle {
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.surface;
+    clip: true;
+    accessible-role: progress-indicator;
+    accessible-label: "Download of the vibe model";
+    accessible-value: round(clamp(Vibes.share, 0, 1) * 100);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    Rectangle { x: 0px; width: clamp(Vibes.share, 0, 1) * parent.width; background: Theme.accent; }
+}
+
+// The download in Library activity.
+export component VibeDownload inherits VerticalLayout {
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 8px;
+        Text { horizontal-stretch: 1; min-width: 0px; text: "Vibe model · " + Vibes.progress; color: Theme.fg; font-size: 12px; vertical-alignment: center; overflow: elide; }
+        ActionButton {
+            label: "Cancel"; description: "Cancel the download"; quiet: true;
+            min-height: 26px; preferred-height: 26px; max-height: 26px;
+            clicked => { Vibes.cancel-download(); }
+        }
+    }
+    Bar {}
+}
+
+component Heading inherits Text {
+    color: Theme.fg; font-size: 16px; font-weight: 650;
+    accessible-role: none;
+}
+
+component ModelSheet inherits Rectangle {
+    accessible-role: groupbox;
+    accessible-label: "Vibe model";
+    init => { trap.enter(); }
+    trap := FocusTrap {
+        Sheet {
+            width: min(parent.width - 48px, 440px);
+            height: content.preferred-height;
+            TouchArea {}
+            content := VerticalLayout {
+                padding: 20px; spacing: 14px;
+                Heading { text: "Vibe model"; }
+                Text {
+                    text: "OpenLib can listen to your tracks and describe how they sound, such as dark or bright, chilled or driving. It needs a model for that.";
+                    color: Theme.muted; font-size: 13px; wrap: word-wrap;
+                }
+                Text {
+                    text: "282 MB, once, from Hugging Face. After that everything stays on this Mac.";
+                    color: Theme.fg; font-size: 13px; wrap: word-wrap;
+                }
+                if Vibes.purpose != "" : Text { text: Vibes.purpose; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+                if Vibes.downloading : VerticalLayout {
+                    spacing: 8px;
+                    Bar {}
+                    Text { text: Vibes.progress; color: Theme.muted; font-size: 12.5px; accessible-live-region: polite; }
+                    Text { text: "You can close this. Library activity shows the download."; color: Theme.faint; font-size: 12.5px; wrap: word-wrap; }
+                }
+                if Vibes.model-error != "" : Text {
+                    text: Vibes.model-error; color: Theme.danger; font-size: 13px; wrap: word-wrap;
+                    accessible-live-region: assertive;
+                }
+                HorizontalLayout {
+                    spacing: 8px; alignment: end;
+                    if Vibes.downloading : ActionButton { label: "Cancel download"; quiet: true; clicked => { Vibes.cancel-download(); Focus.settle(); } }
+                    ActionButton { label: Vibes.downloading ? "Close" : "Not now"; clicked => { Vibes.close(); } }
+                    if !Vibes.downloading : ActionButton {
+                        label: Vibes.model-error != "" ? "Try again" : Vibes.model-submit; primary: true;
+                        clicked => { Vibes.download(); Focus.settle(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component TickBox inherits Rectangle {
+    in property <bool> ticked;
+    in property <bool> pointed;
+    width: 16px; height: 16px;
+    border-radius: 4px;
+    background: root.ticked ? Theme.accent : root.pointed ? Theme.press : Theme.line-hi;
+    if root.ticked : VectorIcon { x: 2px; y: 2px; size: 12px; name: "check"; tint: Theme.ink; }
+}
+
+component Row inherits Rectangle {
+    in property <VibeRow> track;
+    in property <int> index;
+    in property <bool> current;
+    in property <bool> ticks;
+    in property <bool> removes;
+    in property <bool> adds;
+    callback reached();
+    callback acted();
+    callback removed();
+    private property <bool> pointed: hover.has-hover || play.hovered || box.has-hover || (root.removes && out.hovered);
+    private property <bool> loaded: Deck.track-id == root.track.id && !Deck.auditioning;
+    // As in the drawing: the track, its genre and the reason share what the box leaves.
+    private property <length> free: root.width - 20px - 28px - 24px;
+    private property <length> text-x: root.ticks ? 38px : 10px;
+    private property <length> title-end: root.ticks ? 38px + root.free * 0.38 : root.width - 10px;
+    private property <length> buttons: (root.pointed ? 32px : 0px) + (root.removes && (root.pointed || root.current) ? 28px : 0px);
+    accessible-role: list-item;
+    accessible-label: root.track.spoken;
+    accessible-item-index: root.index;
+    accessible-checkable: root.ticks;
+    accessible-checked: root.track.ticked;
+    accessible-action-default => { if (root.ticks || root.adds) { root.acted(); } else { Vibes.play(root.track.id); } }
+    // VoiceOver puts the keyboard on a row; it belongs to the list.
+    FocusScope {
+        width: 0px; height: 0px;
+        focus-on-tab-navigation: false;
+        changed has-focus => { if (self.has-focus) { root.reached(); } }
+    }
+    Rectangle {
+        y: 1px; height: parent.height - 2px;
+        border-radius: Theme.radius;
+        background: root.pointed ? Theme.hover : transparent;
+        border-width: root.current ? 2px : 0px; border-color: Theme.focus;
+    }
+    hover := TouchArea {
+        clicked => { root.reached(); if (root.adds) { root.acted(); } }
+        double-clicked => { if (!root.adds) { Vibes.play(root.track.id); } }
+    }
+    if root.ticks : TickBox { x: 10px; y: (parent.height - 16px) / 2; ticked: root.track.ticked; pointed: box.has-hover; }
+    box := TouchArea {
+        visible: root.ticks;
+        x: 0px; width: 34px;
+        clicked => { root.reached(); root.acted(); }
+    }
+    Text {
+        x: root.text-x; y: parent.height / 2 - 18px; height: 18px;
+        width: max(0px, root.title-end - self.x - root.buttons);
+        text: root.track.title; color: Theme.fg; font-size: 13px; font-weight: 600;
+        vertical-alignment: center; overflow: elide; accessible-role: none;
+    }
+    Text {
+        x: root.text-x; y: parent.height / 2; height: 18px;
+        width: max(0px, root.title-end - self.x - root.buttons);
+        text: root.track.detail; color: root.track.warn ? Theme.fg : Theme.muted; font-size: 12.5px;
+        font-weight: root.track.warn ? 600 : 450;
+        vertical-alignment: center; overflow: elide; accessible-role: none;
+    }
+    if root.ticks : Text {
+        x: root.title-end + 12px; width: root.free * 0.24; height: 100%;
+        text: root.track.genre; color: Theme.fg; font-size: 13px; font-weight: 600;
+        vertical-alignment: center; overflow: elide; accessible-role: none;
+    }
+    if root.ticks : Text {
+        x: root.width - 10px - self.width; width: root.free * 0.38; height: 100%;
+        text: root.track.note; color: Theme.muted; font-size: 12.5px;
+        vertical-alignment: center; wrap: word-wrap; overflow: elide; accessible-role: none;
+    }
+    play := IconButton {
+        x: root.title-end - 30px - (root.removes ? 28px : 0px); y: (parent.height - 28px) / 2;
+        width: 28px; height: 28px; horizontal-padding: 0px;
+        opacity: root.pointed ? 1 : 0;
+        icon: root.loaded && Deck.playing ? "pause" : "play"; icon-size: 13px; quiet: true;
+        tab-stop: false;
+        description: (root.loaded && Deck.playing ? "Pause " : "Play ") + root.track.title;
+        clicked => { root.reached(); Vibes.play(root.track.id); }
+    }
+    out := IconButton {
+        visible: root.removes;
+        x: root.title-end - 28px; y: (parent.height - 28px) / 2;
+        width: 28px; height: 28px; horizontal-padding: 0px;
+        opacity: root.pointed || root.current ? 1 : 0;
+        icon: "close"; icon-size: 11px; quiet: true;
+        tab-stop: false;
+        description: "Remove " + root.track.title;
+        clicked => { root.removed(); }
+    }
+}
+
+// Tracks as one stop: ↑ and ↓ move, Space plays, Return acts, ⌫ takes one out.
+component TrackList inherits FocusScope {
+    in property <[VibeRow]> rows;
+    in property <string> label;
+    in property <string> help: "Space plays a track";
+    in property <bool> ticks;
+    in property <bool> removes;
+    in property <bool> adds;
+    in property <length> row-height: 42px;
+    callback acted(int);
+    callback removed(int);
+    private property <int> cursor;
+    private property <int> last: root.rows.length - 1;
+    private property <int> page: max(1, floor(root.height / root.row-height) - 1);
+    changed last => { if (root.cursor > root.last) { root.cursor = max(0, root.last); } }
+    changed has-focus => { if (self.has-focus && Focus.by-keys) { root.reveal(); } }
+    accessible-role: AccessibleRole.list;
+    accessible-label: root.label;
+    accessible-description: root.help;
+    accessible-item-count: root.rows.length;
+    accessible-delegate-focus: Focus.row-in-view(root.cursor, list.content-y, list.visible-height, root.row-height);
+    // As in the preview of a fill: after a long jump Slint starts the list at a whole row, at its
+    // next layout. Then the row is brought into view once more.
+    private property <length> at: list.content-y;
+    changed at => {
+        if (landing.running && (root.cursor + 1) * root.row-height > list.visible-height - list.content-y) { landing.running = false; root.reveal(); }
+    }
+    landing := Timer { interval: 500ms; running: false; triggered => { self.running = false; } }
+    function reveal() {
+        let before = list.content-y;
+        if (root.cursor * root.row-height < -list.content-y) { list.content-y = -root.cursor * root.row-height; }
+        else if ((root.cursor + 1) * root.row-height > list.visible-height - list.content-y) { list.content-y = min(0px, list.visible-height - (root.cursor + 1) * root.row-height); }
+        if (abs(list.content-y - before) > list.visible-height) { landing.running = true; }
+    }
+    function go(to: int) {
+        root.cursor = clamp(to, 0, max(0, root.last));
+        root.reveal();
+    }
+    key-pressed(event) => {
+        if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) { return reject; }
+        if (event.text == Key.UpArrow || event.text == Key.DownArrow) { root.go(root.cursor + (event.text == Key.UpArrow ? -1 : 1)); return accept; }
+        if (event.text == Key.PageUp || event.text == Key.PageDown) { root.go(root.cursor + (event.text == Key.PageUp ? -root.page : root.page)); return accept; }
+        if (event.text == Key.Home || event.text == Key.End) { root.go(event.text == Key.Home ? 0 : root.last); return accept; }
+        if (root.last < 0) { return reject; }
+        if (event.text == " ") { if (!event.repeat) { root.reveal(); Vibes.play(root.rows[root.cursor].id); } return accept; }
+        if (event.text == Key.Return && (root.ticks || root.adds)) { if (!event.repeat) { root.reveal(); root.acted(root.cursor); } return accept; }
+        if ((event.text == Key.Backspace || event.text == Key.Delete) && root.removes) { if (!event.repeat) { root.removed(root.cursor); } return accept; }
+        return reject;
+    }
+    list := ListView {
+        accessible-role: none;
+        for row[index] in root.rows : Row {
+            height: root.row-height;
+            track: row; index: index;
+            ticks: root.ticks; removes: root.removes; adds: root.adds;
+            current: index == root.cursor && root.has-focus && Focus.by-keys;
+            reached => { root.cursor = index; root.focus(); }
+            acted => { root.acted(index); }
+            removed => { root.focus(); root.removed(index); }
+        }
+    }
+    if root.rows.length == 0 && root.has-focus && Focus.by-keys : Rectangle {
+        border-radius: Theme.radius; border-width: 2px; border-color: Theme.focus;
+    }
+}
+
+component Caption inherits Text {
+    height: 20px; min-width: 0px;
+    color: Theme.muted; font-size: 12.5px; font-weight: 600;
+    vertical-alignment: center; overflow: elide;
+}
+
+component MakerSheet inherits Rectangle {
+    accessible-role: groupbox;
+    accessible-label: "New vibe";
+    init => { trap.enter(); }
+    trap := FocusTrap {
+        Sheet {
+            width: min(parent.width - 48px, 760px);
+            height: min(parent.height - 48px, 600px);
+            TouchArea {}
+            VerticalLayout {
+                padding: 20px; spacing: 14px;
+                Heading { text: "New vibe"; }
+                Text {
+                    text: "Choose at least 3 tracks that share a sound you know. OpenLib finds your other tracks that sound like them.";
+                    color: Theme.muted; font-size: 13px; wrap: word-wrap;
+                }
+                TextField {
+                    accessible-label: "Name of the vibe";
+                    placeholder-text: "Name, such as Warehouse";
+                    text <=> Vibes.name;
+                    edited => { Vibes.typed(); }
+                    accepted => { if (Vibes.maker-ready && !Workspace.busy) { Vibes.save(); } }
+                }
+                HorizontalLayout {
+                    vertical-stretch: 1; spacing: 20px;
+                    VerticalLayout {
+                        horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; spacing: 6px;
+                        Caption { text: Vibes.examples-title; }
+                        TextField {
+                            icon: "search"; clearable: true;
+                            accessible-label: "Add an example";
+                            placeholder-text: "Add a track";
+                            text <=> Vibes.search;
+                            edited => { Vibes.searched(); }
+                            cleared => { Vibes.searched(); }
+                            accepted => { if (Vibes.found.length > 0) { Vibes.add(0); } }
+                        }
+                        // What was found takes the place of the examples, so nothing moves.
+                        Rectangle {
+                            vertical-stretch: 1; min-height: 84px;
+                            if Vibes.search != "" : TrackList {
+                                rows: Vibes.found; label: "Tracks found"; help: "Return adds a track, Space plays it"; adds: true;
+                                acted(index) => { Vibes.add(index); Focus.settle(); }
+                            }
+                            if Vibes.search != "" && Vibes.found.length == 0 : Text {
+                                x: 10px; y: 10px; width: parent.width - 20px;
+                                text: "No track found"; color: Theme.faint; font-size: 13px;
+                            }
+                            if Vibes.search == "" : TrackList {
+                                rows: Vibes.examples; label: Vibes.examples-title; help: "Space plays a track, Delete takes it out"; removes: true;
+                                removed(index) => { Vibes.remove(index); }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; spacing: 6px;
+                        Caption { text: Vibes.having-title; accessible-live-region: polite; }
+                        Rectangle {
+                            vertical-stretch: 1; min-height: 84px;
+                            if Vibes.having-hint == "" : TrackList { x: -10px; width: parent.width + 20px; rows: Vibes.having; label: Vibes.having-title; }
+                            if Vibes.having-hint != "" : Text {
+                                y: 6px;
+                                width: parent.width;
+                                text: Vibes.having-hint; color: Theme.faint; font-size: 13px; wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    height: 34px; spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1; min-width: 0px;
+                        text: Vibes.maker-error != "" ? Vibes.maker-error : Vibes.maker-note;
+                        color: Vibes.maker-error != "" ? Theme.danger : Theme.muted;
+                        font-size: 12.5px; vertical-alignment: center; wrap: word-wrap; overflow: elide;
+                        accessible-live-region: Vibes.maker-error != "" ? assertive : polite;
+                    }
+                    if Vibes.maker-offers : VerticalLayout {
+                        alignment: center;
+                        ActionButton { label: "Analyze vibe"; description: "Analyze the examples that are not analyzed"; quiet: true; clicked => { Vibes.analyze-examples(); Focus.settle(); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        ActionButton { label: "Cancel"; enabled: !Workspace.busy; clicked => { Vibes.close(); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        ActionButton { label: "Save vibe"; primary: true; enabled: Vibes.maker-ready && !Workspace.busy; clicked => { Vibes.save(); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component GenreSheet inherits Rectangle {
+    accessible-role: groupbox;
+    accessible-label: "Suggest genres";
+    init => { Focus.remember(); list.focus(); }
+    // An empty list is no place for the keyboard.
+    private property <string> line: Vibes.genres-line;
+    changed line => { if (Vibes.genres.length > 0) { list.focus(); } else { close.focus(); } }
+    FocusTrap {
+        Sheet {
+            width: min(parent.width - 48px, 760px);
+            height: min(parent.height - 48px, Vibes.genres.length == 0 ? 188px : 158px + Vibes.genres.length * 42px);
+            TouchArea {}
+            VerticalLayout {
+                padding: 20px; spacing: 12px;
+                Heading { text: "Suggest genres"; height: 22px; }
+                Text {
+                    text: Vibes.genres-line; color: Theme.muted; font-size: 13px; wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
+                Rectangle {
+                    vertical-stretch: 1; min-height: 20px;
+                    list := TrackList {
+                        // A little wider, so that the boxes line up with the text above.
+                        x: -10px; width: parent.width + 20px;
+                        rows: Vibes.genres; label: "Genres to set"; help: "Space plays a track, Return checks it or not";
+                        ticks: true;
+                        acted(index) => { Vibes.tick(index); }
+                    }
+                }
+                HorizontalLayout {
+                    height: 32px; spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1; min-width: 0px;
+                        text: Vibes.genres-error != "" ? Vibes.genres-error : Vibes.genres-note;
+                        color: Vibes.genres-error != "" ? Theme.danger : Theme.muted;
+                        font-size: 12.5px; vertical-alignment: center; wrap: word-wrap; overflow: elide;
+                        accessible-live-region: Vibes.genres-error != "" ? assertive : polite;
+                    }
+                    if Vibes.genres-offer : ActionButton { y: 1px; label: "Analyze vibe…"; quiet: Vibes.genres-submit != ""; clicked => { Vibes.close(); Workspace.command("analyze-vibe-all"); } }
+                    close := ActionButton { label: Vibes.genres-submit == "" ? "Close" : "Cancel"; quiet: Vibes.genres-submit != ""; enabled: !Workspace.busy; clicked => { Vibes.close(); } }
+                    if Vibes.genres-submit != "" : ActionButton {
+                        label: Vibes.genres-submit; primary: true;
+                        enabled: !Workspace.busy && Vibes.genres-submit != "Set no genres";
+                        clicked => { Vibes.apply-genres(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Whichever sheet is open.
+export component VibeSheets inherits Rectangle {
+    background: Theme.scrim;
+    TouchArea {
+        clicked => { Vibes.close-beside(); }
+        scroll-event(event) => { return accept; }
+    }
+    if Vibes.dialog == "model" : ModelSheet {}
+    if Vibes.dialog == "maker" : MakerSheet {}
+    if Vibes.dialog == "genres" : GenreSheet {}
+}

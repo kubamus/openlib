@@ -5,7 +5,8 @@ import { TagGrid } from "tag-grid.slint";
 import { TableLayout } from "table-layout.slint";
 import { Deck } from "deck.slint";
 import { Sets } from "sets.slint";
-import { Focus } from "focus.slint";
+import { VibeCell, VibeGrid } from "vibe-grid.slint";
+import { Focus, FocusTrap } from "focus.slint";
 
 // A track that fits.
 export struct SuggestRow {
@@ -68,6 +69,10 @@ export global Suggest {
     in property <string> track-id;
     // The track has neither a BPM nor a key.
     in property <bool> bare;
+    // What sounds like the track shows, in place of what mixes with it.
+    in property <bool> like;
+    // Why that cannot be said: "track" when nobody listened to it yet, "library" when to no other.
+    in property <string> gap;
 
     in property <[SuggestRow]> rows;
     in-out property <int> cursor;
@@ -92,6 +97,29 @@ export global Suggest {
     in property <bool> half-double;
     in property <int> key-mode;
     in property <string> keys;
+    // What the sound should be like: in words, the same where there is little room, and as it
+    // is said.
+    in property <bool> steering;
+    in property <string> vibe-words;
+    in property <string> vibe-brief;
+    in property <string> vibe-said;
+    // How close to stay: not, close or very close.
+    in property <int> similar;
+    in property <[VibeCell]> poles;
+    in property <[VibeCell]> yours;
+    // No track was analyzed for its vibe.
+    in property <bool> no-vibes;
+    // Why a vibe was not switched on.
+    in-out property <string> vibe-note;
+    // The popover of that menu, its right edge and its top. It stands beside the panel, so the
+    // tracks can be seen to change.
+    in-out property <bool> vibe-open;
+    in-out property <length> vibe-x;
+    in-out property <length> vibe-y;
+    // The vibes a track must have.
+    in property <[VibeCell]> must-poles;
+    in property <[VibeCell]> must-yours;
+    in property <string> must-words;
     in property <bool> prefer-energy;
     // Why the energy plan cannot be used.
     in property <string> no-energy;
@@ -116,6 +144,9 @@ export global Suggest {
     // A choice by its name, and what it is set to.
     callback choose(string, int);
     callback toggle(int, string);
+    // A vibe to go towards, or one a track must have.
+    callback steer(string);
+    callback must(string);
     // Something was typed, and whether it is finished.
     callback typed(bool);
     callback reset();
@@ -234,8 +265,16 @@ component Head inherits VerticalLayout {
         Text {
             horizontal-stretch: 1; min-width: 0px;
             text: Suggest.heading; accessible-live-region: polite;
-            accessible-label: Suggest.in-slot ? Suggest.title : "Matches for " + Suggest.around;
+            accessible-label: Suggest.in-slot ? Suggest.title : (Suggest.like ? "Sounds like " : "Matches for ") + Suggest.around;
             color: Theme.fg; font-size: 16px; font-weight: 650; vertical-alignment: center; overflow: elide;
+        }
+        if !Suggest.in-slot : Rectangle { width: 12px; }
+        if !Suggest.in-slot : TextButton {
+            y: -2px;
+            text-size: 12.5px;
+            label: Suggest.like ? "Back to mixes" : "Find similar";
+            description: Suggest.like ? "Back to mixes" : "Find similar, tracks that sound like this one";
+            clicked => { Suggest.command(Suggest.like ? "mixes" : "find-similar"); }
         }
         if Suggest.in-slot : IconButton {
             icon: "chevron-left"; width: 28px; min-height: 26px; max-height: 26px; horizontal-padding: 0px; quiet: true; enabled: Suggest.has-before && !Suggest.saving;
@@ -265,33 +304,101 @@ component Head inherits VerticalLayout {
     }
 }
 
-// How well a track must fit, and the way to everything else.
+// What the sound should be like, in the place and look of a `Select`. It opens `VibePopover`.
+component VibeMenu inherits Rectangle {
+    in property <string> words;
+    in property <length> panel-x;
+    private property <brush> ink: Suggest.steering || hit.has-hover || focus.has-focus ? Theme.fg : Theme.muted;
+    min-width: 60px;
+    preferred-width: caption.preferred-width + 30px;
+    max-width: self.preferred-width;
+    height: 30px;
+    horizontal-stretch: 0;
+    border-radius: Theme.radius;
+    border-width: focus.has-focus && !Suggest.vibe-open && Focus.by-keys ? 2px : 0px;
+    border-color: Theme.focus;
+    background: hit.pressed || Suggest.vibe-open ? Theme.press : hit.has-hover ? Theme.surface-hi : transparent;
+    animate background { duration: Theme.quick; easing: ease; }
+    forward-focus: focus;
+    accessible-role: combobox;
+    accessible-label: "Vibe";
+    accessible-value: Suggest.vibe-said;
+    accessible-expandable: true;
+    accessible-expanded: Suggest.vibe-open;
+    accessible-action-expand => { root.expand(); }
+    accessible-action-default => { root.expand(); }
+    function expand() {
+        // The popover gives the keyboard back to where it was.
+        focus.focus();
+        Suggest.vibe-x = root.panel-x - 8px;
+        Suggest.vibe-y = root.absolute-position.y;
+        Suggest.vibe-open = true;
+    }
+    HorizontalLayout {
+        padding-left: 8px; padding-right: 8px; spacing: 4px;
+        caption := Text {
+            horizontal-stretch: 1; min-width: 0px;
+            text: root.words; color: root.ink;
+            font-size: 12.5px; font-weight: Suggest.steering ? 650 : 500;
+            vertical-alignment: center; overflow: elide; accessible-role: none;
+        }
+        VectorIcon { name: "chevron-down"; size: 10px; tint: root.ink; y: (parent.height - self.size) / 2; }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return || event.text == Key.DownArrow || event.text == Key.UpArrow) {
+                root.expand();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    hit := TouchArea { clicked => { root.expand(); } }
+}
+
+component Measure inherits Text { visible: false; font-size: 12.5px; font-weight: 500; accessible-role: none; }
+
+// How well a track must fit.
 component Rules inherits VerticalLayout {
+    private property <[string]> bpm-rules: ["Same BPM", "Within 3 BPM", "Within … BPM", "Any BPM"];
+    private property <[string]> bpm-brief: ["Same BPM", "±3 BPM", "± … BPM", "Any BPM"];
+    private property <[string]> key-rules: ["Closest keys", "Keys that mix", "Any key"];
+    private property <[string]> key-brief: ["Closest", "Mixing", "Any key"];
     spacing: 4px;
-    Rectangle {
+    row := Rectangle {
         height: 30px;
+        // The words get shorter one after the other until the three menus fit. What a menu adds
+        // around its words is 30 px.
+        private property <length> room: self.width + 16px - 90px;
+        private property <length> vibe: max(vibe-words.preferred-width, vibe-bold.preferred-width);
+        private property <int> cut: bpm.preferred-width + key.preferred-width + self.vibe <= self.room ? 0 :
+            bpm-short.preferred-width + key.preferred-width + self.vibe <= self.room ? 1 :
+            bpm-short.preferred-width + key.preferred-width + vibe-short.preferred-width <= self.room ? 2 : 3;
+        bpm := Measure { text: root.bpm-rules[Suggest.bpm-mode]; }
+        bpm-short := Measure { text: root.bpm-brief[Suggest.bpm-mode]; }
+        key := Measure { text: root.key-rules[Suggest.key-mode]; }
+        vibe-words := Measure { text: Suggest.vibe-words; }
+        vibe-bold := Measure { text: Suggest.vibe-words; font-weight: Suggest.steering ? 650 : 500; }
+        vibe-short := Measure { text: Suggest.vibe-brief; font-weight: Suggest.steering ? 650 : 500; }
         HorizontalLayout {
             // The words line up with the rest, not what shows under the pointer.
-            x: -8px; width: parent.width + 8px;
+            x: -8px; width: parent.width + 16px;
+            alignment: start;
             Select {
                 quiet: true; horizontal-padding: 8px;
                 accessible-label: "BPM rule";
-                model: ["Same BPM", "Within 3 BPM", "Within … BPM", "Any BPM"]; current-index: Suggest.bpm-mode;
+                model: root.bpm-rules; current-index: Suggest.bpm-mode;
+                brief: row.cut > 0 ? root.bpm-brief[Suggest.bpm-mode] : "";
                 chosen(index, _) => { Suggest.choose("bpm", index); }
             }
             Select {
                 quiet: true; horizontal-padding: 8px;
                 accessible-label: "Key rule";
-                model: ["Closest keys", "Keys that mix", "Any key"]; current-index: Suggest.key-mode;
+                model: root.key-rules; current-index: Suggest.key-mode;
+                brief: row.cut > 2 ? root.key-brief[Suggest.key-mode] : "";
                 chosen(index, _) => { Suggest.choose("key", index); }
             }
-            Rectangle { horizontal-stretch: 1; min-width: 8px; }
-            if !Suggest.options-open : TextButton {
-                text-size: 12.5px;
-                label: Suggest.option-count == 0 ? "More" : "More · \{Suggest.option-count}";
-                description: Suggest.option-count == 0 ? "More options" : "More options, \{Suggest.option-count} set";
-                clicked => { Suggest.options-open = true; }
-            }
+            VibeMenu { panel-x: root.absolute-position.x - 14px; words: row.cut > 1 ? Suggest.vibe-brief : Suggest.vibe-words; }
         }
     }
     if Suggest.bpm-mode == 2 : HorizontalLayout {
@@ -304,6 +411,95 @@ component Rules inherits VerticalLayout {
             edited => { Suggest.typed(false); } accepted => { Suggest.typed(true); }
         }
         Text { horizontal-stretch: 1; text: "BPM apart"; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; accessible-role: none; }
+    }
+}
+
+component PopoverHeading inherits Text {
+    height: 18px;
+    color: Theme.faint; font-size: 12px; font-weight: 550;
+    vertical-alignment: center;
+}
+
+// What the vibe menu opens. It floats over the window like every menu.
+export component VibePopover inherits Rectangle {
+    in property <length> viewport-width;
+    in property <length> viewport-height;
+    init => {
+        Suggest.vibe-note = "";
+        trap.enter();
+    }
+    TouchArea {
+        clicked => { Suggest.vibe-open = false; }
+        scroll-event(event) => { return accept; }
+    }
+    card := Rectangle {
+        width: 300px;
+        height: min(content.preferred-height, root.viewport-height - 16px);
+        x: clamp(Suggest.vibe-x - self.width, 8px, max(8px, root.viewport-width - self.width - 8px));
+        y: clamp(Suggest.vibe-y, 8px, max(8px, root.viewport-height - self.height - 8px));
+        border-radius: Theme.radius-card;
+        border-width: 1px;
+        border-color: Theme.line-hi;
+        background: Theme.over;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: Theme.shadow;
+        drop-shadow-offset-y: 8px;
+        accessible-role: groupbox;
+        accessible-label: "Vibe of the matches";
+        TouchArea {}
+        trap := FocusTrap {
+            scroll := ScrollView {
+                horizontal-scrollbar-policy: always-off;
+                vertical-scrollbar-policy: content.preferred-height > card.height ? as-needed : always-off;
+                content-width: self.width;
+                content-height: content.preferred-height;
+                content := VerticalLayout {
+                    width: scroll.width;
+                    padding: 14px;
+                    spacing: 6px;
+                    if Suggest.no-vibes : HorizontalLayout {
+                        height: 30px; spacing: 12px;
+                        Text {
+                            horizontal-stretch: 1; min-width: 0px;
+                            text: "No track is analyzed yet"; color: Theme.muted; font-size: 13px;
+                            vertical-alignment: center; overflow: elide;
+                        }
+                        TextButton { ink: Theme.fg; label: "Analyze vibe…"; clicked => { Suggest.command("analyze-vibe"); } }
+                    }
+                    // What was chosen before can still be switched off.
+                    if !Suggest.no-vibes || Suggest.steering : VerticalLayout {
+                        spacing: 6px;
+                        PopoverHeading { text: Suggest.in-slot ? "Stay close to the sound of this set" : "Stay close to this track’s sound"; }
+                        Segments {
+                            label: Suggest.in-slot ? "Stay close to the sound of this set" : "Stay close to this track’s sound";
+                            labels: ["Off", "Close", "Very close"];
+                            current: Suggest.similar;
+                            chosen(index) => { Suggest.choose("similar", index); }
+                        }
+                        Rectangle { height: 2px; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            PopoverHeading { text: "Go more towards"; }
+                            // The line is there anyway, so nothing below it moves.
+                            PopoverHeading {
+                                horizontal-stretch: 1; accessible-live-region: assertive;
+                                text: Suggest.vibe-note; color: Theme.fg; horizontal-alignment: right;
+                            }
+                        }
+                        VibeGrid {
+                            label: "Go more towards";
+                            poles: Suggest.poles; yours: Suggest.yours;
+                            changed cursor-top => {
+                                let y = self.absolute-position.y - scroll.absolute-position.y + self.cursor-top;
+                                if (y < 0px) { scroll.content-y -= y; }
+                                else if (y > scroll.height - 34px) { scroll.content-y -= y - scroll.height + 34px; }
+                            }
+                            toggled(id) => { Suggest.steer(id); }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -690,6 +886,20 @@ component Options inherits VerticalLayout {
                 Heading { text: "Only from"; }
                 ListChoice { index: 2; description: "Only from genres"; }
                 ListChoice { index: 3; description: "Only with tags"; }
+                Disclosure {
+                    label: "Must-have vibes"; value: Suggest.must-words; open: Suggest.open-list == 4;
+                    flip => { Suggest.open-list = Suggest.open-list == 4 ? -1 : 4; }
+                }
+                if Suggest.open-list == 4 : VibeGrid {
+                    label: "Must-have vibes";
+                    poles: Suggest.must-poles; yours: Suggest.must-yours;
+                    changed cursor-top => {
+                        let y = self.absolute-position.y - scroll.absolute-position.y + self.cursor-top;
+                        if (y < 0px) { scroll.content-y -= y; }
+                        else if (y > scroll.height - 34px) { scroll.content-y -= y - scroll.height + 34px; }
+                    }
+                    toggled(id) => { Suggest.must(id); }
+                }
                 FromTo { label: "BPM"; name: "BPM"; hint-from: "From"; hint-to: "To"; from <=> Suggest.bpm-from; to <=> Suggest.bpm-to; }
                 FromTo { label: "Energy"; name: "energy"; hint-from: "From"; hint-to: "To"; from <=> Suggest.energy-from; to <=> Suggest.energy-to; }
                 HorizontalLayout {
@@ -747,7 +957,7 @@ component Options inherits VerticalLayout {
 }
 
 export component MatchesPanel inherits VerticalLayout {
-    private property <bool> asks: !Suggest.no-track && !Suggest.bare;
+    private property <bool> asks: !Suggest.no-track && !Suggest.bare && Suggest.gap == "";
     padding-top: 8px;
     spacing: 8px;
     alignment: stretch;
@@ -761,7 +971,7 @@ export component MatchesPanel inherits VerticalLayout {
             chosen(index) => { Suggest.command(index == 0 ? "track" : "slot"); }
         }
         if Suggest.in-slot || !Suggest.no-track : Head { padding-top: Sets.open-id != "" ? 6px : 0px; }
-        if root.asks : Rules {}
+        if root.asks && !Suggest.like : Rules {}
     }
     if Suggest.no-track : VerticalLayout {
         padding-left: 14px; padding-right: 14px; padding-top: 10px;
@@ -789,20 +999,45 @@ export component MatchesPanel inherits VerticalLayout {
             if !Suggest.in-slot && Deck.track-id != "" && !Deck.auditioning && Deck.track-id != Suggest.track-id : MatchLoaded { }
         }
     }
+    if Suggest.gap != "" : VerticalLayout {
+        padding-left: 14px; padding-right: 14px; padding-top: 10px;
+        spacing: 4px;
+        alignment: start;
+        vertical-stretch: 1;
+        Text { text: Suggest.gap == "track" ? "Analyze this track’s vibe first" : "Nothing to compare it with yet"; color: Theme.fg; font-size: 13.5px; font-weight: 600; accessible-live-region: polite; }
+        Text {
+            text: Suggest.gap == "track" ? "OpenLib has not listened to it, so it cannot say what sounds like it." : "No other track is analyzed for its vibe. Select more tracks and analyze them.";
+            color: Theme.muted; font-size: 12.5px; wrap: word-wrap;
+        }
+        if Suggest.gap == "track" : HorizontalLayout {
+            padding-top: 8px; alignment: start;
+            ActionButton { label: "Analyze vibe…"; clicked => { Suggest.command("analyze-vibe"); } }
+        }
+    }
     if root.asks && Suggest.options-open : Options { vertical-stretch: 1; }
     if root.asks && !Suggest.options-open : VerticalLayout {
         vertical-stretch: 1;
         spacing: 4px;
         VerticalLayout {
             padding-left: 14px; padding-right: 14px;
-            Rectangle {
-                height: 24px;
-                count := Text {
-                    width: 100%; height: 100%;
-                    text: Suggest.count; accessible-live-region: polite;
-                    color: Theme.faint; font-size: 12px; font-weight: 500; vertical-alignment: center; overflow: elide;
+            if !Suggest.like : HorizontalLayout {
+                height: 26px; spacing: 12px;
+                Rectangle {
+                    horizontal-stretch: 1; min-width: 0px;
+                    count := Text {
+                        width: 100%; height: 100%;
+                        text: Suggest.count; accessible-live-region: polite;
+                        color: Theme.faint; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide;
+                    }
+                    if count.preferred-width > count.width : Tooltip { TipBody { text: count.text; } }
                 }
-                if count.preferred-width > count.width : Tooltip { TipBody { text: count.text; } }
+                TextButton {
+                    y: -2px;
+                    text-size: 12.5px;
+                    label: Suggest.option-count == 0 ? "More" : "More · \{Suggest.option-count}";
+                    description: Suggest.option-count == 0 ? "More options" : "More options, \{Suggest.option-count} set";
+                    clicked => { Suggest.options-open = true; }
+                }
             }
             if Suggest.note != "" : Note {}
         }

@@ -6,6 +6,7 @@ mod phrases;
 mod prepare;
 mod settings;
 mod suggestions;
+mod vibes;
 
 use std::{
     cell::RefCell,
@@ -71,6 +72,7 @@ enum Page {
     Key,
     Energy,
     Suggestions,
+    Vibes,
     Api,
 }
 
@@ -99,6 +101,7 @@ impl Page {
             "key" => Self::Key,
             "energy" => Self::Energy,
             "suggestions" => Self::Suggestions,
+            "vibes" => Self::Vibes,
             "api" => Self::Api,
             _ => Self::Tools,
         }
@@ -195,6 +198,10 @@ impl Page {
                 "Matches",
                 "Matches are the tracks that fit after another one, or in a slot of a set. They can also learn from what you keep and play.",
             ),
+            Self::Vibes => (
+                "Vibes",
+                "OpenLib can listen to your tracks and describe how they sound, such as dark or bright, chilled or driving. These are estimates and can be wrong.",
+            ),
             Self::Api => (
                 "Local API",
                 "Allow other apps on this computer to access the OpenLib catalog over loopback HTTP.",
@@ -229,6 +236,7 @@ impl Page {
                 Self::Key,
                 Self::Energy,
                 Self::Suggestions,
+                Self::Vibes,
                 Self::Api,
                 Self::Backup,
                 Self::Restore,
@@ -251,6 +259,7 @@ impl Page {
             }
             Self::Energy => energy::open(backend),
             Self::Suggestions => suggestions::open(backend),
+            Self::Vibes => vibes::open(backend),
             Self::Watch | Self::Incoming | Self::Key | Self::Api => settings::open(self, backend),
         }
     }
@@ -728,6 +737,8 @@ enum CommandResult {
     PhrasePairPreview { from: String, out: f64, to: String, enter: f64 },
     MixPreview { from: String, out: f64, to: String, enter: f64 },
     CopyApiToken,
+    /// A command of the library, such as those of its menus.
+    Library(&'static str),
     Navigate(String),
     ChooseTrack {
         /// The row it is for.
@@ -1220,6 +1231,15 @@ impl Session {
                     Ok(_) => {}
                     Err(error) => Self::error(ui, error),
                 }
+            }
+            // Later, because it may open this page again while this session is in use here.
+            Ok(CommandResult::Library(command)) => {
+                let ui = ui.as_weak();
+                Timer::single_shot(Duration::ZERO, move || {
+                    if let Some(ui) = ui.upgrade() {
+                        ui.global::<Workspace>().invoke_command(command.into());
+                    }
+                });
             }
             Ok(CommandResult::Navigate(id)) => ui.global::<Workspace>().invoke_navigate(id.into()),
             Ok(CommandResult::Cancelled) => {}
