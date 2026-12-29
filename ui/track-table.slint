@@ -4,6 +4,7 @@ import { Workspace, TrackRow } from "workspace-data.slint";
 import { Deck } from "deck.slint";
 import { Focus } from "focus.slint";
 import { Sets } from "sets.slint";
+import { Scales, StepTip } from "scales.slint";
 import { TableLayout, TrackColumn } from "table-layout.slint";
 
 component SelectionBox inherits Rectangle {
@@ -63,6 +64,11 @@ component ColumnHeader inherits Rectangle {
     private property <length> art-size: TableLayout.row-height <= 30px ? 22px : 34px;
     private property <bool> drop-after;
     private property <bool> sortable: root.column.id != "waveform";
+    // A menu that closes can leave the pointer on a header. Only one that moves there asks what
+    // the scale means, which takes more room than the first rows can spare.
+    private property <length> came-x: -1px;
+    private property <length> came-y: -1px;
+    private property <bool> asked;
     // Pointer, keyboard and accessibility all sort through here.
     function sort() {
         if (root.sortable) { Workspace.sort(root.column.id); }
@@ -120,6 +126,12 @@ component ColumnHeader inherits Rectangle {
         data: TableLayout.drag-column(root.column.id);
         touch := TouchArea {
             clicked => { root.sort(); }
+            changed has-hover => { root.came-x = -1px; root.came-y = -1px; root.asked = false; }
+            pointer-event(event) => {
+                if (event.kind != PointerEventKind.move || !self.has-hover) { return; }
+                if (root.came-x < 0px) { root.came-x = self.mouse-x; root.came-y = self.mouse-y; }
+                else if (self.mouse-x != root.came-x || self.mouse-y != root.came-y) { root.asked = true; }
+            }
         }
     }
     if sort-focus.has-focus && Focus.by-keys : Rectangle {
@@ -176,7 +188,14 @@ component ColumnHeader inherits Rectangle {
             double-clicked => { TableLayout.resize-column(root.column.id, 0px); }
         }
     }
-    Tooltip { text: root.column.id == "title" ? @markdown("Click to sort by Title. Drag the right edge to resize.") : !root.sortable ? @markdown("Drag header to reorder or right edge to resize.") : @markdown("Click to sort by \{root.column.label}. Drag header to reorder or right edge to resize."); }
+    Tooltip {
+        TipBody {
+            text: (!root.asked ? "" : root.column.id == "rating" ? Scales.rating-help + "\n\n" : root.column.id == "energyLevel" ? Scales.energy-help + "\n\n" : "") +
+                (root.column.id == "title" ? "Click to sort by Title. Drag the right edge to resize." :
+                !root.sortable ? "Drag header to reorder or right edge to resize." :
+                "Click to sort by " + root.column.label + ". Drag header to reorder or right edge to resize.");
+        }
+    }
     ContextMenuArea {
         Menu {
             MenuItem { title: "Track columns…"; activated => { TableLayout.open-editor(); } }
@@ -207,6 +226,8 @@ component RowCell inherits Rectangle {
     in property <int> index;
     in property <bool> playing;
     in property <bool> row-hovered;
+    // The pointer is over this cell, as far as the row can tell.
+    in property <bool> pointed;
     private property <bool> tall: TableLayout.row-height > 30px;
     private property <length> art-size: TableLayout.row-height <= 30px ? 22px : 34px;
     private property <string> value:
@@ -240,9 +261,8 @@ component RowCell inherits Rectangle {
     private property <int> hover-star: 0;
     private property <string> tip: root.column.id == "cueCount" ?
         (root.track.cue-count > 0 ? "\{root.track.cue-count} cues/loops" : "") :
-        root.column.id == "rating" ?
-            (root.track.rating-value > 0 ? "Rated \{root.track.rating-value} / 5 (click a star to change or clear)" : "Click a star to rate") :
-        root.column.id == "energyLevel" ? (root.value == "" ? "" : root.track.energy-estimated ? "Estimated. Check it by ear" : "Set by you") :
+        // These two have a tip above them.
+        root.column.id == "rating" || root.column.id == "energyLevel" ? "" :
         (root.value == "—" ? "" : root.value);
     function edit() {
         Workspace.context-command(root.index, "tags-track");
@@ -338,6 +358,7 @@ component RowCell inherits Rectangle {
         accessible-role: slider;
         accessible-label: "Rating";
         accessible-value: root.track.rating-value;
+        accessible-description: root.track.rating-value > 0 ? Scales.rating-tips[root.track.rating-value - 1] : "";
         accessible-value-minimum: 0;
         accessible-value-maximum: 5;
         accessible-value-step: 1;
@@ -360,14 +381,20 @@ component RowCell inherits Rectangle {
                     tint: parent.lit ? Theme.star : root.hover-star > 0 || root.row-hovered ? Theme.line-hi : Theme.star-off;
                 }
                 star-hit := TouchArea {
+                    private property <int> ticket;
                     pointer-event(event) => {
                         if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
                             Workspace.open-context-menu("track", root.track.id, root.index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         }
                     }
                     changed has-hover => {
-                        if (self.has-hover) { root.hover-star = s + 1; }
-                        else if (root.hover-star == s + 1) { root.hover-star = 0; }
+                        if (self.has-hover) {
+                            root.hover-star = s + 1;
+                            self.ticket = StepTip.point(Scales.rating-tips[s], self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                        } else {
+                            if (root.hover-star == s + 1) { root.hover-star = 0; }
+                            StepTip.leave(self.ticket);
+                        }
                     }
                     clicked => {
                         let next = root.track.rating-value == s + 1 ? 0 : s + 1;
@@ -375,6 +402,16 @@ component RowCell inherits Rectangle {
                     }
                 }
             }
+        }
+    }
+
+    if root.column.id == "energyLevel" : Rectangle {
+        private property <bool> pointed: root.pointed;
+        private property <int> ticket;
+        changed pointed => {
+            if (self.pointed && root.track.energy-level > 0) {
+                self.ticket = StepTip.point(Scales.energy-tips[root.track.energy-level - 1] + (root.track.energy-estimated ? " Estimated, check it by ear." : ""), self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+            } else { StepTip.leave(self.ticket); }
         }
     }
 
@@ -512,6 +549,9 @@ component RowContent inherits HorizontalLayout {
     in property <length> wave-width;
     in property <bool> hide-genre;
     in property <bool> hovered;
+    // Where the pointer is in the row, when it is over nothing with a use of its own.
+    in property <bool> pointed;
+    in property <length> pointer-x;
     padding-right: 14px;
     Rectangle { width: TableLayout.select-width; }
     for column in TableLayout.columns : RowCell {
@@ -520,6 +560,7 @@ component RowContent inherits HorizontalLayout {
         column: column;
         playing: Deck.track-id == root.track.id;
         row-hovered: root.hovered;
+        pointed: root.pointed && root.pointer-x >= self.x && root.pointer-x < self.x + self.width;
         width: TableLayout.preview-column == column.id ? TableLayout.preview-width :
             column.id == "genre" && root.hide-genre ? 0px :
             column.elastic ? root.wave-width :
@@ -537,6 +578,8 @@ export component TrackTable inherits Rectangle {
     forward-focus: table-focus;
     // Genre steps aside when the default columns no longer fit comfortably.
     private property <length> room: list.visible-width - TableLayout.total-width;
+    private property <length> scrolled: list.content-y;
+    changed scrolled => { StepTip.hide(); }
     private property <bool> hide-genre: TableLayout.genre-yields && root.room < 280px;
     private property <length> full-width: TableLayout.total-width - (root.hide-genre ? TableLayout.genre-width : 0px) +
         (TableLayout.preview-column == "" ? 0px :
@@ -783,7 +826,7 @@ export component TrackTable inherits Rectangle {
                                 }
                                 clicked => { if (self.preserve-selection) { Workspace.select(index, false, false); } }
                                 double-clicked => { Workspace.play(index); }
-                                RowContent { track: track; index: index; hovered: row.hovered; flex-space: root.flex-space; wave-width: root.wave-width; hide-genre: root.hide-genre; }
+                                RowContent { track: track; index: index; hovered: row.hovered; pointed: touch.has-hover; pointer-x: touch.mouse-x; flex-space: root.flex-space; wave-width: root.wave-width; hide-genre: root.hide-genre; }
                             }
                         }
                         check := SelectionBox {

@@ -1,0 +1,23 @@
+// Scrolls a list by itself while something is dragged near one of its ends, faster nearer the
+// end. A system drag moves no TouchArea, so the list's DropArea says where the pointer is, and
+// has to cover the whole list: it then stays right while the list moves under a resting pointer.
+export component EdgeScroll {
+    // The drag is over the list, `pointer` from its start, of `extent`.
+    in property <bool> active;
+    in property <length> pointer;
+    in property <length> extent;
+    // How far the content should move, negative towards its end. The list stops at its ends.
+    callback scroll(length);
+    private property <length> zone: min(48px, root.extent / 3);
+    // -1 to 1: how deep into a zone the pointer is.
+    private property <float> push:
+        root.pointer < root.zone ? min(1, (root.zone - root.pointer) / root.zone) :
+        root.pointer > root.extent - root.zone ? -min(1, (root.pointer - root.extent + root.zone) / root.zone) : 0;
+    width: 0px;
+    height: 0px;
+    Timer {
+        interval: 16ms;
+        running: root.active && root.push != 0;
+        triggered => { root.scroll(root.push * 9px + (root.push > 0 ? 1px : -1px)); }
+    }
+}

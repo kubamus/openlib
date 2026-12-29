@@ -118,7 +118,7 @@ pub(super) fn own_of_track(track: &Value, own: &[Own]) -> String {
 }
 
 /// What the filter asks for, short enough for its button.
-pub(super) fn chosen(ids: &[String], own: &[Own]) -> String {
+pub(in crate::desktop) fn chosen(ids: &[String], own: &[Own]) -> String {
     let order = POLES
         .iter()
         .map(|pole| pole.0)

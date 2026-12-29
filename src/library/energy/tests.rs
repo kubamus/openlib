@@ -980,3 +980,112 @@ fn an_import_cannot_mark_a_reference() {
     assert_eq!(row["energyLevel"], 7);
     assert!(row["energyReference"].is_null());
 }
+
+impl Fixture {
+    /// The Clear and "Use estimates" of the app.
+    fn order(&self, what: &str) -> Value {
+        let updates: Vec<_> = self
+            .ids
+            .iter()
+            .map(|id| json!({"id": id, "changes": {}, "energy": what}))
+            .collect();
+        self.run("updateTrackChanges", json!({"updates": updates}))
+    }
+
+    fn count(&self, table: &str) -> i64 {
+        self.library
+            .connect()
+            .unwrap()
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    }
+}
+
+#[test]
+fn clear_leaves_no_energy_and_undo_brings_all_of_it_back() {
+    let fixture = Fixture::new(&["Set", "Both", "Estimated", "None"]);
+    fixture.edit(0, json!({"energyManual": 3}));
+    fixture.estimate(1, 0.475);
+    fixture.edit(1, json!({"energyManual": 9, "energyReference": true}));
+    fixture.estimate(2, 0.475);
+    let before: Vec<_> = (0..4).map(|index| fixture.energy(index)).collect();
+
+    let changed = fixture.order("clear");
+    assert_eq!(changed.as_array().unwrap().len(), 3);
+    assert!(changed[2]["energyLevel"].is_null() && changed[2]["energyEstimate"].is_null());
+    assert!((0..4).all(|index| fixture.unknown(index)));
+    assert_eq!(fixture.count("energy_estimates"), 0);
+
+    fixture.run("undo", json!({}));
+    assert_eq!(
+        before,
+        (0..4)
+            .map(|index| fixture.energy(index))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(fixture.stored_row(1)["energyReference"], true);
+    assert_eq!(fixture.count("energy_cleared"), 0);
+    // Nothing left to clear is no step.
+    let step = fixture.run("libraryStep", json!({}));
+    fixture.order("clear");
+    let cleared = fixture.run("libraryStep", json!({}));
+    assert_ne!(step, cleared);
+    assert_eq!(fixture.order("clear"), json!([]));
+    assert_eq!(fixture.run("libraryStep", json!({})), cleared);
+}
+
+#[test]
+fn going_back_to_estimates_touches_only_tracks_with_both() {
+    let fixture = Fixture::new(&["Set", "Both"]);
+    fixture.edit(0, json!({"energyManual": 3}));
+    fixture.estimate(1, 0.475);
+    fixture.edit(1, json!({"energyManual": 9}));
+    assert_eq!(fixture.order("estimate").as_array().unwrap().len(), 1);
+    assert_eq!(fixture.energy(0), (json!(3), json!("manual")));
+    assert_eq!(fixture.energy(1), (json!(6), json!("estimate")));
+}
+
+#[test]
+fn a_cleared_estimate_never_comes_back_over_a_newer_one_or_for_another_file() {
+    let fixture = Fixture::new(&["Newer", "Changed", "Gone"]);
+    for index in 0..3 {
+        fixture.estimate(index, 0.475);
+    }
+    fixture.order("clear");
+    fixture.estimate(0, 0.85);
+    fs::write(
+        fixture.folder.path().join("Changed.wav"),
+        "Something longer",
+    )
+    .unwrap();
+    fs::remove_file(fixture.folder.path().join("Gone.wav")).unwrap();
+    fixture.run("undo", json!({}));
+    assert_eq!(fixture.energy(0), (json!(10), json!("estimate")));
+    assert!(fixture.unknown(1));
+    // A file that is away keeps what it has.
+    assert_eq!(fixture.energy(2), (json!(6), json!("estimate")));
+}
+
+/// An older version knows nothing of the cleared estimates, only of the history.
+#[test]
+fn cleared_estimates_leave_with_their_step() {
+    let fixture = Fixture::new(&["One"]);
+    fixture.estimate(0, 0.475);
+    fixture.order("clear");
+    assert_eq!(fixture.count("energy_cleared"), 1);
+    let db = fixture.library.connect().unwrap();
+    let changes: String = db
+        .query_row(
+            "SELECT changes FROM history ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(changes, "[]");
+    for level in 0..101 {
+        fixture.edit(0, json!({"energyManual": level % 10 + 1}));
+    }
+    assert_eq!(fixture.count("energy_cleared"), 0);
+}

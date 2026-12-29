@@ -5,6 +5,7 @@ use serde_json::{Map, Value, json};
 use slint::ComponentHandle;
 
 use super::{
+    energy::Change,
     Controller, EditorField, Form, FormKind, Workspace, array, choice_field, fold,
     metadata_change, shown, options, string, text_field,
 };
@@ -175,12 +176,18 @@ impl Controller {
     pub(super) fn submit_bulk(&self, form: &Form, bulk: &BulkEdit) -> Result<()> {
         let mut index = 0;
         let mut fields = Map::new();
+        let mut clear_energy = false;
         for &key in &bulk.fields {
             let value = form.value(index);
             index += 1;
             if key == "energyManual" {
-                if let Some(change) = super::energy::bulk_change(value) {
-                    fields.insert(key.into(), change);
+                match super::energy::bulk_change(value) {
+                    // Also takes the estimate, which is not a field of the track.
+                    Some(Value::Null) => clear_energy = true,
+                    Some(change) => {
+                        fields.insert(key.into(), change);
+                    }
+                    None => {}
                 }
                 continue;
             }
@@ -212,6 +219,10 @@ impl Controller {
             }
         }
         let (added, removed) = tag_changes(form.tags.as_deref().unwrap_or_default());
+        if clear_energy && fields.is_empty() && added.is_empty() && removed.is_empty() {
+            self.change_energy(bulk.targets.clone(), Change::Clear);
+            return Ok(());
+        }
         ensure!(
             !fields.is_empty() || !added.is_empty() || !removed.is_empty(),
             "Enter at least one change."
@@ -234,7 +245,11 @@ impl Controller {
                     .keys()
                     .map(|key| (key.clone(), track[key].clone()))
                     .collect::<Map<_, _>>();
-                Ok(json!({"id":id,"changes":changes,"before":before}))
+                let mut update = json!({"id":id,"changes":changes,"before":before});
+                if clear_energy {
+                    update["energy"] = json!("clear");
+                }
+                Ok(update)
             })
             .collect::<Result<Vec<_>>>()?;
         drop(state);

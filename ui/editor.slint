@@ -6,6 +6,7 @@ import { CommandPalette, ShortcutList } from "command-palette.slint";
 import { Focus, FocusTrap } from "focus.slint";
 import { EnergyControl } from "energy.slint";
 import { VibeDetails } from "vibes.slint";
+import { Scales, StepTip } from "scales.slint";
 
 component Field inherits VerticalLayout {
     in property <EditorField> field;
@@ -101,8 +102,11 @@ export component Inspector inherits Rectangle {
                     vertical-stretch: 1;
                     horizontal-scrollbar-policy: always-off;
                     content-width: self.visible-width;
-                    VerticalLayout {
+                    inspector-body := VerticalLayout {
                         width: inspector-scroll.visible-width;
+                        // A wrapped text under an `if` is measured for the height of the scroll before
+                        // it has a width, so it gets one. Without it the end cannot be reached.
+                        property <length> text-width: self.width - 36px;
                         padding: 18px; padding-top: 16px;
                         spacing: 14px;
                         HorizontalLayout {
@@ -218,6 +222,12 @@ export component Inspector inherits Rectangle {
                                         description: "Rate " + (star + 1) + " out of 5";
                                         checkable: true;
                                         checked: star + 1 == Workspace.inspector-rating;
+                                        accessible-description: Scales.rating-tips[star];
+                                        private property <int> ticket;
+                                        changed hovered => {
+                                            if (self.hovered) { self.ticket = StepTip.point(Scales.rating-tips[star], self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                                            else { StepTip.leave(self.ticket); }
+                                        }
                                         clicked => { Workspace.rate-track(star + 1); }
                                     }
                                 }
@@ -273,6 +283,7 @@ export component Inspector inherits Rectangle {
                             }
                             if Workspace.inspector-path != "" : Text {
                                 text: Workspace.inspector-path;
+                                width: inspector-body.text-width;
                                 color: Theme.faint; font-size: 12px; wrap: char-wrap;
                             }
                             HorizontalLayout {
@@ -339,6 +350,7 @@ export component Inspector inherits Rectangle {
                         }
                         if Workspace.inspector-error != "" : Text {
                             text: Workspace.inspector-error; color: Theme.danger; font-size: 12.5px;
+                            width: inspector-body.text-width;
                             wrap: word-wrap;
                             accessible-live-region: assertive;
                         }

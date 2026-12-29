@@ -112,7 +112,8 @@ component CollectionRow inherits Rectangle {
     in property <bool> first;
     height: root.heading ? 34px : 30px;
     function menu(x: length, y: length) {
-        if (root.item.kind != "") { Workspace.open-context-menu("playlist", root.item.id, 0, x, y); }
+        if (root.item.id == "incoming") { Workspace.open-context-menu("incoming", "", 0, x, y); }
+        else if (root.item.kind != "") { Workspace.open-context-menu("playlist", root.item.id, 0, x, y); }
     }
 
     row := SidebarRow {

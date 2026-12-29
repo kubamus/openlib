@@ -1,0 +1,490 @@
+import { ScrollView } from "std-widgets.slint";
+import { ActionButton, IconButton, Sheet, StyledCheckBox, Subtle, TextButton, TextField, Theme, VectorIcon } from "theme.slint";
+import { Focus, FocusTrap } from "focus.slint";
+import { Scales } from "scales.slint";
+
+// A filter that can stand in the row. All of them are listed, in the user's order, so that each
+// keeps its element. Where they are is worked out in src/desktop/filter_row.rs.
+export struct FilterPin {
+    id: string,
+    shown: bool,
+    x: length,
+    width: length,
+    active: bool,
+    // What the button says, for those that are no pop-up button.
+    label: string,
+    spoken: string,
+}
+
+// A row of the sheet.
+export struct PinOption {
+    id: string,
+    label: string,
+    shown: bool,
+}
+
+export global FilterRow {
+    in property <[FilterPin]> pins;
+    in property <length> search-width: 130px;
+    in property <length> mix-width;
+    // The chip only says the key.
+    in property <bool> mix-brief;
+    in property <length> more-x;
+    in property <length> clear-x;
+    in property <length> clear-width: 30px;
+    // 0 is not there.
+    in property <length> save-x;
+    in property <length> save-width;
+    // Little room: some buttons are behind "More view options".
+    in property <bool> tight;
+    in property <length> count-width;
+    in property <bool> shows-activity;
+    in property <bool> names-add;
+    // Some filter is on besides "Mixes with".
+    in property <bool> own;
+    // Filters that are on and not in the row.
+    in property <int> hidden-count;
+    in property <string> hidden-names;
+    // The row has this much room.
+    callback resized(length);
+
+    // The open chooser: "energy", "rating", or none, and both ends of what is chosen, or 0.
+    in-out property <string> menu;
+    // The chooser waits for the other end of a range.
+    in-out property <bool> waiting;
+    in property <length> menu-x;
+    in property <length> vibe-x;
+    in property <int> from;
+    in property <int> to;
+    callback open-menu(string);
+    callback choose(string, int, int);
+
+    in property <[string]> key-options: ["Any key"];
+    in property <int> key-index;
+
+    in property <bool> editor-open;
+    in property <[PinOption]> options;
+    in-out property <string> ranges;
+    in property <string> error;
+    callback cancel-editor();
+    callback apply-editor();
+    callback reset-editor();
+    callback set-pinned(string, bool);
+    callback move-pin(int, int);
+    pure callback drag-pin(string) -> data-transfer;
+    callback can-drop-pin(string, data-transfer) -> bool;
+    callback drop-pin(string, bool, data-transfer);
+}
+
+// Looks like the other filters and opens the chooser.
+export component ScaleFilter inherits Rectangle {
+    in property <FilterPin> pin;
+    private property <bool> open: FilterRow.menu == root.pin.id;
+    private property <brush> ink: root.pin.active || root.open ? Theme.fg : Theme.muted;
+    callback right-clicked(length, length);
+    function toggle() {
+        if (root.open) { FilterRow.menu = ""; } else { FilterRow.open-menu(root.pin.id); }
+    }
+    height: 30px;
+    border-radius: Theme.radius;
+    border-width: focus.has-focus && Focus.by-keys ? 2px : 0px;
+    border-color: Theme.focus;
+    background: hit.pressed || root.pin.active || root.open ? Theme.press : hit.has-hover ? Theme.surface-hi : Theme.surface;
+    animate background { duration: Theme.quick; easing: ease; }
+    forward-focus: focus;
+    accessible-role: button;
+    accessible-label: root.pin.spoken;
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    accessible-action-default => { root.toggle(); }
+    accessible-action-expand => { root.toggle(); }
+    HorizontalLayout {
+        // Close enough for "Energy 4–7" to fit.
+        padding-left: 12px; padding-right: 9px; spacing: 4px;
+        Text {
+            horizontal-stretch: 1; min-width: 0px;
+            text: root.pin.label;
+            color: root.ink; font-size: 12.5px; font-weight: 600;
+            vertical-alignment: center; overflow: elide;
+            accessible-role: none;
+        }
+        VectorIcon { name: "chevron-down"; size: 12px; tint: root.ink; y: (parent.height - self.size) / 2; }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return || event.text == Key.DownArrow) { root.toggle(); return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        clicked => { focus.focus(); root.toggle(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.right-clicked(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+}
+
+// The steps of a scale. A click is one of them, a drag or ⇧ is a range.
+component StepRow inherits Rectangle {
+    in property <string> label;
+    in property <int> count;
+    // What a step is called before its name, such as " stars".
+    in property <string> unit;
+    in property <[string]> names;
+    in property <[string]> sentences;
+    // What is chosen, 0 for none.
+    in property <int> from;
+    in property <int> to;
+    // The next step is the other end of a range.
+    in property <bool> waiting;
+    private property <int> cursor: 1;
+    // A drag chooses when it ends, and shows until then what that would be.
+    private property <bool> dragging;
+    private property <bool> ranging;
+    private property <int> anchor;
+    private property <length> pitch: root.width / root.count;
+    private property <int> pointed: hit.has-hover ? root.at(hit.mouse-x) : 0;
+    private property <bool> trying: root.dragging || (root.waiting && root.from > 0);
+    private property <int> fixed: root.dragging ? root.anchor : root.from;
+    private property <int> moving: root.dragging || root.pointed == 0 ? root.cursor : root.pointed;
+    private property <int> low: root.trying ? min(root.fixed, root.moving) : root.from;
+    private property <int> high: root.trying ? max(root.fixed, root.moving) : root.to;
+    // The step under the pointer or the keyboard. At an end of what is chosen that says more.
+    private property <int> spot: root.pointed > 0 ? root.pointed : keys.has-focus && Focus.by-keys ? root.cursor : 0;
+    private property <bool> whole: root.trying || root.spot == 0 || root.spot == root.from || root.spot == root.to;
+    // For the helper line: the steps it is about.
+    out property <int> about: root.whole ? root.low : root.spot;
+    out property <int> about-to: root.whole ? root.high : root.spot;
+    callback chosen(int, int);
+    // Escape takes the range back, also while the mouse button is down.
+    changed waiting => { if (!root.waiting) { root.dragging = false; } }
+
+    public function put(at: int) { root.dragging = false; root.cursor = at; }
+    public function enter() { keys.focus(); }
+    pure function at(x: length) -> int { return clamp(floor(x / root.pitch) + 1, 1, root.count); }
+    function range(one: int, other: int) { root.chosen(min(one, other), min(root.count, max(one, other))); }
+    function choose(step: int) {
+        if (root.waiting && root.from > 0) { root.range(root.from, step); }
+        else if (root.from == step && root.to == step) { root.chosen(0, 0); }
+        else { root.range(step, step); }
+    }
+    function go(to: int, extend: bool) {
+        let step = clamp(to, 1, root.count);
+        if (root.dragging || step == root.cursor) { return; }
+        // The end the keyboard is on moves, the other one stays.
+        let stays = root.from == 0 ? root.cursor : root.cursor == root.from ? root.to : root.from;
+        root.cursor = step;
+        if (extend) { root.range(stays, step); }
+    }
+
+    height: 30px;
+    accessible-role: list;
+    accessible-label: root.label;
+    accessible-item-count: root.count;
+    accessible-delegate-focus: root.cursor - 1;
+    forward-focus: keys;
+    for index in root.count : Rectangle {
+        private property <int> step: index + 1;
+        private property <bool> filled: root.low > 0 && self.step >= root.low && self.step <= root.high;
+        private property <bool> end: self.filled && (self.step == root.low || self.step == root.high);
+        private property <bool> taken: root.from > 0 && self.step >= root.from && self.step <= root.to;
+        x: index * root.pitch + 1.5px;
+        width: root.pitch - 3px;
+        border-radius: Theme.radius-nav;
+        background: self.filled ? Theme.key-fill : root.pointed == self.step ? Theme.surface-hi : Theme.surface;
+        private property <bool> marked: keys.has-focus && Focus.by-keys && root.cursor == self.step;
+        // The ends of a range have an outline too.
+        border-width: self.marked ? 2px : self.end && root.low < root.high ? 1px : 0px;
+        border-color: self.marked ? Theme.focus : Theme.key-text;
+        accessible-role: list-item;
+        accessible-label: self.step + (root.unit == "" ? "" : self.step == 1 ? " star" : root.unit) + ", " + root.names[index] +
+            (!self.taken ? "" : self.step == root.from || self.step == root.to ? ", chosen" : ", in range");
+        accessible-description: root.sentences[index];
+        accessible-item-index: index;
+        accessible-action-default => { root.cursor = self.step; root.choose(self.step); }
+        Text {
+            width: 100%; height: 100%;
+            text: parent.step;
+            color: parent.end ? Theme.key-text : root.pointed == parent.step || parent.filled ? Theme.fg : Theme.muted;
+            font-size: 12.5px; font-weight: parent.end ? 700 : 500;
+            horizontal-alignment: center; vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    hit := TouchArea {
+        pointer-event(event) => {
+            if (event.button != PointerEventButton.left) { return; }
+            if (event.kind == PointerEventKind.down) {
+                let step = root.at(self.mouse-x);
+                keys.focus();
+                root.ranging = (event.modifiers.shift || root.waiting) && root.from > 0;
+                root.anchor = !root.ranging ? step : step >= root.from ? root.from : root.to;
+                root.cursor = step;
+                root.dragging = true;
+            }
+            if (event.kind == PointerEventKind.up && root.dragging) {
+                root.dragging = false;
+                if (self.mouse-y > -30px && self.mouse-y < self.height + 30px) {
+                    if (root.ranging) { root.range(root.anchor, root.cursor); }
+                    else { root.choose(root.cursor); }
+                }
+            }
+            if (event.kind == PointerEventKind.cancel) { root.dragging = false; }
+        }
+        moved => {
+            if (root.dragging && root.at(self.mouse-x) != root.cursor) {
+                root.cursor = root.at(self.mouse-x);
+                root.ranging = true;
+            }
+        }
+    }
+    keys := FocusScope {
+        width: 0px; height: 0px;
+        key-pressed(event) => {
+            if (event.modifiers.alt || event.modifiers.control || event.modifiers.meta) { return reject; }
+            if (event.text == Key.LeftArrow) { root.go(root.cursor - 1, event.modifiers.shift); return accept; }
+            if (event.text == Key.RightArrow) { root.go(root.cursor + 1, event.modifiers.shift); return accept; }
+            if (event.text == Key.Home) { root.go(1, event.modifiers.shift); return accept; }
+            if (event.text == Key.End) { root.go(root.count, event.modifiers.shift); return accept; }
+            if (event.text == Key.Return || event.text == " ") {
+                if (!root.dragging) { root.choose(root.cursor); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+// Under the Energy and the Rating button. It stays open, so a choice can be tried and changed.
+export component ScaleMenu inherits Rectangle {
+    private property <string> scale: FilterRow.menu;
+    private property <bool> energy: root.scale == "energy";
+    private property <int> count: root.energy ? 10 : 5;
+    private property <[string]> names: root.energy ? Scales.energy-names : Scales.rating-names;
+    private property <[string]> sentences: root.energy ? Scales.energy-sentences : Scales.rating-sentences;
+    private property <bool> range: FilterRow.from < FilterRow.to;
+    private property <int> about: steps.about;
+    private property <int> about-to: steps.about-to;
+    function choose(from: int, to: int) {
+        FilterRow.waiting = false;
+        FilterRow.choose(root.scale, from, to);
+    }
+    function restart() {
+        FilterRow.waiting = false;
+        steps.put(FilterRow.from > 0 ? FilterRow.from : root.energy ? 7 : 4);
+    }
+    width: 402px;
+    height: 156px;
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Theme.line-hi;
+    background: Theme.over;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: Theme.shadow;
+    drop-shadow-offset-y: 8px;
+    accessible-role: groupbox;
+    accessible-label: root.energy ? "Energy" : "Rating";
+    init => {
+        root.restart();
+        trap.enter();
+    }
+    // ⌘K can put the other scale in its place.
+    changed scale => { if (root.scale != "") { root.restart(); } }
+    TouchArea {}
+    trap := FocusTrap {
+        loose: true;
+        steps := StepRow {
+            x: 14px; y: 14px; width: 374px;
+            label: root.energy ? "Levels" : "Stars";
+            unit: root.energy ? "" : " stars";
+            count: root.count; names: root.names; sentences: root.sentences;
+            from: FilterRow.from; to: FilterRow.to;
+            waiting: FilterRow.waiting;
+            chosen(from, to) => { root.choose(from, to); }
+        }
+        // As high as its longest words, so nothing moves.
+        VerticalLayout {
+            x: 14px; y: 55px; width: 374px; height: 56px;
+            alignment: start; spacing: 2px;
+            Text {
+                text: root.about == 0 ? "Any " + (root.energy ? "energy" : "rating") :
+                    root.about == root.about-to ? root.about + (root.energy ? "" : root.about == 1 ? " star" : " stars") + " · " + root.names[root.about - 1] :
+                    (root.about-to == root.count ? root.about + (root.energy ? " and up" : root.about == 1 ? " star and up" : " stars and up") :
+                        root.about + "–" + root.about-to + (root.energy ? "" : " stars")) + " · " + root.names[root.about - 1] +
+                        (root.names[root.about - 1] == root.names[root.about-to - 1] ? "" : " to " + root.names[root.about-to - 1]);
+                color: Theme.fg; font-size: 12.5px; font-weight: 600; overflow: elide;
+                accessible-role: none;
+            }
+            Text {
+                text: FilterRow.waiting ? "Now choose the other end." :
+                    root.about == 0 ? "Click one, or drag across several." :
+                    root.sentences[root.about - 1];
+                color: Theme.muted; font-size: 12px; wrap: word-wrap;
+                accessible-live-region: FilterRow.waiting ? polite : off;
+            }
+        }
+        TextButton {
+            x: 14px; y: 116px; width: self.preferred-width;
+            label: root.range ? "Only one level" : "Add range";
+            enabled: FilterRow.from > 0;
+            checkable: !root.range;
+            checked: FilterRow.waiting;
+            ink: FilterRow.waiting ? Theme.fg : Theme.muted;
+            clicked => {
+                if (root.range) {
+                    steps.put(FilterRow.from);
+                    root.choose(FilterRow.from, FilterRow.from);
+                } else {
+                    FilterRow.waiting = !FilterRow.waiting;
+                    // The other end is chosen in the row.
+                    if (FilterRow.waiting) { steps.put(FilterRow.from); steps.enter(); }
+                }
+            }
+        }
+        TextButton {
+            x: parent.width - 14px - self.width; y: 116px; width: self.preferred-width;
+            label: "Any";
+            description: "Any " + (root.energy ? "energy" : "rating");
+            enabled: FilterRow.from > 0;
+            // Without a choice the button is disabled and cannot keep the keyboard.
+            clicked => { steps.enter(); root.choose(0, 0); }
+        }
+    }
+}
+
+// Which filters stand in the row, in which order, and the tempo ranges to choose from.
+export component FilterRowEditor inherits Rectangle {
+    background: Theme.scrim;
+    accessible-role: groupbox;
+    accessible-label: "Filter row";
+    // The keyboard stays on the filter it moves.
+    private property <int> moved;
+    private property <int> moved-to;
+    private property <int> moved-by;
+    function move(index: int, by: int) {
+        FilterRow.move-pin(index, by);
+        root.moved-to = index + by;
+        root.moved-by = by;
+        root.moved += 1;
+    }
+    TouchArea { clicked => { FilterRow.cancel-editor(); } }
+    init => { trap.enter(); }
+    trap := FocusTrap {
+        Sheet {
+            width: min(parent.width - 48px, 472px);
+            height: min(parent.height - 32px, content.preferred-height);
+            TouchArea {}
+            content := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text { text: "Filter row"; color: Theme.fg; font-size: 16px; font-weight: 650; }
+                Text {
+                    text: "Drag a filter by its handle to move it. In a narrow window the last ones go behind “More filters” first.";
+                    wrap: word-wrap;
+                    color: Theme.muted;
+                    font-size: 13px;
+                }
+                VerticalLayout {
+                    for option[index] in FilterRow.options : Rectangle {
+                        height: 34px;
+                        private property <bool> drop-after;
+                        background: destination.has-drag ? Theme.selection : transparent;
+                        if destination.has-drag : Rectangle {
+                            y: drop-after ? parent.height - 2px : 0px; height: 2px;
+                            background: Theme.accent;
+                        }
+                        private property <int> moved: root.moved;
+                        changed moved => {
+                            if (index != root.moved-to) { return; }
+                            // At either end one of them is disabled.
+                            if (index > 0 && (root.moved-by < 0 || index + 1 == FilterRow.options.length)) { up.focus(); }
+                            else { down.focus(); }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            StyledCheckBox {
+                                text: option.label;
+                                checked: option.shown;
+                                // A click replaces the binding above, so later values are copied in.
+                                private property <bool> source: option.shown;
+                                changed source => { self.checked = self.source; }
+                                horizontal-stretch: 1;
+                                y: (parent.height - 24px) / 2;
+                                height: 24px;
+                                toggled => { FilterRow.set-pinned(option.id, self.checked); }
+                            }
+                            up := IconButton {
+                                icon: "arrow-up"; icon-size: 12px;
+                                description: "Move " + option.label + " up";
+                                enabled: index > 0;
+                                quiet: true;
+                                y: (parent.height - 28px) / 2;
+                                clicked => { root.move(index, -1); }
+                            }
+                            down := IconButton {
+                                icon: "arrow-down"; icon-size: 12px;
+                                description: "Move " + option.label + " down";
+                                enabled: index + 1 < FilterRow.options.length;
+                                quiet: true;
+                                y: (parent.height - 28px) / 2;
+                                clicked => { root.move(index, 1); }
+                            }
+                            Rectangle {
+                                width: 26px;
+                                VectorIcon {
+                                    name: "grip"; size: 14px; tint: Theme.muted;
+                                    x: (parent.width - 14px) / 2;
+                                    y: (parent.height - 14px) / 2;
+                                }
+                                DragArea {
+                                    allow-move: true;
+                                    data: FilterRow.drag-pin(option.id);
+                                    TouchArea { mouse-cursor: grab; }
+                                }
+                            }
+                        }
+                        destination := DropArea {
+                            can-drop(event) => {
+                                drop-after = event.position.y > 17px;
+                                return FilterRow.can-drop-pin(option.id, event.data) ? DragAction.move : DragAction.none;
+                            }
+                            dropped(event) => {
+                                FilterRow.drop-pin(option.id, event.position.y > 17px, event.data);
+                                return DragAction.move;
+                            }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 5px;
+                    Text { accessible-role: none; text: "BPM ranges"; color: Theme.muted; font-size: 12px; font-weight: 500; }
+                    TextField {
+                        height: 30px;
+                        accessible-label: "BPM ranges";
+                        text <=> FilterRow.ranges;
+                        placeholder-text: "-100, 100–115, 115–122";
+                        accepted => { FilterRow.apply-editor(); }
+                    }
+                    if FilterRow.error == "" : Subtle {
+                        text: "Commas between them. “-100” is everything under 100, “160-” everything over 160. Empty brings back the standard ones.";
+                        font-size: 12px; wrap: word-wrap;
+                    }
+                    if FilterRow.error != "" : Text {
+                        text: FilterRow.error;
+                        color: Theme.danger; font-size: 12px; wrap: word-wrap;
+                        accessible-live-region: assertive;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    ActionButton { label: "Reset defaults"; quiet: true; clicked => { FilterRow.reset-editor(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    ActionButton { label: "Cancel"; clicked => { FilterRow.cancel-editor(); } }
+                    ActionButton { label: "Apply"; primary: true; clicked => { FilterRow.apply-editor(); } }
+                }
+            }
+        }
+    }
+}

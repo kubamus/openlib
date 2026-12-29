@@ -486,6 +486,14 @@ impl CustomVibe {
     }
 }
 
+/// The names of the user's own vibes by id.
+pub(super) fn custom_names(db: &Connection) -> Result<HashMap<String, String>> {
+    Ok(custom_vibes(db)?
+        .into_iter()
+        .map(|vibe| (vibe.id, vibe.name))
+        .collect())
+}
+
 /// By name.
 fn custom_vibes(db: &Connection) -> Result<Vec<CustomVibe>> {
     let mut query = db.prepare("SELECT id, data FROM custom_vibes ORDER BY rowid LIMIT ?")?;

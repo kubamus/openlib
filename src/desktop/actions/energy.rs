@@ -20,7 +20,7 @@ use slint::{ComponentHandle, Model, SharedString};
 
 use super::super::{
     Energy as EnergyView,
-    workspace::{AnalysisFailure, AnalysisProgress},
+    workspace::{AnalysisFailure, AnalysisProgress, State},
 };
 use super::{
     Controller, EditorField, Form, FormKind, MainWindow, MenuOption, Workspace, array,
@@ -43,6 +43,18 @@ struct Edit {
     saved: bool,
     level: Option<u8>,
     reference: bool,
+    /// The estimate goes too.
+    cleared: bool,
+}
+
+/// What a menu, ⌘K or the steps ask for on some tracks.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Change {
+    Set(u8),
+    /// No energy is left: neither a set value nor an estimate.
+    Clear,
+    /// Drops the set value where there is an estimate to go back to.
+    UseEstimate,
 }
 
 pub(in crate::desktop) struct Energy {
@@ -78,13 +90,24 @@ impl Energy {
     fn start(&self, id: &str, level: Option<u8>, reference: bool) -> u64 {
         let serial = self.serial.get() + 1;
         self.serial.set(serial);
+        // A value set right after a clear does not bring the estimate back.
+        let cleared = self.edits.borrow().get(id).is_some_and(|edit| edit.cleared);
         let edit = Edit {
             serial,
+            cleared,
             saved: false,
             level,
             reference: reference && level.is_some(),
         };
         self.edits.borrow_mut().insert(id.to_owned(), edit);
+        serial
+    }
+
+    fn start_clear(&self, id: &str) -> u64 {
+        let serial = self.start(id, None, false);
+        if let Some(edit) = self.edits.borrow_mut().get_mut(id) {
+            edit.cleared = true;
+        }
         serial
     }
 
@@ -113,11 +136,12 @@ struct Facts {
 
 impl Facts {
     fn of(track: &Value, edit: Option<&Edit>) -> Self {
+        let kept = !edit.is_some_and(|edit| edit.cleared);
         Self {
             level: edit.map_or_else(|| set_level(track), |edit| edit.level),
-            estimate: whole(&track["energyEstimate"]),
-            stale: track["energyStale"] == true,
-            unclear: track["energyUnclear"] == true,
+            estimate: whole(&track["energyEstimate"]).filter(|_| kept),
+            stale: kept && track["energyStale"] == true,
+            unclear: kept && track["energyUnclear"] == true,
             reference: edit.map_or(track["energyReference"] == true, |edit| edit.reference),
         }
     }
@@ -179,10 +203,8 @@ fn copy_previews(backend: &Backend, ids: &[String]) -> Result<Value> {
 
 /// Runs an edit. Gives what it returned and its undo step, which is null when nothing changed.
 pub(super) fn edit_once(backend: &Backend, action: &str, payload: Value) -> Result<(Value, Value)> {
-    let before = backend.run("libraryStep", json!({}))?;
-    let result = backend.run(action, payload)?;
-    let after = backend.run("libraryStep", json!({}))?;
-    Ok((result, if after == before { Value::Null } else { after }))
+    let (result, step) = backend.run_edit(action, payload)?;
+    Ok((result, json!(step)))
 }
 
 /// For a row of the table: the text, the level or 0, and whether it is an estimate.
@@ -346,13 +368,29 @@ impl Controller {
         match command {
             "energy-estimate" => self.ask_estimate(targets()?)?,
             "energy-copy" => self.ask_energy_copy(targets()?),
-            "energy:clear" => self.set_energy(targets()?, None),
+            "energy:clear" => self.change_energy(targets()?, Change::Clear),
+            "energy:estimates" => self.change_energy(targets()?, Change::UseEstimate),
             _ => match command.strip_prefix("energy:") {
-                Some(value) => self.set_energy(targets()?, level(value)?),
+                Some(value) => {
+                    let level = level(value)?.context("Choose a level.")?;
+                    self.change_energy(targets()?, Change::Set(level));
+                }
                 None => return Ok(false),
             },
         }
         Ok(true)
+    }
+
+    /// Whether ⌘K has something to clear, and a set value with an estimate to go back to: on the
+    /// selection, or else on the track at the cursor.
+    pub(super) fn energy_offers(&self, state: &State) -> (bool, bool) {
+        let edits = self.energy().edits.borrow();
+        let mut ids = state.selected_ids();
+        if ids.is_empty() {
+            ids.extend(state.cursor.clone());
+        }
+        let facts = ids.iter().filter_map(|id| Some(Facts::of(state.catalog.track(id)?, edits.get(id))));
+        offers(&facts.collect::<Vec<_>>())
     }
 
     /// The Energy submenu for the selection.
@@ -369,7 +407,7 @@ impl Controller {
 
     /// Queued behind earlier edits, and the library decides what changes: the catalog can be
     /// behind both. One undo step, with Undo in its message.
-    fn set_energy(&self, ids: Vec<String>, level: Option<u8>) {
+    pub(super) fn change_energy(&self, ids: Vec<String>, change: Change) {
         let (name, edits) = {
             let state = self.state().borrow();
             let energy = self.energy();
@@ -379,16 +417,30 @@ impl Controller {
             };
             let start = |id: &String| {
                 let track = state.catalog.track(id).unwrap_or(&Value::Null);
-                let reference = Facts::of(track, energy.edits.borrow().get(id)).reference;
-                (id.clone(), energy.start(id, level, reference))
+                let facts = Facts::of(track, energy.edits.borrow().get(id));
+                let serial = match change {
+                    Change::Set(level) => energy.start(id, Some(level), facts.reference),
+                    Change::Clear => energy.start_clear(id),
+                    // Only what has both changes, so only that shows ahead of the library.
+                    Change::UseEstimate if facts.level.is_some() && facts.estimate.is_some() => {
+                        energy.start(id, None, false)
+                    }
+                    Change::UseEstimate => return None,
+                };
+                Some((id.clone(), serial))
             };
-            let edits: Vec<_> = ids.iter().map(start).collect();
+            let edits: Vec<_> = ids.iter().filter_map(start).collect();
             (name, Rc::new(edits))
         };
         self.render_energy();
+        let count = ids.len();
         let updates: Vec<_> = ids
             .iter()
-            .map(|id| json!({"id": id, "changes": {"energyManual": level}}))
+            .map(|id| match change {
+                Change::Set(level) => json!({"id": id, "changes": {"energyManual": level}}),
+                Change::Clear => json!({"id": id, "changes": {}, "energy": "clear"}),
+                Change::UseEstimate => json!({"id": id, "changes": {}, "energy": "estimate"}),
+            })
             .collect();
         let finish = {
             let this = self.clone();
@@ -409,10 +461,14 @@ impl Controller {
                     let name = name.as_ref().map(|name| format!("“{name}”"));
                     name.unwrap_or_else(|| tracks(count))
                 };
-                let message = match level {
-                    Some(level) => format!("Energy {level} on {}", on(edits.len())),
-                    None if changed == 0 => "There is no energy set by you to clear.".into(),
-                    None => format!("Energy cleared on {}", on(changed)),
+                let message = match change {
+                    Change::Set(level) => format!("Energy {level} on {}", on(count)),
+                    Change::Clear if changed == 0 => "There is no energy to clear.".into(),
+                    Change::Clear => format!("Energy cleared on {}", on(changed)),
+                    Change::UseEstimate if changed == 0 => {
+                        "There is no set value with an estimate to go back to.".into()
+                    }
+                    Change::UseEstimate => format!("Using the estimate on {}", on(changed)),
                 };
                 if changed == 0 {
                     this.notice(&message, false);
@@ -459,11 +515,17 @@ impl Controller {
     }
 
     fn set_inspected_energy(&self, level: Option<u8>) {
-        let level = level.filter(|level| *level > 0);
-        if let Some((id, facts)) = self.inspected_energy()
-            && facts.level != level
-        {
-            self.edit_inspected_energy(id, level, facts.reference);
+        let Some((id, facts)) = self.inspected_energy() else {
+            return;
+        };
+        match level.filter(|level| *level > 0) {
+            Some(level) if facts.level != Some(level) => {
+                self.edit_inspected_energy(id, Some(level), facts.reference);
+            }
+            None if facts.level.or(facts.estimate).is_some() => {
+                self.change_energy(vec![id], Change::Clear);
+            }
+            _ => {}
         }
     }
 
@@ -809,6 +871,14 @@ impl Controller {
     }
 }
 
+/// Whether there is energy to clear, and whether there are estimates to go back to.
+fn offers(facts: &[Facts]) -> (bool, bool) {
+    (
+        facts.iter().any(|facts| facts.level.or(facts.estimate).is_some()),
+        facts.iter().any(|facts| facts.level.is_some() && facts.estimate.is_some()),
+    )
+}
+
 fn energy_menu(tracks: &[(&Value, Option<&Edit>)]) -> Vec<MenuOption> {
     let facts: Vec<_> = tracks
         .iter()
@@ -829,19 +899,16 @@ fn energy_menu(tracks: &[(&Value, Option<&Edit>)]) -> Vec<MenuOption> {
             }
         })
         .collect();
-    items.push(section(enabled(
-        item("Clear", "energy:clear"),
-        facts.iter().any(|facts| facts.level.is_some()),
-    )));
+    let (clear, estimates) = offers(&facts);
+    items.push(section(enabled(item("Clear", "energy:clear"), clear)));
+    items.push(enabled(item("Use estimates", "energy:estimates"), estimates));
     items.push(section(enabled(
         item("Estimate energy…", "energy-estimate"),
         tracks.iter().any(|(track, _)| track["missing"] != true),
     )));
     items.push(enabled(
         item("Copy to stars or comment…", "energy-copy"),
-        facts
-            .iter()
-            .any(|facts| facts.level.or(facts.estimate).is_some()),
+        clear,
     ));
     items
 }
@@ -861,6 +928,20 @@ mod tests {
             (SharedString::default(), 0, false)
         );
         assert_eq!((set_level(&set), set_level(&guess)), (Some(7), None));
+    }
+
+    #[test]
+    fn only_what_would_change_something_is_offered() {
+        let offered = |track: Value, edit: Option<&Edit>| offers(&[Facts::of(&track, edit)]);
+        let set = json!({"energyLevel": 7, "energySource": "manual"});
+        assert_eq!(offered(set, None), (true, false));
+        let both = json!({"energyLevel": 7, "energySource": "manual", "energyEstimate": 6});
+        assert_eq!(offered(both.clone(), None), (true, true));
+        assert_eq!(offered(json!({"energyLevel": 6, "energySource": "estimate", "energyEstimate": 6}), None), (true, false));
+        assert_eq!(offered(json!({"energyLevel": null}), None), (false, false));
+        // It was cleared a moment ago, and the catalog does not know yet.
+        let cleared = Edit { serial: 1, saved: false, level: None, reference: false, cleared: true };
+        assert_eq!(offered(both, Some(&cleared)), (false, false));
     }
 
     #[test]
@@ -918,7 +999,7 @@ mod tests {
         let checked = |tracks: &[&Value]| {
             let tracks: Vec<_> = tracks.iter().map(|track| (*track, None)).collect();
             let items = energy_menu(&tracks);
-            assert_eq!(items.len(), 13);
+            assert_eq!(items.len(), 14);
             let mut found = items.iter().filter(|item| item.checked);
             let first = found.next().map(|item| item.label.to_string());
             assert!(found.next().is_none());
@@ -928,7 +1009,18 @@ mod tests {
         assert_eq!(checked(&[&seven, &eight]), (None, true));
         assert_eq!(checked(&[&seven, &guess]), (None, true));
         assert_eq!(checked(&[&guess]), (None, false));
-        assert!(energy_menu(&[(&json!({"missing": true}), None)])[11].disabled);
+        assert!(energy_menu(&[(&json!({"missing": true}), None)])[12].disabled);
+        // Clear is there for an estimate too; going back needs a set value and an estimate.
+        let estimated = json!({"energyLevel": 4, "energySource": "estimate", "energyEstimate": 4});
+        let both = json!({"energyLevel": 7, "energySource": "manual", "energyEstimate": 4});
+        let offered = |track: &Value| {
+            let items = energy_menu(&[(track, None)]);
+            (!items[10].disabled, !items[11].disabled)
+        };
+        assert_eq!(offered(&estimated), (true, false));
+        assert_eq!(offered(&both), (true, true));
+        assert_eq!(offered(&seven), (true, false));
+        assert_eq!(offered(&json!({})), (false, false));
     }
 
     #[test]
@@ -940,13 +1032,21 @@ mod tests {
             let items = energy_menu(&[(&set, edits.get("a"))]);
             let checked = items.iter().find(|item| item.checked);
             let checked = checked.map(|item| item.label.to_string());
-            (checked, !items[10].disabled, !items[12].disabled)
+            (checked, !items[10].disabled, !items[13].disabled)
         };
         assert_eq!(menu(), (Some("3".into()), true, true));
         energy.start("a", Some(7), false);
         assert_eq!(menu(), (Some("7".into()), true, true));
         energy.start("a", None, false);
         assert_eq!(menu(), (None, false, false));
+        // A clear takes the estimate along at once, also under a value set right after it.
+        let set = json!({"energyLevel": 3, "energySource": "manual", "energyEstimate": 5});
+        energy.start_clear("b");
+        let facts = Facts::of(&set, energy.edits.borrow().get("b"));
+        assert_eq!((facts.level, facts.estimate), (None, None));
+        energy.start("b", Some(2), false);
+        let facts = Facts::of(&set, energy.edits.borrow().get("b"));
+        assert_eq!((facts.level, facts.estimate), (Some(2), None));
     }
 
     #[test]

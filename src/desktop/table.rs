@@ -473,7 +473,9 @@ impl Table {
                 })
             });
         } else if !field.is_empty() {
-            let mut keys = HashMap::with_capacity(tracks.len());
+            // The words stand beside their tracks: looking them up for every comparison took
+            // longer than comparing them.
+            let mut keyed = Vec::with_capacity(tracks.len());
             for track in tracks.iter() {
                 let key = if field == "tags" {
                     fold(&tags(track))
@@ -484,17 +486,18 @@ impl Table {
                 } else {
                     fold(string(track, field))
                 };
-                keys.insert(string(track, "id"), key);
+                keyed.push((key, *track));
             }
-            tracks.sort_by(|a, b| {
-                let left = &keys[string(a, "id")];
-                let right = &keys[string(b, "id")];
+            keyed.sort_by(|(left, _), (right, _)| {
                 compare_optional(
                     (!left.is_empty()).then_some(left.as_str()),
                     (!right.is_empty()).then_some(right.as_str()),
                     |left, right| compare_direction(natural_cmp(left, right)),
                 )
             });
+            for (place, (_, track)) in tracks.iter_mut().zip(keyed) {
+                *place = track;
+            }
         }
     }
 }

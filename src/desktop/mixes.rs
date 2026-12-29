@@ -69,8 +69,12 @@ impl Controller {
         let reference = reference.and_then(|id| state.catalog.track(&id));
         let view = ui.global::<Workspace>();
         let label = reference.and_then(Pin::of).map(|pin| pin.label);
+        let came = view.get_mix_label().is_empty() != label.is_none();
         view.set_mix_label(label.unwrap_or_default().into());
         view.set_mix_title(reference.map(title).unwrap_or_default().into());
+        if came {
+            self.render_filter_row(&state);
+        }
     }
 
     pub(super) fn toggle_mix_filter(&self) -> Result<()> {

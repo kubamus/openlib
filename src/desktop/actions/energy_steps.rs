@@ -390,9 +390,7 @@ fn details() -> Vec<Step> {
             |stage| {
                 stage.kept.set(stage.energy(|energy| energy.get_estimate()));
                 stage.picture("OPENLIB_SMOKE_ENERGY_ESTIMATED_SCREENSHOT")?;
-                // A click gives it the keyboard. Then back to nothing set.
-                stage.click("Estimated energy", 0.05)?;
-                stage.press(Key::Backspace)?;
+                stage.reach(Key::Tab, "Estimated energy")?;
                 stage.press(Key::Return)
             },
             |stage| {
@@ -427,6 +425,56 @@ fn details() -> Vec<Step> {
                     && saved["energySource"] == "estimate"
                     && !stage.energy(|energy| energy.get_reference())
                     && stage.energy(|energy| energy.get_origin()) == "Estimated"
+            },
+        ),
+        step(
+            "Clear takes an estimate too",
+            |stage| stage.click("Clear energy", 0.5),
+            |stage| {
+                let saved = stage.saved();
+                saved["energyLevel"].is_null()
+                    && saved["energyEstimate"].is_null()
+                    && stage.energy(|energy| energy.get_origin()) == "Not set"
+                    && stage.notice().starts_with("Energy cleared on “")
+                    && find(&stage.ui(), "Clear energy").is_none()
+            },
+        ),
+        step(
+            "and undo brings it back",
+            |stage| {
+                stage.command("undo");
+                Ok(())
+            },
+            |stage| {
+                stage.idle()
+                    && stage.energy(|energy| energy.get_origin()) == "Estimated"
+                    && stage.saved()["energySource"] == "estimate"
+            },
+        ),
+        step(
+            "Track details scroll to their last button",
+            |stage| {
+                let (_, [left, top, width, height]) =
+                    find(&stage.ui(), "Find matches").context("No Track details.")?;
+                let position = LogicalPosition::new(left + width / 2.0, top + height / 2.0);
+                stage
+                    .ui()
+                    .window()
+                    .dispatch_event_with_result(WindowEvent::PointerScrolled {
+                        position,
+                        delta_x: 0.0,
+                        delta_y: -4000.0,
+                    })?;
+                Ok(())
+            },
+            |stage| {
+                // The panel ends a little above the window. A button cut off there is as good
+                // as gone.
+                let ui = stage.ui();
+                let window = ui.window();
+                let height = window.size().height as f32 / window.scale_factor();
+                find(&ui, "Copy path")
+                    .is_some_and(|(_, [_, top, _, button])| top + button <= height - 20.0)
             },
         ),
     ]
@@ -639,17 +687,39 @@ fn edits_at_once() -> Vec<Step> {
             },
         ),
         step(
-            "Clear counts what it cleared",
+            "Use estimates drops only the set values",
+            |stage| {
+                stage.select_first(6);
+                stage.command("energy:estimates");
+                Ok(())
+            },
+            |stage| {
+                stage.notice() == "Using the estimate on 4 tracks"
+                    && stage.energies()[..4]
+                        .iter()
+                        .all(|text| text.starts_with('~'))
+            },
+        ),
+        step(
+            "and undo brings those back",
+            |stage| {
+                stage.command("undo");
+                Ok(())
+            },
+            |stage| stage.idle() && stage.energies()[..4] == ["5", "5", "5", "5"],
+        ),
+        step(
+            "Clear leaves no energy and counts",
             |stage| {
                 stage.select_first(6);
                 stage.command("energy:clear");
                 Ok(())
             },
             |stage| {
-                stage.notice() == "Energy cleared on 4 tracks"
-                    && stage.energies()[..4]
+                stage.notice() == "Energy cleared on 6 tracks"
+                    && stage.energies()[..6]
                         .iter()
-                        .all(|text| text.starts_with('~'))
+                        .all(|text| !text.contains(|c: char| c.is_ascii_digit()))
             },
         ),
         step(
@@ -659,17 +729,21 @@ fn edits_at_once() -> Vec<Step> {
                 Ok(())
             },
             |stage| {
-                stage.notice() == "There is no energy set by you to clear."
+                stage.notice() == "There is no energy to clear."
                     && stage.view(|view| view.get_notice_action()).is_empty()
             },
         ),
         step(
-            "the values come back",
+            "the values come back with their estimates",
             |stage| {
                 stage.command("undo");
                 Ok(())
             },
-            |stage| stage.idle() && stage.energies()[..4] == ["5", "5", "5", "5"],
+            |stage| {
+                stage.idle()
+                    && stage.energies()[..4] == ["5", "5", "5", "5"]
+                    && !stage.saved()["energyEstimate"].is_null()
+            },
         ),
         step(
             "as they were",

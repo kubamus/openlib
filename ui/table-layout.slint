@@ -1,5 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { FocusTrap } from "focus.slint";
+import { EdgeScroll } from "edge-scroll.slint";
 import { Theme, Sheet, ActionButton, IconButton, StyledCheckBox, Subtle, VectorIcon } from "theme.slint";
 
 export struct TrackColumn {
@@ -68,6 +69,9 @@ export component TrackColumnEditor inherits Rectangle {
     private property <int> moved;
     private property <int> moved-to;
     private property <int> moved-by;
+    // The column whose handle was taken, and where a drag is in the list.
+    private property <string> dragged;
+    private property <length> pointer;
     function move(index: int, by: int) {
         TableLayout.move-column(index, by);
         root.moved-to = index + by;
@@ -98,81 +102,101 @@ export component TrackColumnEditor inherits Rectangle {
                     toggled => { TableLayout.set-compact(self.checked); }
                 }
                 // Not a ListView: Tab cannot reach the rows that one leaves out.
-                list := ScrollView {
+                area := Rectangle {
                     vertical-stretch: 1;
-                    VerticalLayout {
-                        alignment: start;
-                        width: list.visible-width;
-                        for option[index] in TableLayout.options : Rectangle {
-                            height: 36px;
-                            private property <bool> drop-after;
-                            background: destination.has-drag ? Theme.selection : transparent;
-                            if destination.has-drag : Rectangle {
-                                y: drop-after ? parent.height - 2px : 0px; height: 2px;
-                                background: Theme.accent;
-                            }
-                            private property <int> moved: root.moved;
-                            changed moved => {
-                                if (index != root.moved-to) { return; }
-                                // At either end one of them is disabled.
-                                if (index > 0 && (root.moved-by < 0 || index + 1 == TableLayout.options.length)) { up.focus(); }
-                                else { down.focus(); }
-                            }
-                            HorizontalLayout {
-                                padding-right: 8px;
-                                spacing: 6px;
-                                StyledCheckBox {
-                                    text: option.label;
-                                    checked: option.shown;
-                                    // A click replaces the binding above, so later values are copied in.
-                                    private property <bool> source: option.shown;
-                                    changed source => { self.checked = self.source; }
-                                    horizontal-stretch: 1;
-                                    y: (parent.height - 24px) / 2;
-                                    height: 24px;
-                                    toggled => { TableLayout.set-visible(option.id, self.checked); }
+                    // The row under a drag, also after the list moved under a resting pointer.
+                    property <length> in-list: root.pointer - list.content-y;
+                    property <int> hovered: clamp(floor(self.in-list / 36px), 0, max(0, TableLayout.options.length - 1));
+                    property <bool> after: self.in-list - self.hovered * 36px > 18px;
+                    list := ScrollView {
+                        VerticalLayout {
+                            alignment: start;
+                            width: list.visible-width;
+                            for option[index] in TableLayout.options : Rectangle {
+                                height: 36px;
+                                private property <bool> target: destination.has-drag && index == area.hovered && option.id != root.dragged;
+                                background: self.target ? Theme.selection : transparent;
+                                if self.target : Rectangle {
+                                    y: area.after ? parent.height - 2px : 0px; height: 2px;
+                                    background: Theme.accent;
                                 }
-                                up := IconButton {
-                                    icon: "arrow-up"; icon-size: 12px;
-                                    description: "Move " + option.label + " up";
-                                    enabled: index > 0;
-                                    quiet: true;
-                                    y: (parent.height - 28px) / 2;
-                                    clicked => { root.move(index, -1); }
+                                private property <int> moved: root.moved;
+                                changed moved => {
+                                    if (index != root.moved-to) { return; }
+                                    // At either end one of them is disabled.
+                                    if (index > 0 && (root.moved-by < 0 || index + 1 == TableLayout.options.length)) { up.focus(); }
+                                    else { down.focus(); }
                                 }
-                                down := IconButton {
-                                    icon: "arrow-down"; icon-size: 12px;
-                                    description: "Move " + option.label + " down";
-                                    enabled: index + 1 < TableLayout.options.length;
-                                    quiet: true;
-                                    y: (parent.height - 28px) / 2;
-                                    clicked => { root.move(index, 1); }
-                                }
-                                Rectangle {
-                                    width: 26px;
-                                    VectorIcon {
-                                        name: "grip"; size: 14px; tint: Theme.muted;
-                                        x: (parent.width - 14px) / 2;
-                                        y: (parent.height - 14px) / 2;
+                                HorizontalLayout {
+                                    padding-right: 8px;
+                                    spacing: 6px;
+                                    StyledCheckBox {
+                                        text: option.label;
+                                        checked: option.shown;
+                                        // A click replaces the binding above, so later values are copied in.
+                                        private property <bool> source: option.shown;
+                                        changed source => { self.checked = self.source; }
+                                        horizontal-stretch: 1;
+                                        y: (parent.height - 24px) / 2;
+                                        height: 24px;
+                                        toggled => { TableLayout.set-visible(option.id, self.checked); }
                                     }
-                                    grip := DragArea {
-                                        allow-move: true;
-                                        data: TableLayout.drag-column(option.id);
-                                        TouchArea { mouse-cursor: grab; }
+                                    up := IconButton {
+                                        icon: "arrow-up"; icon-size: 12px;
+                                        description: "Move " + option.label + " up";
+                                        enabled: index > 0;
+                                        quiet: true;
+                                        y: (parent.height - 28px) / 2;
+                                        clicked => { root.move(index, -1); }
                                     }
-                                }
-                            }
-                            destination := DropArea {
-                                can-drop(event) => {
-                                    drop-after = event.position.y > 18px;
-                                    return TableLayout.can-drop-column(option.id, event.data) ? DragAction.move : DragAction.none;
-                                }
-                                dropped(event) => {
-                                    TableLayout.drop-column(option.id, event.position.y > 18px, event.data);
-                                    return DragAction.move;
+                                    down := IconButton {
+                                        icon: "arrow-down"; icon-size: 12px;
+                                        description: "Move " + option.label + " down";
+                                        enabled: index + 1 < TableLayout.options.length;
+                                        quiet: true;
+                                        y: (parent.height - 28px) / 2;
+                                        clicked => { root.move(index, 1); }
+                                    }
+                                    Rectangle {
+                                        width: 26px;
+                                        VectorIcon {
+                                            name: "grip"; size: 14px; tint: Theme.muted;
+                                            x: (parent.width - 14px) / 2;
+                                            y: (parent.height - 14px) / 2;
+                                        }
+                                        grip := DragArea {
+                                            allow-move: true;
+                                            data: TableLayout.drag-column(option.id);
+                                            TouchArea {
+                                                mouse-cursor: grab;
+                                                pointer-event(event) => {
+                                                    if (event.kind == PointerEventKind.down) { root.dragged = option.id; }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
+                    }
+                    // One over the whole list, not one for each row: rows move while it scrolls.
+                    destination := DropArea {
+                        can-drop(event) => {
+                            root.pointer = event.position.y;
+                            // Every row, also its own: the list may bring another under the pointer.
+                            return TableLayout.can-drop-column("", event.data) ? DragAction.move : DragAction.none;
+                        }
+                        dropped(event) => {
+                            root.pointer = event.position.y;
+                            TableLayout.drop-column(TableLayout.options[area.hovered].id, area.after, event.data);
+                            return DragAction.move;
+                        }
+                    }
+                    EdgeScroll {
+                        active: destination.has-drag;
+                        pointer: root.pointer;
+                        extent: list.visible-height;
+                        scroll(by) => { list.content-y = clamp(list.content-y + by, min(0px, list.visible-height - list.content-height), 0px); }
                     }
                 }
                 HorizontalLayout {

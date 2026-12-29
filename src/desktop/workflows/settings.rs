@@ -1,10 +1,30 @@
+use openlib::library::{ENERGY_WORDS, RATING_WORDS};
+
 use super::*;
+
+/// For each step of a scale: its fields, and what it is called on the page.
+type Steps = [(&'static str, &'static str, &'static str); 5];
+const STARS: Steps = [
+    ("star-1", "star-1-sentence", "1 star"),
+    ("star-2", "star-2-sentence", "2 stars"),
+    ("star-3", "star-3-sentence", "3 stars"),
+    ("star-4", "star-4-sentence", "4 stars"),
+    ("star-5", "star-5-sentence", "5 stars"),
+];
+const LEVELS: Steps = [
+    ("energy-1", "energy-1-sentence", "Energy 1–2"),
+    ("energy-2", "energy-2-sentence", "Energy 3–4"),
+    ("energy-3", "energy-3-sentence", "Energy 5–6"),
+    ("energy-4", "energy-4-sentence", "Energy 7–8"),
+    ("energy-5", "energy-5-sentence", "Energy 9–10"),
+];
 
 pub(super) fn open(page: Page, backend: &Backend) -> Result<Screen> {
     match page {
         Page::Watch => Ok(watch_screen(&request(backend, "watchStatus")?)),
         Page::Incoming => incoming(backend),
         Page::Key => key_screen(backend),
+        Page::ScaleWords => scale_words(backend),
         Page::Api => Ok(api_screen(&request(backend, "localApiStatus")?)),
         _ => unreachable!(),
     }
@@ -149,6 +169,43 @@ fn incoming(backend: &Backend) -> Result<Screen> {
         );
     }
     Ok(screen)
+}
+
+fn scale_words(backend: &Backend) -> Result<Screen> {
+    Ok(words_screen(&backend.run("getScaleWords", json!({}))?))
+}
+
+fn words_screen(words: &Value) -> Screen {
+    let mut screen = Screen::new(Page::ScaleWords);
+    screen.keeps_fields = true;
+    for (id, steps, standard) in [("rating", STARS, RATING_WORDS), ("energy", LEVELS, ENERGY_WORDS)] {
+        for (index, (name, sentence, label)) in steps.into_iter().enumerate() {
+            let own = &words[id][index];
+            // What an empty field goes back to shows in it.
+            let (standard_name, standard_sentence) = standard[index];
+            screen.fields.push(Field::text(name, &format!("{label}, name"), text(&own["name"]), standard_name));
+            screen.fields.push(Field::text(sentence, &format!("{label}, meaning"), text(&own["sentence"]), standard_sentence));
+        }
+    }
+    screen.actions.push(Action::run("Use the standard words", false, |_| Ok(save_words(json!({}), "The standard words are back."))));
+    screen.actions.push(Action::run("Save", true, |screen| {
+        let scale = |steps: Steps| -> Vec<Value> {
+            steps
+                .iter()
+                .map(|(name, sentence, _)| json!({"name": screen.text(name), "sentence": screen.text(sentence)}))
+                .collect()
+        };
+        Ok(save_words(json!({"rating": scale(STARS), "energy": scale(LEVELS)}), "Saved."))
+    }));
+    screen
+}
+
+fn save_words(words: Value, status: &'static str) -> CommandResult {
+    change(move |backend| {
+        let mut screen = words_screen(&backend.run("setScaleWords", words)?);
+        screen.status = status.into();
+        Ok(screen)
+    })
 }
 
 fn key_screen(backend: &Backend) -> Result<Screen> {

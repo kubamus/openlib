@@ -11,7 +11,11 @@ use std::{
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
+mod columns;
 mod structured;
+
+pub(crate) use columns::{choices as export_choices, preferences as export_preferences};
+use columns::Csv;
 
 const FIELDS: &[&str] = &[
     "title", "artist", "album", "genre", "bpm", "key", "duration", "year", "comment", "rating",
@@ -318,14 +322,15 @@ fn read_csv(source: &str, base: &Path) -> Result<Documents> {
         } else {
             path
         };
-        if let Some(item) = track(
-            path,
-            base,
-            FIELDS
-                .iter()
-                .map(|&key| (key.into(), json!(value(key))))
-                .collect(),
-        ) {
+        let mut fields: Map<String, Value> = FIELDS
+            .iter()
+            .map(|&key| (key.into(), json!(value(key))))
+            .collect();
+        let tags = columns::split_tags(value("tags"));
+        if !tags.is_empty() {
+            fields.insert("tags".into(), json!(tags));
+        }
+        if let Some(item) = track(path, base, fields) {
             let name = value("playlist");
             if !name.is_empty() {
                 let index = *indices.entry(name.to_owned()).or_insert_with(|| {
@@ -344,45 +349,6 @@ fn read_csv(source: &str, base: &Path) -> Result<Documents> {
             .map(|(name, paths)| playlist(&name, paths, None, false, None))
             .collect(),
     ))
-}
-
-fn write_csv(tracks: &[Value], playlists: &[Value]) -> Result<Vec<u8>> {
-    let mut writer = csv::WriterBuilder::new()
-        .terminator(csv::Terminator::CRLF)
-        .from_writer(Vec::new());
-    writer.write_record(
-        std::iter::once("path")
-            .chain(FIELDS.iter().copied())
-            .chain(std::iter::once("playlist")),
-    )?;
-    let ids = tracks
-        .iter()
-        .map(|track| (text(&track["id"]), track))
-        .collect();
-    let mut included = HashSet::new();
-    let mut write_track = |track: &Value, playlist: &str| -> Result<()> {
-        writer.write_record(
-            std::iter::once(string(&track["path"]))
-                .chain(FIELDS.iter().map(|field| string(&track[*field])))
-                .chain(std::iter::once(playlist.into())),
-        )?;
-        Ok(())
-    };
-    for item in playlists.iter().filter(|item| item["isFolder"] != true) {
-        for track in members(item, &ids) {
-            write_track(track, text(&item["name"]))?;
-            included.insert(text(&track["id"]));
-        }
-    }
-    for track in tracks
-        .iter()
-        .filter(|track| !included.contains(text(&track["id"])))
-    {
-        write_track(track, "")?;
-    }
-    writer
-        .into_inner()
-        .map_err(|error| error.into_error().into())
 }
 
 fn write_m3u(tracks: &[Value]) -> Vec<u8> {
@@ -622,12 +588,12 @@ const EXPORT_FIELDS: &[(&str, &str)] = &[
     ("tags", "custom tags"),
 ];
 
-fn lost_fields(format: &str, tracks: &[Value]) -> Vec<&'static str> {
+fn lost_fields(format: &str, csv: &Csv, tracks: &[Value]) -> Vec<&'static str> {
     EXPORT_FIELDS
         .iter()
         .filter(|(field, _)| match format {
             "m3u" => !matches!(*field, "title" | "artist" | "duration"),
-            "csv" => !FIELDS.contains(field),
+            "csv" => !csv.has(if *field == "bitrate" { "bitrateKbps" } else { field }),
             _ => !structured::exports_field(format, field),
         })
         .filter(|(field, _)| {
@@ -648,6 +614,7 @@ struct ExportPlan<'a> {
     playlists: Vec<Value>,
     missing: usize,
     warnings: Vec<String>,
+    csv: Csv,
 }
 
 impl<'a> ExportPlan<'a> {
@@ -656,6 +623,7 @@ impl<'a> ExportPlan<'a> {
         mut tracks: Vec<Value>,
         playlists: Vec<Value>,
         playlist_only: bool,
+        csv: Csv,
     ) -> Result<Self> {
         let format = normalize_format(format);
         ensure!(is_supported(format), "Unsupported format: {format}");
@@ -687,7 +655,7 @@ impl<'a> ExportPlan<'a> {
         if writes_playlists && playlists.iter().any(|item| !item["smartRules"].is_null()) {
             warnings.push("Smart playlists will be exported as their current track lists.".into());
         }
-        let lost = lost_fields(format, &tracks);
+        let lost = lost_fields(format, &csv, &tracks);
         if !lost.is_empty() {
             warnings.push(format!("This format omits: {}.", lost.join(", ")));
         }
@@ -733,10 +701,16 @@ impl<'a> ExportPlan<'a> {
             "Whole-library export makes one flat list. Export playlists separately to retain each order.".into(),
         );
         }
-        if format == "csv" && playlists.iter().any(|item| item["isFolder"] == true) {
+        if format == "csv" && !csv.has("path") {
+            warnings.push(
+                "Without the path column, OpenLib cannot import this file again.".into(),
+            );
+        }
+        let names_playlists = format == "csv" && csv.has("playlist");
+        if names_playlists && playlists.iter().any(|item| item["isFolder"] == true) {
             warnings.push("CSV represents playlist names without folders.".into());
         }
-        if format == "csv" {
+        if names_playlists {
             let mut names = HashSet::new();
             if playlists
                 .iter()
@@ -764,6 +738,7 @@ impl<'a> ExportPlan<'a> {
             playlists,
             missing,
             warnings,
+            csv,
         })
     }
 
@@ -776,7 +751,7 @@ impl<'a> ExportPlan<'a> {
         let base = path.parent().context("Choose an export file.")?;
         let data = match self.format {
             "m3u" => write_m3u(&self.tracks),
-            "csv" => write_csv(&self.tracks, &self.playlists)?,
+            "csv" => self.csv.write(&self.tracks, &self.playlists)?,
             "serato" => write_serato(&path, &self.tracks)?,
             _ => structured::write(self.format, &self.tracks, &self.playlists)?,
         };
@@ -798,6 +773,11 @@ fn export_plan<'a>(lib: &Library, payload: &'a Value) -> Result<ExportPlan<'a>> 
             .context("Choose an export format.")?,
     );
     ensure!(is_supported(format), "Unsupported format: {format}");
+    let csv = if format == "csv" {
+        Csv::from_payload(payload)?
+    } else {
+        Csv::default()
+    };
     let mut playlist_ids = Vec::new();
     if !payload["playlistIds"].is_null() {
         let ids = payload["playlistIds"]
@@ -831,7 +811,8 @@ fn export_plan<'a>(lib: &Library, payload: &'a Value) -> Result<ExportPlan<'a>> 
             tracks.len() == ids.len(),
             "An export track no longer exists. Review the export again."
         );
-        return ExportPlan::new(format, tracks, Vec::new(), false);
+        let tracks = with_listening(lib, &csv, tracks)?;
+        return ExportPlan::new(format, tracks, Vec::new(), false, csv);
     }
     let supports_multiple = matches!(format, "rekordbox" | "traktor" | "itunes" | "csv");
     ensure!(
@@ -845,7 +826,37 @@ fn export_plan<'a>(lib: &Library, payload: &'a Value) -> Result<ExportPlan<'a>> 
         (tracks, playlists) =
             select_playlists(tracks, playlists, &playlist_ids, supports_multiple)?;
     }
-    ExportPlan::new(format, tracks, playlists, !playlist_ids.is_empty())
+    let tracks = with_listening(lib, &csv, tracks)?;
+    ExportPlan::new(format, tracks, playlists, !playlist_ids.is_empty(), csv)
+}
+
+/// Energy and vibes are not stored on a track, so they are worked out when a column asks, and
+/// vibes are given their names.
+fn with_listening(lib: &Library, csv: &Csv, tracks: Vec<Value>) -> Result<Vec<Value>> {
+    if !["energyLevel", "energyEstimated", "vibes"]
+        .iter()
+        .any(|column| csv.has(column))
+    {
+        return Ok(tracks);
+    }
+    let (mut tracks, own) = lib.listened(tracks)?;
+    if csv.has("vibes") {
+        for track in &mut tracks {
+            if let Some(vibes) = track["vibes"].as_array_mut() {
+                for vibe in vibes {
+                    let id = text(vibe);
+                    let name = own.get(id).cloned().unwrap_or_else(|| {
+                        let mut letters = id.chars();
+                        letters.next().map_or_else(String::new, |first| {
+                            first.to_uppercase().chain(letters).collect()
+                        })
+                    });
+                    *vibe = json!(name);
+                }
+            }
+        }
+    }
+    Ok(tracks)
 }
 
 fn select_playlists(
@@ -968,6 +979,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_csv_only_omits_what_no_column_holds() {
+        let track = json!({"title": "One", "bitrate": 320_000, "label": "Own", "sampleRate": 44_100,
+            "cues": [{"time": 1}], "tags": ["Warm"]});
+        let omits = |columns: Value| {
+            let csv = Csv::from_payload(&json!({"columns": columns})).unwrap();
+            lost_fields("csv", &csv, std::slice::from_ref(&track))
+        };
+        assert_eq!(omits(json!(["title"])), ["label", "sample rate", "bitrate", "cue points and loops", "custom tags"]);
+        // How many cues there are is not the cues.
+        let every = json!(["title", "label", "tags", "bitrateKbps", "cueCount"]);
+        assert_eq!(omits(every), ["sample rate", "cue points and loops"]);
+    }
+
+    #[test]
+    fn a_tag_with_a_semicolon_survives_a_csv() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let (audio, file) = (folder.path().join("One.wav"), folder.path().join("one.csv"));
+        let track = json!({"id": "a", "path": audio, "title": "One", "tags": ["Late; deep", "AC\\DC"]});
+        let csv = Csv::from_payload(&json!({"columns": ["path", "title", "tags"]}))?;
+        ExportPlan::new("csv", vec![track.clone()], Vec::new(), false, csv)?.write(&file)?;
+        assert_eq!(read_library(&file, None)?["tracks"][0]["tags"], track["tags"]);
+        Ok(())
+    }
+
+    #[test]
     fn portable_formats_preserve_order_and_supported_preparation() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let first = directory.path().join("Tést & 100%.wav");
@@ -1008,7 +1044,7 @@ mod tests {
             } else {
                 tracks.to_vec()
             };
-            let result = ExportPlan::new(format, ordered, lists.to_vec(), true)?.write(&path)?;
+            let result = ExportPlan::new(format, ordered, lists.to_vec(), true, Csv::default())?.write(&path)?;
             assert_eq!(result["tracks"], 2, "{format}");
             let data = read_library(&path, None)?;
             let playlist_items = arr(&data["playlists"]);
@@ -1382,6 +1418,61 @@ mod tests {
             let request = json!({"format": format, "playlistIds": selected});
             assert!(dispatch(&lib, "previewLibraryExport", &request).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_csv_with_chosen_columns_reads_back_and_is_remembered() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let audio = directory.path().join("First.wav");
+        let path = directory.path().join("out.csv");
+        let library = Library::open(&directory.path().join("library.sqlite"))?;
+        library.dispatch(
+            "importLibraryData",
+            &json!({"tracks": [{"path": audio, "key": "10A", "tags": ["Warm Up", "A, b"],
+                "energyManual": 7}]}),
+        )?;
+        let id = library.dispatch("state", &json!({}))?["tracks"][0]["id"].clone();
+        // Selected tracks are read without energy, which the columns have to fetch.
+        let request = json!({"format": "csv", "path": path, "trackIds": [id],
+            "columns": ["path", "key", "tags", "energyLevel", "energyEstimated"]});
+        dispatch(&library, "exportLibrary", &request)?;
+        let written = fs::read_to_string(&path)?;
+        assert!(written.ends_with(",B minor,7,no,\"Warm Up; A, b\"\r\n"), "{written}");
+
+        let other = Library::open(&directory.path().join("other.sqlite"))?;
+        dispatch(&other, "importLibrary", &json!({"path": path}))?;
+        let track = &other.dispatch("state", &json!({}))?["tracks"][0];
+        assert_eq!(track["tags"], json!(["Warm Up", "A, b"]));
+        assert_eq!(track["key"], "B minor");
+        // Its own file does not differ from the library in how a key is spelled.
+        let again = dispatch(&library, "previewLibraryImport", &json!({"path": path}))?;
+        assert_eq!(again["conflictCount"], 0, "{again}");
+
+        let unreadable = dispatch(
+            &library,
+            "previewLibraryExport",
+            &json!({"format": "csv", "columns": ["title"]}),
+        )?;
+        assert!(
+            unreadable["warnings"]
+                .to_string()
+                .contains("cannot import this file again"),
+            "{unreadable}"
+        );
+
+        library.dispatch(
+            "setExportPreferences",
+            &json!({"format": "csv", "columns": ["path", "title"], "keyNotation": "camelot"}),
+        )?;
+        library.dispatch("setExportPreferences", &json!({"format": "m3u"}))?;
+        let backup = directory.path().join("backup.sqlite");
+        library.dispatch("backup", &json!({"path": backup}))?;
+        other.dispatch("restore", &json!({"path": backup}))?;
+        let restored = other.dispatch("getExportPreferences", &json!({}))?;
+        assert_eq!(restored["format"], "m3u");
+        assert_eq!(restored["columns"], json!(["path", "title"]));
+        assert_eq!(restored["keyNotation"], "camelot");
         Ok(())
     }
 

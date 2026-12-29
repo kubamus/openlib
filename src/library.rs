@@ -32,10 +32,13 @@ pub(crate) use values::signature_from_metadata;
 pub(crate) use values::unique_ids as unique_track_ids;
 use values::*;
 pub use vibe::VibeModelMissing;
-pub use values::{AUDIO_EXTENSIONS, FileSignature, file_signature, is_audio, path};
+pub use values::{AUDIO_EXTENSIONS, ENERGY_WORDS, FileSignature, MAX_WORD_NAME, MAX_WORD_SENTENCE, RATING_WORDS, file_signature, is_audio, path};
 
 const TAG_VOCABULARY: &str = "tagVocabulary";
 const TABLE_PREFERENCES: &str = "tablePreferences";
+const EXPORT_PREFERENCES: &str = "exportPreferences.v1";
+const FILTER_ROW: &str = "filterRow";
+const SCALE_WORDS: &str = "scaleWords";
 const ENERGY_REMOVED: &str = "energyRemoved";
 const WAVEFORM_VERSION: i64 = 1;
 const SCHEMA: &str = "
@@ -358,6 +361,16 @@ impl Library {
         self.transaction(false, |db| load_tracks_by_id(db, ids))
     }
 
+    /// The tracks with energy and vibes, and the names of the user's own vibes by id.
+    pub(crate) fn listened(
+        &self,
+        tracks: Vec<Value>,
+    ) -> Result<(Vec<Value>, HashMap<String, String>)> {
+        self.transaction(false, |db| {
+            Ok((energy::publish(db, tracks)?, vibe::custom_names(db)?))
+        })
+    }
+
     pub(crate) fn incoming_tracks(&self) -> Result<Value> {
         let db = self.connect()?;
         let tracks = read_rows(
@@ -526,7 +539,7 @@ impl Library {
                 Ok(Value::Array(tracks))
             }
             "getTablePreferences" => {
-                let stored = self.get_setting(TABLE_PREFERENCES)?;
+                let stored = optional_setting(&self.connect()?, TABLE_PREFERENCES)?;
                 let mut preferences = table_preferences(stored.as_ref().unwrap_or(&Value::Null));
                 preferences["configured"] = json!(stored.is_some());
                 Ok(preferences)
@@ -540,6 +553,42 @@ impl Library {
                 self.connect()?
                     .execute("DELETE FROM settings WHERE key = ?", [TABLE_PREFERENCES])?;
                 Ok(table_preferences(&Value::Null))
+            }
+            "getExportPreferences" => {
+                let stored = optional_setting(&self.connect()?, EXPORT_PREFERENCES)?.unwrap_or_default();
+                Ok(crate::formats::export_choices(&stored))
+            }
+            // What the payload leaves out stays as it was: another format says nothing of the
+            // CSV columns.
+            "setExportPreferences" => self.transaction(true, |db| {
+                let mut stored = optional_setting(db, EXPORT_PREFERENCES)?.unwrap_or_default();
+                if !stored.is_object() {
+                    stored = json!({});
+                }
+                for key in ["format", "columns", "keyNotation"] {
+                    if !payload[key].is_null() {
+                        stored[key] = payload[key].clone();
+                    }
+                }
+                let prefs = crate::formats::export_preferences(&stored);
+                set_setting(db, EXPORT_PREFERENCES, &prefs)?;
+                Ok(prefs)
+            }),
+            "getFilterRow" => Ok(filter_row(
+                &optional_setting(&self.connect()?, FILTER_ROW)?.unwrap_or_default(),
+            )),
+            "setFilterRow" => {
+                let row = filter_row(payload);
+                self.set_setting(FILTER_ROW, &row)?;
+                Ok(row)
+            }
+            "getScaleWords" => Ok(scale_words(
+                &optional_setting(&self.connect()?, SCALE_WORDS)?.unwrap_or_default(),
+            )),
+            "setScaleWords" => {
+                let words = checked_scale_words(payload)?;
+                self.set_setting(SCALE_WORDS, &words)?;
+                Ok(words)
             }
             "listTags" | "createTag" | "addTag" | "renameTag" | "deleteTag" | "setTrackTag" => {
                 self.transaction(true, |db| edits::edit_tags(db, action, payload))
@@ -620,7 +669,7 @@ fn migrate_energy(db: &Connection) -> Result<()> {
             )?;
         }
     }
-    if let Some(mut prefs) = get_setting(db, TABLE_PREFERENCES)? {
+    if let Some(mut prefs) = optional_setting(db, TABLE_PREFERENCES)? {
         let mut changed = prefs
             .get_mut("widths")
             .and_then(Value::as_object_mut)
@@ -737,16 +786,37 @@ fn remove(db: &Connection, table: Table, id: &str) -> Result<()> {
 
 fn history(db: &Connection, changes: &[Value]) -> Result<()> {
     if !changes.is_empty() {
-        db.execute(
-            "INSERT INTO history (changes) VALUES (?)",
-            [serde_json::to_string(changes)?],
-        )?;
-        db.execute(
-            "DELETE FROM history WHERE id <= (SELECT MAX(id) - 100 FROM history)",
-            [],
-        )?;
+        history_step(db, changes)?;
     }
     Ok(())
+}
+
+thread_local! {
+    /// The undo step this thread made last. An edit runs on one thread, so what it finds here
+    /// is its own, whoever else writes at the same time.
+    static MADE_STEP: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs an edit and gives the undo step it made, or none when it changed nothing.
+pub(crate) fn with_step<T>(edit: impl FnOnce() -> Result<T>) -> Result<(T, Option<i64>)> {
+    MADE_STEP.set(None);
+    let result = edit()?;
+    Ok((result, MADE_STEP.take()))
+}
+
+/// A step to undo, also one whose changes are all elsewhere. Gives its number.
+fn history_step(db: &Connection, changes: &[Value]) -> Result<i64> {
+    db.execute(
+        "INSERT INTO history (changes) VALUES (?)",
+        [serde_json::to_string(changes)?],
+    )?;
+    let step = db.last_insert_rowid();
+    MADE_STEP.set(Some(step));
+    db.execute(
+        "DELETE FROM history WHERE id <= (SELECT MAX(id) - 100 FROM history)",
+        [],
+    )?;
+    Ok(step)
 }
 
 fn get_setting(db: &Connection, key: &str) -> Result<Option<Value>> {
@@ -758,6 +828,15 @@ fn get_setting(db: &Connection, key: &str) -> Result<Option<Value>> {
     encoded
         .map(|value| Ok(serde_json::from_str(&value)?))
         .transpose()
+}
+
+/// One that has a default to fall back on, also when what is stored is broken. An error of the
+/// database is still one.
+fn optional_setting(db: &Connection, key: &str) -> Result<Option<Value>> {
+    match get_setting(db, key) {
+        Err(error) if error.is::<serde_json::Error>() => Ok(None),
+        result => result,
+    }
 }
 
 fn set_setting(db: &Connection, key: &str, value: &Value) -> Result<()> {

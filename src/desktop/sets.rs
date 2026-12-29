@@ -758,7 +758,12 @@ impl Controller {
         self.reload_sets();
     }
 
+    /// Without a step there is nothing of its own to take back, so there is no Undo either.
     pub(super) fn notice_with_library_undo(&self, message: &str, step: Value) {
+        if step.is_null() {
+            self.notice(message, false);
+            return;
+        }
         self.notice_with_undo(message, NoticeUndo::Library { step });
     }
 

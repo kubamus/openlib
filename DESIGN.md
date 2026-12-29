@@ -19,7 +19,7 @@
 | Sidebar | Resizable, at least 180 px | Words, not a menu of icons. Library views are headings, playlists are a list, tools are small text at the bottom. The current place is brighter, with its count beside it. It has no background of its own. Hidden with ⌃⌘S; a 36 px strip then holds the window buttons. |
 | Stage | Full, short or a single line | The remaining height decides. **Add to playlist** stays in every size, except in a narrow window with the cue editor closed. The table keeps at least five rows in a normal window. |
 | Preparation | Under the stage | Cues, Beatgrid, Phrases and Timeline. Opening it hides nothing: the side panel stays beside it, search and filters stay above the table, and its waveform gets shorter before the stage does. |
-| Filter row | 30 px controls | Search, then filters, then the count, then adding music on the right. |
+| Filter row | 30 px controls | Search, then filters, then the count, then adding music on the right. The user says which filters and in which order. `src/desktop/filter_row.rs` alone works out what fits and where it stands; a button never gets wider with its value, so choosing moves nothing. In Incoming the filled button is the one that marks as reviewed, and **Add music** is quiet. |
 | Table | Rows 48 px, compact 29 px | Runs from edge to edge and fades at the right edge when more columns follow. Spare width goes to the waveform and the title. |
 | Side panel | Resizable | A raised card, 8 px from the window edge. Matches, Details, Queue and, while a set is open, Set. At least 290 px wide, 330 px with a set. Docked when it fits, beside the table and the cue editor; over the table when it does not. The button beside **Add music** opens and closes it, and never moves. |
 | Sets page | In place of the table | Opened from the "Sets" heading in the sidebar. Search, **From a tracklist…**, **New set**, then one row per set: name, date and tracks, and its length against the target. Opening a set goes back to the library with the set in the side panel. |
@@ -65,6 +65,8 @@ Keys sit on a colour wheel in harmonic order, so keys that mix have neighbouring
 | `TagGrid` | `ui/tag-grid.slint` | Every tag, always in the same place. Switching one changes its colour, never the layout |
 | `EnergyControl` | `ui/energy.slint` | Ten steps under Rating in Track details. The logic is in `src/desktop/actions/energy.rs`, the page that tunes the scale in `src/desktop/workflows/energy.rs` |
 | `VibeGrid` | `ui/vibe-grid.slint` | Seven pairs of opposites and the user's own vibes, always in the same place. One stop, with arrows inside |
+| `ScaleFilter`, `ScaleMenu`, `FilterRowEditor` | `ui/filters.slint` | The Energy and Rating buttons, their one chooser, and the sheet of the filter row. The chooser is one row of steps: a click is one level, **Add range** or a drag makes it a range, and it stays open while choices are tried |
+| `StepTips` | `ui/scales.slint` | The one tip above a star or an energy level, which changes its words without going away. The words are from `src/desktop/scale_words.rs`, also for the chooser and VoiceOver |
 | `VibeDetails`, `VibeFilter`, `VibeMenu`, `VibeSheets` | `ui/vibes.slint` | The lines in Track details, the filter, and the sheets for the model, a new vibe and genres. The logic is in `src/desktop/actions/vibes.rs`, `vibe_maker.rs` and `genres.rs`, the words in `vibe_words.rs`, the page in Settings in `src/desktop/workflows/vibes.rs` |
 | `Preparation` | `ui/preparation.slint` | |
 | `SidePanel` | `ui/side-panel.slint` | |
@@ -84,10 +86,11 @@ Waveforms are drawn in Rust by one painter, [`src/desktop/wave_image.rs`](src/de
 ## Energy
 
 - **An estimate never looks like a fact.** A value the DJ set is `7` and fills the steps. An estimate is `~7`, only outlines them, and VoiceOver says "estimated energy 7". Unknown is a dash, never 0 or 1.
-- **What the DJ sets always wins.** Estimating again never changes it, and **Use estimate** goes back in one click.
+- **What the DJ sets always wins.** Estimating again never changes it, and **Use estimate** goes back in one click, **Use estimates** for several.
+- **Clear leaves no energy,** neither a set value nor an estimate, and one step brings both back. Nothing estimates again by itself.
 - **The line under the steps says where the value is from** and offers the one thing to do about it. It keeps its height, so nothing below moves.
 - **Estimating is always asked for.** It never runs at import or with Analyze. The form says that estimates can be wrong.
-- **The steps are one stop.** Arrows change the value, Return agrees with the estimate, Delete clears. Space still plays.
+- **The steps are one stop.** Arrows change the value, Return agrees with the estimate, Delete clears, the estimate too. Space still plays.
 
 ## Vibes
 
@@ -98,6 +101,12 @@ Waveforms are drawn in Rust by one painter, [`src/desktop/wave_image.rs`](src/de
 - **Nothing is fetched or analyzed by itself.** One sheet says what the model is, how large, and from where, before its one white button. It can be closed while the download runs, and Library activity shows it.
 - **What changes is shown first.** A new vibe lists the tracks that would have it. Genres are a list to check off, each with the tracks it comes from.
 
+## Export
+
+- **The format of the last export is chosen again;** the scope never is.
+- **CSV columns are a grid of checkboxes under "Columns",** below the playlists, so that choosing a format moves nothing above. The grid is one stop, with arrows inside. All, None and Default are one click, and no column at all is said in words.
+- **Keys leave in one notation,** musical unless Camelot is chosen, with a note that spreadsheet apps can read 10A as a time.
+
 ## The Set tab
 
 - **Slots are numbered rows, with the way in above each.** A smooth transition is faint, a workable one muted. A weak one is white, bold and has a mark, so it never depends on colour. The count at the top steps through the weak ones and keeps its line when there are none.
@@ -105,6 +114,7 @@ Waveforms are drawn in Rust by one painter, [`src/desktop/wave_image.rs`](src/de
 - **One slot can be the target.** A click or Return marks it, and again takes the mark away. An added track fills it when it is empty and goes after it when it is not; without a target it goes to the end. After a fill the next empty slot is the target. The add button says which: "Add to slot 3".
 - **A drop says where it lands:** a line between slots, a fill on a slot. Dragging over the Set tab opens it, because Matches is in the same panel.
 - **Maybe stays at the bottom** and never moves, so there is always somewhere to drop a track. It opens when it holds any.
+- **The selection bar never cuts a button.** In a narrow window labels give way to their icons with a tooltip, the most familiar ones first. It only acts on the selection, which loses what leaves the open view and keeps what a filter hides.
 - **⌘Z has two histories.** It is the set's while the Set tab shows and the set was edited last, or the keyboard is in the panel. Otherwise it is the library's. An edit counts from the moment it is accepted, not when it is saved, and stops counting if it turns out to change nothing. An edit made outside the panel says so in a message with Undo, which only takes back that edit.
 - **An accepted edit is never lost.** Edits wait in a queue that belongs to their set (`src/desktop/sets/queue.rs`), also after the set is closed or another one opened, and on quit. Each is worked out on the set as it is by then and carries its revision. Duplicate, Save as playlist, the details and Delete wait for the edits before them.
 - **When the library refuses an edit,** the edits waiting behind it go too, with a waiting Duplicate or Save as playlist. The set is read again and the message says why.
@@ -187,6 +197,8 @@ Only the pointer gets motion: 110 ms for hover and press, 180 ms for menus and b
 
 - Side-panel changes go through one function, `show_panel` in `src/desktop/actions.rs`. Do not make two `changed` handlers update each other.
 - Put a `FocusScope` **before** the `TouchArea` or `DragArea` in a control. Above it, it swallows the first click or drag. Test a drag with a real pointer, as in `src/desktop/actions/column_steps.rs`.
+- A list that is dragged within scrolls by itself near its ends with `EdgeScroll` (`ui/edge-scroll.slint`), under one `DropArea` over the whole list, so the drop line stays right while rows move under a resting pointer.
+- A wrapped `Text` under an `if` inside a `ScrollView` needs an explicit width. Otherwise the content is measured too short and its end cannot be reached.
 - Focus rings test `Focus.by-keys`. Put a dialog's content in a `FocusTrap`, call its `enter()` when it opens, and call `return-focus()` when it closes. Both are in [`ui/focus.slint`](ui/focus.slint).
 - Give a list or group with one stop `accessible-delegate-focus`: the index of the current row among the rows that exist. A `ListView` only builds the rows in view, so use `Focus.row-in-view`, which gives -1 when the row is not among them.
 - Before a window-wide shortcut acts, ask `Focus.typing()`. Bindings use `Focus.in-text`. Do not keep flags for single fields.

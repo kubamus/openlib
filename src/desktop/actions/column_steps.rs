@@ -43,6 +43,19 @@ fn drag_grip(stage: &Stage, from: &str, to: &str, part: f32) -> Result<()> {
     stage.release(to)
 }
 
+/// Whether the last column of the sheet is in view, which is all that `find` sees.
+fn last_row_in_view(stage: &Stage) -> bool {
+    let options = stage.ui().global::<TableLayout>().get_options();
+    let last = options.row_data(options.row_count().saturating_sub(1));
+    last.is_some_and(|last| find(&stage.ui(), &format!("Move {} up", last.label)).is_some())
+}
+
+/// A point just inside the end of the list, above the buttons of the sheet.
+fn end_of_list(stage: &Stage) -> Result<slint::LogicalPosition> {
+    let (_, [left, top, _, _]) = find(&stage.ui(), "Cancel").context("No buttons.")?;
+    Ok(slint::LogicalPosition::new(left, top - 20.0))
+}
+
 pub(super) fn steps() -> Vec<(&'static str, Act, Check)> {
     vec![
         step(
@@ -103,6 +116,56 @@ pub(super) fn steps() -> Vec<(&'static str, Act, Check)> {
         ),
         step(
             "Cancel forgets it",
+            |stage| stage.click("Cancel"),
+            |stage| !stage.ui().global::<TableLayout>().get_editor_open(),
+        ),
+        step(
+            "a column held near the end of the list scrolls it",
+            |stage| {
+                stage.command("track-columns");
+                anyhow::ensure!(
+                    !last_row_in_view(stage),
+                    "The last column is in view already."
+                );
+                let name = "Move BPM down";
+                let (_, [left, top, width, height]) =
+                    find(&stage.ui(), name).context("No such row.")?;
+                stage.grab(slint::LogicalPosition::new(
+                    left + width + 19.0,
+                    top + height / 2.0,
+                ))?;
+                stage.point(end_of_list(stage)?)
+            },
+            // The pointer rests from here on.
+            last_row_in_view,
+        ),
+        step(
+            "and back near its start",
+            |stage| {
+                stage.picture("OPENLIB_SMOKE_COLUMNS_SCROLLED_SCREENSHOT")?;
+                let compact = stage.at("Compact rows", (0.5, 1.0))?;
+                stage.point(slint::LogicalPosition::new(
+                    end_of_list(stage)?.x,
+                    compact.y + 20.0,
+                ))
+            },
+            |stage| find(&stage.ui(), "Move Waveform down").is_some(),
+        ),
+        step(
+            "and forward once more",
+            |stage| stage.point(end_of_list(stage)?),
+            last_row_in_view,
+        ),
+        step(
+            "and a drop lands where the line is by then",
+            |stage| stage.release(end_of_list(stage)?),
+            |stage| {
+                let order = listed(stage);
+                order.iter().position(|id| id == "bpm") >= Some(order.len() - 2)
+            },
+        ),
+        step(
+            "Cancel forgets that too",
             |stage| stage.click("Cancel"),
             |stage| !stage.ui().global::<TableLayout>().get_editor_open(),
         ),

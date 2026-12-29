@@ -417,6 +417,20 @@ fn script() -> VecDeque<Step> {
     }));
     add(Step::Settle("sorted by title"));
 
+    add(Step::Set("filter by rating", |_, ui| {
+        ui.global::<super::super::FilterRow>().invoke_choose("rating".into(), 4, 0);
+    }));
+    add(Step::Expect("the rating filter", |view| view.get_tracks().row_count() < TRACKS));
+    add(Step::Set("filter by genre", |controller, _| {
+        let genre = controller.state().borrow().catalog.genres[0].clone();
+        controller.set_quick_filter("genre", &genre);
+    }));
+    add(Step::Set("filter by rating off", |_, ui| {
+        ui.global::<super::super::FilterRow>().invoke_choose("rating".into(), 0, 0);
+    }));
+    add(Step::Set("filter by genre off", |controller, _| controller.set_quick_filter("genre", "All genres")));
+    add(Step::Expect("no filter", |view| view.get_tracks().row_count() == TRACKS));
+
     add(Step::Send(Click(340.0, ROW_Y), Other));
     add(Step::Action("select all", Command('a')));
     add(Step::Expect("select all", |view| {
@@ -881,6 +895,11 @@ fn report(measures: &Measures, frames: &[Duration]) -> Vec<&'static str> {
         ("search keystroke, worst ms", action("search"), 100.0),
         ("sort change, worst ms", action("sort"), 100.0),
         ("select all, worst ms", action("select all"), 100.0),
+        (
+            "filter change, worst ms",
+            worst(measures.set.iter().filter(|(name, _)| name.starts_with("filter")).map(|(_, time)| *time)),
+            100.0,
+        ),
         ("memory growth on second pass, MB", growth, 50.0),
     ];
     println!("\n{:<40}{:>10}{:>10}", "Measurement", "measured", "budget");
@@ -924,6 +943,7 @@ fn report(measures: &Measures, frames: &[Duration]) -> Vec<&'static str> {
     );
     // Once each for a change; every turn of the wheel counts.
     for name in [
+        "filter by rating", "filter by genre", "filter by rating off", "filter by genre off",
         "open", "add", "remove the first slot", "covers", "wheel", "open the timeline",
         "timeline key", "close the timeline", "open the curve", "choose a shape", "curve key",
         "apply the curve", "open the reorder preview", "wheel over the preview", "compare the orders",

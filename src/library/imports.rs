@@ -431,6 +431,13 @@ fn interchange_track_changes(
     changes.retain(|_, value| !empty(value));
     let mut conflicts = Vec::new();
     changes.retain(|field, value| {
+        // Another spelling of the same key, as a CSV export writes it, is no conflict.
+        if preserve_conflicts
+            && field == "key"
+            && crate::tools::same_key(&text(&old[field]), &text(value))
+        {
+            return false;
+        }
         if empty(&old[field]) || equal(&old[field], value) {
             return true;
         }

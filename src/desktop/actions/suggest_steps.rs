@@ -1609,6 +1609,9 @@ fn learning() -> Vec<Step> {
             "their page",
             |stage| {
                 stage.picture("OPENLIB_SMOKE_SUGGEST_SETTINGS_SCREENSHOT")?;
+                // The groups above it can fill the window.
+                let position = stage.at("Track columns", (0.5, 0.5))?;
+                stage.event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -200.0 })?;
                 stage.click("Matches")
             },
             |stage| {

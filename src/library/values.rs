@@ -428,6 +428,117 @@ pub(super) fn table_preferences(raw: &Value) -> Value {
     json!({"visible": visible, "order": order, "density": density, "widths": widths})
 }
 
+/// What can stand in the filter row, in the standard order. The key filter waits to be pinned.
+const FILTER_PINS: &[&str] = &[
+    "energy", "rating", "bpm", "key", "genre", "tags", "vibe", "prep",
+];
+const MAX_BPM_RANGES: usize = 20;
+
+/// The pinned filters in the user's order, and the BPM ranges to choose from as `[from, to]`
+/// with null for an open end. No ranges means the standard ones.
+pub(super) fn filter_row(raw: &Value) -> Value {
+    let pins: Vec<&str> = match raw["pins"].as_array() {
+        Some(wanted) => {
+            let mut pins = Vec::new();
+            for value in wanted {
+                if let Some(&pin) = FILTER_PINS.iter().find(|&&pin| value == pin)
+                    && !pins.contains(&pin)
+                {
+                    pins.push(pin);
+                }
+            }
+            pins
+        }
+        None => FILTER_PINS.iter().copied().filter(|&pin| pin != "key").collect(),
+    };
+    let mut ranges: Vec<Value> = Vec::new();
+    for range in raw["bpmRanges"].as_array().into_iter().flatten() {
+        let end = |index: usize| {
+            range[index]
+                .as_f64()
+                .filter(|bpm| (1.0..=999.0).contains(bpm))
+        };
+        let (from, to) = (end(0), end(1));
+        let real = match (from, to) {
+            (Some(from), Some(to)) => from < to,
+            // An end that is there but means nothing would open the range by mistake.
+            _ => from.or(to).is_some() && (from.is_some() || range[0].is_null()) && (to.is_some() || range[1].is_null()),
+        };
+        let range = json!([from, to]);
+        if real && !ranges.contains(&range) && ranges.len() < MAX_BPM_RANGES {
+            ranges.push(range);
+        }
+    }
+    json!({"pins": pins, "bpmRanges": ranges})
+}
+
+pub const MAX_WORD_NAME: usize = 24;
+pub const MAX_WORD_SENTENCE: usize = 100;
+
+/// What the stars say, how well the crowd knows a track, from one star to five.
+pub const RATING_WORDS: [(&str, &str); 5] = [
+    ("Deep cut", "Few will recognize it."),
+    ("Niche", "Fans of the style know it."),
+    ("Familiar", "Part of the room knows the hook."),
+    ("Hit", "Most recognize it quickly."),
+    ("Anthem", "The whole room sings along."),
+];
+/// What a track does to the floor, two energy levels each, from 1–2 to 9–10.
+pub const ENERGY_WORDS: [(&str, &str); 5] = [
+    ("Chill", "Rest and conversation, little dancing."),
+    ("Warm-up", "Swaying, the first people step onto the floor."),
+    ("Groove", "Steady dancing at a moderate pace."),
+    ("High energy", "Intense dancing, a busy floor."),
+    ("Peak", "Jumping, shouting or a loud singalong."),
+];
+
+/// The words of both scales as `{"rating": [{"name", "sentence"}; 5], "energy": …}`. Whatever is
+/// empty, too long or missing says the standard.
+pub(super) fn scale_words(raw: &Value) -> Value {
+    let scale = |id: &str, standard: &[(&str, &str)]| -> Vec<Value> {
+        let word = |value: &Value, standard: &str, limit: usize| {
+            Some(one_line(value))
+                .filter(|word| !word.is_empty() && word.chars().count() <= limit)
+                .unwrap_or_else(|| standard.to_owned())
+        };
+        standard
+            .iter()
+            .enumerate()
+            .map(|(step, (name, sentence))| {
+                let own = &raw[id][step];
+                json!({
+                    "name": word(&own["name"], name, MAX_WORD_NAME),
+                    "sentence": word(&own["sentence"], sentence, MAX_WORD_SENTENCE),
+                })
+            })
+            .collect()
+    };
+    json!({"rating": scale("rating", &RATING_WORDS), "energy": scale("energy", &ENERGY_WORDS)})
+}
+
+/// Refuses words that are too long, so that nothing the user typed is dropped in silence.
+pub(super) fn checked_scale_words(raw: &Value) -> Result<Value> {
+    for id in ["rating", "energy"] {
+        for own in raw[id].as_array().into_iter().flatten() {
+            for (field, what, limit) in [
+                ("name", "name", MAX_WORD_NAME),
+                ("sentence", "sentence", MAX_WORD_SENTENCE),
+            ] {
+                let word = one_line(&own[field]);
+                ensure!(
+                    word.chars().count() <= limit,
+                    "The {what} “{word}” is too long. Use at most {limit} characters."
+                );
+            }
+        }
+    }
+    Ok(scale_words(raw))
+}
+
+fn one_line(value: &Value) -> String {
+    text(value).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub(super) const RULE_OPERATORS: &[&str] = &[
     "contains",
     "is",

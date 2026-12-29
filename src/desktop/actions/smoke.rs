@@ -7,9 +7,9 @@ use serde_json::json;
 use slint::ComponentHandle;
 
 /// The parts of the smoke test, in their order. Each one also runs on its own.
-const PARTS: [&str; 10] = [
+const PARTS: [&str; 11] = [
     "app", "keys", "energy", "sets", "curves", "columns", "plans", "matches", "transitions",
-    "vibes",
+    "vibes", "filters",
 ];
 
 /// The parts that were asked for.
@@ -274,6 +274,36 @@ pub(in crate::desktop) fn run_smoke(
                     phase.set(6);
                 }
                 6 if workflows.get_open() && !workflows.get_busy() => {
+                    // A new library starts at Rekordbox XML, which has no columns.
+                    ensure!(workflows.get_columns().row_count() == 0, "XML offered columns.");
+                    workflows.invoke_choose(0, 6);
+                    ensure!(
+                        workflows.get_columns().row_count() == 26
+                            && workflows.get_chosen_columns() == 12
+                            && workflows.get_key_chosen()
+                            && workflows.get_key_notation() == 0,
+                        "CSV did not start with the default columns."
+                    );
+                    workflows.invoke_toggle_column(6);
+                    ensure!(
+                        workflows.get_chosen_columns() == 11 && !workflows.get_key_chosen(),
+                        "The key column did not switch off."
+                    );
+                    workflows.invoke_pick_columns("none".into());
+                    ensure!(
+                        !workflows.get_actions().row_data(0).is_some_and(|review| review.enabled),
+                        "A file without columns could be reviewed."
+                    );
+                    workflows.invoke_pick_columns("all".into());
+                    workflows.invoke_choose_key_notation(1);
+                    ensure!(
+                        workflows.get_chosen_columns() == 26 && workflows.get_key_notation() == 1,
+                        "All columns or Camelot could not be chosen."
+                    );
+                    workflows.invoke_pick_columns("default".into());
+                    ensure!(workflows.get_chosen_columns() == 12, "Default did not come back.");
+                    workflows.invoke_choose(0, 0);
+                    ensure!(workflows.get_columns().row_count() == 0, "Columns stayed for XML.");
                     workflows.invoke_execute(0);
                     phase.set(7);
                 }

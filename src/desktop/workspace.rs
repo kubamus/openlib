@@ -19,7 +19,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, Vec
 
 use super::{
     Deck, EditorField, MainWindow, MarkerRow, NavigationRow, TableLayout, TagOption, TrackRow, Workflows,
-    Workspace, actions::{Energy, Form, MenuTarget, Vibes, analysis_fields as fields_for, OwnVibe, own_vibes, vibe_words}, jobs::Jobs, mixes, playback::Playback, sets::Sets, tags as tagging, workflows,
+    Workspace, actions::{Energy, Form, MenuTarget, Vibes, analysis_fields as fields_for, OwnVibe, own_vibes, vibe_words}, filter_row::{self, FilterRow}, jobs::Jobs, mixes, playback::Playback, scale_words::ScaleWords, sets::Sets, tags as tagging, workflows,
 };
 
 const METADATA: &[(&str, &str, &str)] = &[
@@ -49,6 +49,11 @@ pub(super) struct Catalog {
     pub vibes: Vec<OwnVibe>,
     /// Some track is analyzed for its vibe.
     pub heard: bool,
+    /// What the filter row offers: every genre and every key, once.
+    pub genres: Vec<String>,
+    pub keys: Vec<String>,
+    pub filter_row: FilterRow,
+    pub words: ScaleWords,
 }
 
 impl Catalog {
@@ -91,6 +96,10 @@ impl Catalog {
             .map(|(i, track)| (string(track, "id").into(), i))
             .collect();
         Self {
+            genres: filter_row::genres_of(&tracks),
+            keys: filter_row::keys_of(&tracks),
+            filter_row: FilterRow::read(&snapshot["filterRow"]),
+            words: ScaleWords::read(&snapshot["scaleWords"]),
             tracks,
             playlists: array(&snapshot["playlists"]).to_vec(),
             index,
@@ -124,6 +133,7 @@ pub(super) struct Filters {
     pub genre: String,
     pub tag: String,
     pub rating: Option<i64>,
+    pub rating_max: Option<i64>,
     pub energy_min: Option<u8>,
     pub energy_max: Option<u8>,
     pub prep: String,
@@ -139,6 +149,11 @@ impl Filters {
         self.count() > 0
     }
 
+    /// Something is on besides "Mixes with", which has a button of its own.
+    pub fn own(&self) -> bool {
+        self.count() > i32::from(self.mix.is_some())
+    }
+
     pub fn count(&self) -> i32 {
         i32::from(self.bpm_min.is_some())
             + i32::from(self.bpm_max.is_some())
@@ -146,6 +161,7 @@ impl Filters {
             + i32::from(!self.genre.is_empty())
             + i32::from(!self.tag.is_empty())
             + i32::from(self.rating.is_some())
+            + i32::from(self.rating_max.is_some())
             + i32::from(self.energy_min.is_some())
             + i32::from(self.energy_max.is_some())
             + i32::from(!self.prep.is_empty())
@@ -154,7 +170,7 @@ impl Filters {
             + i32::from(self.mix.is_some())
     }
 
-    fn includes(&self, track: &Value) -> bool {
+    pub fn includes(&self, track: &Value) -> bool {
         let bpm = track["bpm"].as_f64();
         let energy = track["energyLevel"].as_u64();
         self.mix.as_ref().is_none_or(|mix| mix.includes(track))
@@ -174,6 +190,12 @@ impl Filters {
                 track["rating"]
                     .as_f64()
                     .is_some_and(|rating| rating >= min as f64)
+            })
+            && self.rating_max.is_none_or(|max| {
+                // An unrated track has no stars rather than few.
+                track["rating"]
+                    .as_f64()
+                    .is_some_and(|rating| rating > 0.0 && rating <= max as f64)
             })
             && (self.key.is_empty()
                 || fold(string(track, "key")) == fold(&self.key)
@@ -356,6 +378,45 @@ impl State {
             .collect()
     }
 
+    pub fn incoming_ids(&self) -> Vec<String> {
+        let tracks = self.collection("incoming");
+        tracks.into_iter().map(|track| string(track, "id").to_owned()).collect()
+    }
+
+    /// What marking as reviewed is about now: the selection, else what is shown. The button's
+    /// words and the command both come from here.
+    pub fn review(&self) -> Review {
+        if self.view != "incoming" {
+            return Review { ids: Vec::new(), scope: ReviewScope::Shown };
+        }
+        let new = |id: &&String| self.catalog.track(id).is_some_and(|track| track["incoming"] == true);
+        let selected: Vec<_> = self.selected_ids().iter().filter(new).cloned().collect();
+        if selected.is_empty() {
+            let ids: Vec<_> = self.visible.iter().filter(new).cloned().collect();
+            let all = ids.len() == self.collection("incoming").len();
+            return Review { ids, scope: if all { ReviewScope::All } else { ReviewScope::Shown } };
+        }
+        let visible: HashSet<_> = self.visible.iter().collect();
+        let hidden = selected.iter().filter(|id| !visible.contains(id)).count();
+        Review { ids: selected, scope: ReviewScope::Selected { hidden } }
+    }
+
+    /// What the selection bar marks as reviewed: the selection, and never anything else.
+    pub fn review_selected(&self) -> Vec<String> {
+        let review = self.review();
+        if matches!(review.scope, ReviewScope::Selected { .. }) { review.ids } else { Vec::new() }
+    }
+
+    /// Drops from the selection what has left the open view, such as a track that was marked as
+    /// reviewed. What only a filter or the search hides stays.
+    fn keep_selection(&mut self) {
+        if self.selected.is_empty() {
+            return;
+        }
+        let here = self.collection(&self.view).into_iter().map(|track| string(track, "id"));
+        self.selected = here.filter(|id| self.selected.contains(*id)).map(str::to_owned).collect();
+    }
+
     fn collection<'a>(&'a self, view: &str) -> Vec<&'a Value> {
         if let Some(playlist) = view
             .strip_prefix("playlist:")
@@ -426,6 +487,32 @@ impl State {
     }
 }
 
+pub(super) struct Review {
+    pub ids: Vec<String>,
+    scope: ReviewScope,
+}
+
+enum ReviewScope {
+    All,
+    /// A search or a filter leaves some out.
+    Shown,
+    /// Some of them may be filtered out.
+    Selected { hidden: usize },
+}
+
+impl Review {
+    pub fn label(&self) -> String {
+        let count = thousands(self.ids.len());
+        match self.scope {
+            _ if self.ids.is_empty() => String::new(),
+            ReviewScope::All if self.ids.len() > 1 => format!("Mark all {count} reviewed"),
+            ReviewScope::Shown => format!("Mark {count} shown reviewed"),
+            ReviewScope::Selected { hidden } if hidden > 0 => format!("Mark {count} reviewed, {} hidden", thousands(hidden)),
+            _ => format!("Mark {count} reviewed"),
+        }
+    }
+}
+
 pub(super) struct AnalysisProgress {
     pub total: usize,
     pub done: AtomicUsize,
@@ -463,6 +550,7 @@ struct Inner {
     sets: Sets,
     energy: Energy,
     vibes: Vibes,
+    filter_row: filter_row::Row,
     metadata: Rc<VecModel<EditorField>>,
     inspector_tags: Rc<VecModel<TagOption>>,
     form_tags: Rc<VecModel<TagOption>>,
@@ -507,6 +595,7 @@ impl Controller {
             sets: Sets::default(),
             energy: Energy::default(),
             vibes: Vibes::new(directory),
+            filter_row: filter_row::Row::default(),
             metadata: Rc::new(VecModel::default()),
             inspector_tags: Rc::new(VecModel::default()),
             form_tags: Rc::new(VecModel::default()),
@@ -622,6 +711,8 @@ impl Controller {
         view.on_edit_field(move |i, value| this.edit_metadata(i as usize, value.as_str()));
         super::actions::bind(ui, &controller);
         super::table::bind(ui, &controller);
+        filter_row::bind(ui, &controller);
+        ScaleWords::default().publish(ui);
         super::drag::bind(ui, &controller);
         super::sets::bind(ui, &controller);
         super::curve::bind(ui, &controller);
@@ -680,6 +771,10 @@ impl Controller {
 
     pub(super) fn vibes(&self) -> &Vibes {
         &self.0.vibes
+    }
+
+    pub(super) fn filter_row(&self) -> &filter_row::Row {
+        &self.0.filter_row
     }
 
     pub(super) fn analysis(&self) -> &Jobs {
@@ -1071,6 +1166,8 @@ impl Controller {
                 value["tagNames"] = backend.run("listTags", json!({})).unwrap_or_default();
                 value["customVibes"] = backend.run("customVibes", json!({})).unwrap_or_default();
                 vibe_words(&mut value);
+                value["filterRow"] = backend.run("getFilterRow", json!({}))?;
+                value["scaleWords"] = backend.run("getScaleWords", json!({}))?;
                 value["phraseBackground"] = backend.run("phraseBackgroundSettings", json!({}))?;
                 value["sets"] = backend.run("listSets", json!({}))?;
                 if let Some(id) = asked {
@@ -1124,6 +1221,11 @@ impl Controller {
             state.phrase_candidates.extend(arrivals);
         } else if snapshot["phraseBackground"]["enabled"] != true {
             state.phrase_candidates.clear();
+        }
+        if state.catalog.words != catalog.words
+            && let Some(ui) = self.ui()
+        {
+            catalog.words.publish(&ui);
         }
         state.catalog = catalog;
         state.tag_edits.snapshot();
@@ -1528,9 +1630,6 @@ impl Controller {
 
     fn render_selection(&self) {
         let state = self.state().borrow();
-        if let Some(playback) = self.playback() {
-            playback.set_preferred_track(state.cursor.clone());
-        }
         for index in 0..self.0.rows.row_count() {
             let Some(mut row) = self.0.rows.row_data(index) else {
                 continue;
@@ -1541,6 +1640,16 @@ impl Controller {
                 self.0.rows.set_row_data(index, row);
             }
         }
+        drop(state);
+        self.render_selection_state();
+    }
+
+    /// All of a selection but the rows.
+    fn render_selection_state(&self) {
+        let state = self.state().borrow();
+        if let Some(playback) = self.playback() {
+            playback.set_preferred_track(state.cursor.clone());
+        }
         if let Some(ui) = self.ui() {
             let view = ui.global::<Workspace>();
             let index = state
@@ -1548,6 +1657,7 @@ impl Controller {
                 .as_ref()
                 .and_then(|id| state.visible.iter().position(|row| row == id));
             view.set_cursor_index(index.map_or(-1, |i| i as i32));
+            view.set_review_label(state.review().label().into());
             view.set_selection_count(state.selected.len() as i32);
             view.set_hidden_selection_count(
                 state.selected.len().saturating_sub(
@@ -1590,16 +1700,30 @@ impl Controller {
                 };
             }
             "bpm" => {
-                let Some(&(_, min, max)) = BPM_PRESETS.iter().find(|preset| preset.0 == value)
+                let ranges = state.catalog.filter_row.ranges();
+                let range = ranges.iter().copied().find(|&range| filter_row::range_label(range) == value);
+                let Some((min, max)) = range.or((value == filter_row::ANY_BPM).then_some((None, None)))
                 else {
                     return;
                 };
                 state.filters.bpm_min = min;
                 state.filters.bpm_max = max;
             }
+            "key" => {
+                state.filters.key = if value == "Any key" {
+                    String::new()
+                } else {
+                    value.to_owned()
+                };
+            }
             _ => return,
         }
         drop(state);
+        self.filters_changed();
+    }
+
+    /// Works the table out once for what the filters are now.
+    pub(super) fn filters_changed(&self) {
         self.render_tracks();
         if let Some(ui) = self.ui() {
             ui.invoke_reset_table();
@@ -1618,13 +1742,7 @@ impl Controller {
         let table = self.table();
         let visible = state.visible_ids(table);
         let active: HashSet<_> = visible.iter().collect();
-        let known_selection = state
-            .selected
-            .iter()
-            .filter(|id| state.catalog.track(id).is_some())
-            .cloned()
-            .collect();
-        state.selected = known_selection;
+        state.keep_selection();
         if state.cursor.as_ref().is_some_and(|id| !active.contains(id)) {
             state.cursor = None;
         }
@@ -1646,40 +1764,14 @@ impl Controller {
         view.set_manual_playlist(current_pl.is_some_and(manual));
 
         // Populate inline toolbar Genre, Tag, and Prep dropdown options & current indices
-        let mut genres = std::collections::BTreeSet::new();
-        for t in &state.catalog.tracks {
-            let g = string(t, "genre").trim();
-            if !g.is_empty() {
-                genres.insert(g.to_owned());
-            }
-        }
-        let genre_list: Vec<String> = std::iter::once("All genres".to_owned())
-            .chain(genres)
-            .collect();
-        let genre_idx = if state.filters.genre.is_empty() {
-            0
-        } else {
-            genre_list
-                .iter()
-                .position(|g| fold(g) == fold(&state.filters.genre))
-                .unwrap_or(0)
-        };
-        view.set_genre_options(model(genre_list.into_iter().map(Into::into).collect()));
-        view.set_genre_index(genre_idx as i32);
-
-        let tag_list: Vec<String> = std::iter::once("All tags".to_owned())
-            .chain(state.catalog.tag_names.iter().cloned())
-            .collect();
-        let tag_idx = if state.filters.tag.is_empty() {
-            0
-        } else {
-            tag_list
-                .iter()
-                .position(|t| fold(t) == fold(&state.filters.tag))
-                .unwrap_or(0)
-        };
-        view.set_tag_options(model(tag_list.into_iter().map(Into::into).collect()));
-        view.set_tag_index(tag_idx as i32);
+        let genre = &state.filters.genre;
+        let (options, index) = filter_row::choices("All genres", &state.catalog.genres, genre, |name| fold(name) == fold(genre));
+        view.set_genre_options(refill(view.get_genre_options(), options.into_iter().map(Into::into).collect()));
+        view.set_genre_index(index);
+        let tag = &state.filters.tag;
+        let (options, index) = filter_row::choices("All tags", &state.catalog.tag_names, tag, |name| fold(name) == fold(tag));
+        view.set_tag_options(refill(view.get_tag_options(), options.into_iter().map(Into::into).collect()));
+        view.set_tag_index(index);
 
         let prep_idx = match state.filters.prep.as_str() {
             "Needs analysis" => 1,
@@ -1688,13 +1780,15 @@ impl Controller {
             _ => 0,
         };
         view.set_prep_index(prep_idx);
-        let (bpm_options, bpm_index) = bpm_choices(state.filters.bpm_min, state.filters.bpm_max);
-        view.set_bpm_options(model(bpm_options.into_iter().map(Into::into).collect()));
+        let ranges = state.catalog.filter_row.ranges();
+        let (bpm_options, bpm_index) = filter_row::bpm_choices(ranges, state.filters.bpm_min, state.filters.bpm_max);
+        view.set_bpm_options(refill(view.get_bpm_options(), bpm_options.into_iter().map(Into::into).collect()));
         view.set_bpm_index(bpm_index);
         let mix = state.filters.mix.as_ref();
         view.set_mix_filter_label(mix.map_or("", |pin| pin.label.as_str()).into());
         view.set_mix_filter_detail(mix.map(mixes::Pin::detail).unwrap_or_default().into());
         self.render_vibe_filter(&state);
+        self.render_filter_row(&state);
 
         let heading = current_pl.map_or_else(
             || view_label(&state.view),
@@ -1759,7 +1853,8 @@ impl Controller {
         state.visible = visible;
         drop(state);
         super::table::report_loading(self, loading_specs);
-        self.render_selection();
+        // The rows were made with their selection.
+        self.render_selection_state();
         self.schedule_table_covers();
     }
 
@@ -2981,37 +3076,6 @@ pub(super) fn make_row(track: &Value, selected: bool) -> TrackRow {
     }
 }
 
-/// The toolbar's tempo ranges; both ends are included.
-const BPM_PRESETS: &[(&str, Option<f64>, Option<f64>)] = &[
-    ("Any BPM", None, None),
-    ("Under 100", None, Some(99.99)),
-    ("100–115", Some(100.0), Some(115.0)),
-    ("115–122", Some(115.0), Some(122.0)),
-    ("122–126", Some(122.0), Some(126.0)),
-    ("126–130", Some(126.0), Some(130.0)),
-    ("130–140", Some(130.0), Some(140.0)),
-    ("140–160", Some(140.0), Some(160.0)),
-    ("Over 160", Some(160.01), None),
-];
-
-/// The tempo choices and the active one. A range typed into the filter form is listed too.
-fn bpm_choices(min: Option<f64>, max: Option<f64>) -> (Vec<String>, i32) {
-    let mut options: Vec<String> = BPM_PRESETS.iter().map(|p| p.0.to_owned()).collect();
-    let index = BPM_PRESETS
-        .iter()
-        .position(|&(_, low, high)| low == min && high == max)
-        .unwrap_or_else(|| {
-            options.push(match (min, max) {
-                (Some(min), Some(max)) => format!("{min}–{max}"),
-                (Some(min), None) => format!("From {min}"),
-                (None, Some(max)) => format!("Up to {max}"),
-                (None, None) => unreachable!("no range is the first preset"),
-            });
-            options.len() - 1
-        });
-    (options, index as i32)
-}
-
 fn format_total_duration(seconds: f64) -> String {
     let total = seconds.round().max(0.0) as u64;
     if total == 0 {
@@ -3121,6 +3185,10 @@ pub(super) fn string<'a>(item: &'a Value, key: &str) -> &'a str {
 pub(super) fn fold(text: &str) -> String {
     use unicode_casefold::UnicodeCaseFold;
     use unicode_normalization::UnicodeNormalization;
+    // Most titles. A sort folds every one of them.
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
     text.nfkc().case_fold().collect()
 }
 
@@ -3331,17 +3399,81 @@ mod tests {
     }
 
     #[test]
-    fn bpm_choices_match_presets_and_list_custom_ranges() {
-        assert_eq!(bpm_choices(None, None).1, 0);
-        let (options, index) = bpm_choices(Some(122.0), Some(126.0));
-        assert_eq!((options.len(), options[index as usize].as_str()), (9, "122–126"));
-        for (min, max, label) in [
-            (Some(90.0), Some(100.0), "90–100"),
-            (Some(90.0), None, "From 90"),
-            (None, Some(124.5), "Up to 124.5"),
-        ] {
-            let (options, index) = bpm_choices(min, max);
-            assert_eq!((index, options[9].as_str()), (9, label));
-        }
+    fn the_rating_filter_takes_a_range_and_never_an_unrated_track() {
+        let tracks = [json!({"rating": 2}), json!({"rating": 5}), json!({"rating": null}), json!({"rating": 0})];
+        let shown = |rating, rating_max| {
+            let filters = Filters { rating, rating_max, ..Default::default() };
+            tracks.each_ref().map(|track| filters.includes(track))
+        };
+        assert_eq!(shown(None, None), [true; 4]);
+        assert_eq!(shown(Some(4), None), [false, true, false, false]);
+        assert_eq!(shown(None, Some(3)), [true, false, false, false]);
+        assert_eq!(shown(Some(2), Some(2)), [true, false, false, false]);
+    }
+
+    #[test]
+    fn reviewing_says_what_it_is_about() {
+        let tracks: Vec<_> = (0..4)
+            .map(|id| json!({"id": id.to_string(), "incoming": id != 3}))
+            .collect();
+        let mut state = State::new(HashMap::new());
+        state.catalog = Catalog::new(&json!({"tracks": tracks}));
+        state.view = "incoming".into();
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        state.visible = ids(&["0", "1", "2"]);
+        assert_eq!(state.review().label(), "Mark all 3 reviewed");
+        state.visible = ids(&["1"]);
+        assert_eq!(state.review().label(), "Mark 1 shown reviewed");
+        state.selected = ids(&["1", "2"]).into_iter().collect();
+        assert_eq!((state.review().label(), state.review().ids), ("Mark 2 reviewed, 1 hidden".into(), ids(&["1", "2"])));
+        // Nothing shows, and the selection is still there.
+        state.visible.clear();
+        assert_eq!(state.review().label(), "Mark 2 reviewed, 2 hidden");
+        state.selected.clear();
+        assert_eq!(state.review().label(), "");
+        state.selected = ids(&["1", "2"]).into_iter().collect();
+        state.visible = ids(&["0", "1", "2"]);
+        assert_eq!(state.review().label(), "Mark 2 reviewed");
+        state.view = "library".into();
+        assert!(state.review().ids.is_empty());
+    }
+
+    #[test]
+    fn what_was_reviewed_leaves_the_selection() {
+        let mut state = State::new(HashMap::new());
+        let catalog = |incoming: &[bool]| {
+            let track = |(id, new): (usize, &bool)| json!({"id": id.to_string(), "incoming": new});
+            Catalog::new(&json!({"tracks": incoming.iter().enumerate().map(track).collect::<Vec<_>>()}))
+        };
+        state.catalog = catalog(&[true, true, true, true]);
+        state.view = "incoming".into();
+        state.visible = vec!["0".into(), "2".into(), "3".into()];
+        state.selected = HashSet::from(["0".to_owned(), "1".to_owned()]);
+        // A filter hides one of them.
+        state.keep_selection();
+        assert_eq!(state.selected.len(), 2);
+        assert_eq!(state.review_selected(), ["0", "1"]);
+        state.catalog = catalog(&[false, false, true, true]);
+        state.visible = vec!["2".into(), "3".into()];
+        state.keep_selection();
+        assert!(state.selected.is_empty());
+        // The bar's button never means the others, the one above the table does.
+        assert!(state.review_selected().is_empty());
+        assert_eq!(state.review().ids, ["2", "3"]);
+    }
+
+    #[test]
+    fn reviewing_a_large_selection_is_quick() {
+        let tracks: Vec<_> = (0..30_000).map(|id| json!({"id": format!("track-{id}"), "incoming": true})).collect();
+        let mut state = State::new(HashMap::new());
+        state.catalog = Catalog::new(&json!({"tracks": tracks}));
+        state.view = "incoming".into();
+        let ids: Vec<_> = (0..30_000).map(|id| format!("track-{id}")).collect();
+        state.visible = ids[..15_000].to_vec();
+        state.selected = ids.into_iter().collect();
+        let begun = Instant::now();
+        assert_eq!(state.review().label(), "Mark 30,000 reviewed, 15,000 hidden");
+        // Looking through the rows for each of them takes many seconds.
+        assert!(begun.elapsed() < Duration::from_secs(2), "{:?}", begun.elapsed());
     }
 }

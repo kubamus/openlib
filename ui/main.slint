@@ -21,6 +21,8 @@ import { Curves, CurveSheet } from "curve.slint";
 import { SetPlan, SetPlanSheet } from "set-plan.slint";
 import { Transition, TransitionSheet } from "transition.slint";
 import { Suggest, VibePopover } from "suggest.slint";
+import { FilterRow, FilterRowEditor, ScaleFilter, ScaleMenu } from "filters.slint";
+import { Scales, StepTips } from "scales.slint";
 import { Vibes, VibeFilter, VibeMenu, VibeDownload, VibeSheets } from "vibes.slint";
 
 export { Theme } from "tokens.slint";
@@ -29,10 +31,12 @@ export { Sets, SetRow, SetSlot } from "sets.slint";
 export { Workspace, TrackRow, NavigationRow, EditorField, MarkerRow, CommandItem, ShortcutSection, ShortcutRow, MenuOption, TagOption } from "workspace-data.slint";
 export { TableLayout, TrackColumn, ColumnOption } from "table-layout.slint";
 export { Deck, WavePalette, CueMark, CuePad, DeckPhrase, DeckSection, QueueTrack, WaveBin, BeatSegment, GridLabel, RulerTick } from "deck.slint";
+export { FilterRow, FilterPin, PinOption } from "filters.slint";
+export { Scales, StepTip } from "scales.slint";
 export { Energy } from "energy.slint";
 export { VibeCell } from "vibe-grid.slint";
 export { Vibes, VibeLine, VibeRow } from "vibes.slint";
-export { Workflows, WorkflowField, WorkflowMarker, WorkflowRow, WorkflowAction } from "workflows.slint";
+export { Workflows, WorkflowField, WorkflowMarker, WorkflowRow, WorkflowAction, WorkflowColumn } from "workflows.slint";
 export { WorkflowPhraseMark } from "phrase-timeline.slint";
 export { SpectrogramState, SpectrogramTick } from "spectrogram.slint";
 export { Curves, CurvePoint, CurveShape, CurveTick, CurveKey, CurveAnchor } from "curve.slint";
@@ -67,6 +71,37 @@ component BrandMark inherits Rectangle {
         stroke-width: 2px;
         fill: transparent;
         commands: "M 14 1.5 L 14 22.5";
+    }
+}
+
+// A button of the selection bar, whose label can give way to its icon.
+component BarButton inherits ActionButton {
+    in property <string> words;
+    in property <bool> brief;
+    label: root.brief ? "" : root.words;
+    description: root.words;
+    tooltip: root.brief ? root.words : "";
+    quiet: true;
+}
+
+// Only there to be measured, in the type of a button.
+component BarWords inherits Text {
+    visible: false;
+    font-size: 12.5px;
+    font-weight: 600;
+    accessible-role: none;
+}
+
+// A place in the filter row. ⇧F10 on what stands in it is the right click.
+component FilterSpot inherits FocusScope {
+    in property <string> pin;
+    y: 10px; height: 30px;
+    focus-on-tab-navigation: false;
+    focus-on-click: false;
+    capture-key-pressed(event) => {
+        if (!Focus.asks-menu(event.text, event.modifiers.shift, event.modifiers.meta)) { return reject; }
+        Workspace.open-context-menu("filter", root.pin, 0, root.absolute-position.x, root.absolute-position.y + root.height + 4px);
+        return accept;
     }
 }
 
@@ -258,7 +293,10 @@ export component MainWindow inherits Window {
     private property <length> strip-height: Workspace.sidebar-hidden ? 36px : 0px;
     private property <length> below-strip: root.height - root.strip-height;
     private property <bool> filter-row: !root.tools-open;
-    private property <bool> view-row: root.has-view-actions && !root.tools-open && !root.editing;
+    private property <bool> view-row: root.has-view-actions && !root.tools-open && (!root.editing || root.incoming);
+    // Its button has to stay in reach, also beside the cue editor.
+    private property <bool> incoming: Workspace.view == "incoming";
+    private property <bool> reviewing: Workspace.review-label != "";
     private property <length> rows-height: (root.filter-row ? 50px : 0px) + (root.view-row ? 42px : 0px) + 32px;
     private property <length> plot-extra: Deck.phrase-ready ? 32px : 0px;
     // Room for the editor's waveform and the table. The waveform gives way before the stage does.
@@ -277,11 +315,10 @@ export component MainWindow inherits Window {
     private property <bool> notice-over-panel: root.matches-shown && !root.docks;
     private property <bool> editor-open: Workspace.form-title != "";
     private property <bool> about-open;
-    private property <bool> modal-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Curves.open || SetPlan.open || Transition.open || Vibes.dialog != "" || Workspace.menu-open || Suggest.vibe-open;
+    private property <bool> modal-open: root.editor-open || TableLayout.editor-open || FilterRow.editor-open || root.about-open || SpectrogramState.open || Curves.open || SetPlan.open || Transition.open || Vibes.dialog != "" || Workspace.menu-open || Suggest.vibe-open;
     private property <bool> can-run-menu: !root.modal-open && !Workspace.busy;
     // A panel over the table has its own buttons where the bar would be.
     private property <bool> multi-bar-open: !root.tools-open && (!root.panel-shown || root.docks) && (Workspace.selection-count > 1 || Workspace.hidden-selection-count > 0);
-    private property <bool> own-filters: Workspace.active-filter-count > (Workspace.mix-filter-label != "" ? 1 : 0);
     private property <bool> has-view-actions: Workspace.is-playlist || Workspace.view == "missing" || Workspace.view == "incoming" || Workspace.view == "history" || Workspace.view == "archive" || Workspace.view == "last-import";
     private property <bool> can-leave: !Workflows.busy && (Workspace.can-go-back || root.tools-open);
     private property <string> deck-track: Deck.auditioning ? "" : Deck.track-id;
@@ -296,7 +333,7 @@ export component MainWindow inherits Window {
     }
 
     // A dialog that keeps the keyboard to itself.
-    private property <bool> dialog-open: root.editor-open || TableLayout.editor-open || root.about-open || SpectrogramState.open || Curves.open || SetPlan.open || Transition.open || Vibes.dialog != "";
+    private property <bool> dialog-open: root.editor-open || TableLayout.editor-open || FilterRow.editor-open || root.about-open || SpectrogramState.open || Curves.open || SetPlan.open || Transition.open || Vibes.dialog != "";
     private property <bool> has-rows: Workspace.tracks.length > 0;
     // The table takes over from an empty view, and hands over to one.
     changed has-rows => {
@@ -311,8 +348,11 @@ export component MainWindow inherits Window {
     changed activity-open => { if (!root.activity-open) { Focus.settle(); } }
 
     private property <bool> vibe-menu-open: Vibes.menu-open;
-    changed filter-row => { if (!root.filter-row) { Vibes.menu-open = false; } }
+    changed filter-row => { if (!root.filter-row) { Vibes.menu-open = false; FilterRow.menu = ""; } }
     changed vibe-menu-open => { if (!root.vibe-menu-open && !root.dialog-open) { Focus.settle(); } }
+
+    private property <bool> scale-menu-open: FilterRow.menu != "";
+    changed scale-menu-open => { if (!root.scale-menu-open && !root.dialog-open) { Focus.settle(); } }
 
     public function reset-table() { table.reset-scroll(); }
     // Where the keyboard goes when nothing better is known: always somewhere that shows.
@@ -328,7 +368,7 @@ export component MainWindow inherits Window {
     }
 
     public function forget-openers() {
-        if (!root.modal-open && !Deck.look-open && !Workspace.activity-open && !Vibes.menu-open) { Focus.forget(); }
+        if (!root.modal-open && !Deck.look-open && !Workspace.activity-open && !Vibes.menu-open && FilterRow.menu == "") { Focus.forget(); }
     }
 
     // F6 goes around: sidebar, stage, preparation, filters, table or page, side panel.
@@ -353,7 +393,7 @@ export component MainWindow inherits Window {
     }
     public function reveal-cursor() { table.reveal-cursor(); }
     public function file-drop-enabled() -> bool {
-        return !Workflows.open && !root.editor-open && !root.about-open && !TableLayout.editor-open && !SpectrogramState.open && !Curves.open && !SetPlan.open && !Transition.open && Vibes.dialog == "" && !Workspace.menu-open && !Workspace.busy;
+        return !Workflows.open && !root.editor-open && !root.about-open && !TableLayout.editor-open && !FilterRow.editor-open && !SpectrogramState.open && !Curves.open && !SetPlan.open && !Transition.open && Vibes.dialog == "" && !Workspace.menu-open && !Workspace.busy;
     }
     public function file-drop-destination(x: float, y: float) -> string {
         if (!root.file-drop-enabled()) { return ""; }
@@ -458,7 +498,7 @@ export component MainWindow inherits Window {
             MenuItem { title: "Forward"; enabled: root.can-run-menu && Workspace.can-go-forward && !root.tools-open; activated => { Workspace.go-forward(); } }
             MenuSeparator {}
             MenuItem { title: "Search Library"; shortcut: @keys(Control + F); enabled: root.can-run-menu && !root.tools-open; activated => { root.find(); } }
-            MenuItem { title: "Commands…"; shortcut: @keys(Control + K); enabled: !TableLayout.editor-open && !root.about-open && !SpectrogramState.open && !Curves.open && !SetPlan.open && !Transition.open && Vibes.dialog == "" && (!root.editor-open || Workspace.command-mode) && !Workspace.busy; activated => { Workspace.close-menu(); Suggest.vibe-open = false; Workspace.command("commands"); } }
+            MenuItem { title: "Commands…"; shortcut: @keys(Control + K); enabled: !TableLayout.editor-open && !FilterRow.editor-open && !root.about-open && !SpectrogramState.open && !Curves.open && !SetPlan.open && !Transition.open && Vibes.dialog == "" && (!root.editor-open || Workspace.command-mode) && !Workspace.busy; activated => { Workspace.close-menu(); Suggest.vibe-open = false; Vibes.menu-open = false; FilterRow.menu = ""; Workspace.command("commands"); } }
             MenuItem { title: "Waveform Look…"; enabled: root.can-run-menu; activated => { Workspace.command("waveform-look"); } }
             MenuItem { title: "Track Columns…"; enabled: root.can-run-menu; activated => { Workspace.command("track-columns"); } }
             MenuItem { title: root.matches-shown ? "Hide Matches" : "Show Matches"; enabled: root.can-run-menu && !Workflows.busy; activated => { if (root.matches-shown) { root.toggle-panel(); } else { Workspace.command("panel:matches"); } } }
@@ -513,12 +553,15 @@ export component MainWindow inherits Window {
             if (event.text == Key.Escape && Transition.open) { Transition.escape(); return accept; }
             if (event.text == Key.Escape && Vibes.dialog != "") { Vibes.close(); return accept; }
             if (event.text == Key.Escape && TableLayout.editor-open) { TableLayout.cancel-editor(); return accept; }
+            if (event.text == Key.Escape && FilterRow.editor-open) { FilterRow.cancel-editor(); return accept; }
             if (event.text == Key.Escape && root.about-open) { root.close-about(); return accept; }
             if (event.text == Key.Escape && root.editor-open) {
                 Workspace.cancel-form();
                 return accept;
             }
             if (event.text == Key.Escape && Deck.look-open) { Deck.look-open = false; return accept; }
+            if (event.text == Key.Escape && FilterRow.menu != "" && FilterRow.waiting) { FilterRow.waiting = false; return accept; }
+            if (event.text == Key.Escape && FilterRow.menu != "") { FilterRow.menu = ""; return accept; }
             if (event.text == Key.Escape && Vibes.menu-open) { Vibes.menu-open = false; return accept; }
             if (event.text == Key.Escape && Workspace.activity-open) { Workspace.activity-open = false; return accept; }
             if (event.text == Key.Escape && root.matches-shown && Suggest.escape(root.region-at() == 5)) { return accept; }
@@ -704,17 +747,13 @@ export component MainWindow inherits Window {
                         height: root.filter-row ? 50px : 0px;
                         accessible-role: AccessibleRole.search;
                         accessible-label: "Search and filters";
-                        private property <bool> tight: self.width < 960px;
-                        // Active filters show their value; together they get what the rest of the row leaves.
-                        private property <int> chosen: (Workspace.bpm-index > 0 ? 1 : 0) + (Workspace.genre-index > 0 ? 1 : 0) +
-                            (Workspace.tag-index > 0 ? 1 : 0) + (Vibes.chosen != "" ? 1 : 0) + (Workspace.prep-index > 0 ? 1 : 0);
-                        private property <length> chip-limit: clamp(
-                            (self.width - (self.width >= 1500px ? 960px : 790px) - (self.width >= 1300px && Workspace.prep-index <= 0 ? 120px : 0px)
-                                - max(0, (self.width >= 1040px ? 4 : 3) - (Workspace.tag-options.length > 1 ? 0 : 1) - self.chosen) * 86px) / max(1, self.chosen) - 6px, 84px, 170px);
-                        private property <length> search-width: clamp(self.width - 48px - find-tools.preferred-width - 6px - view-tools.preferred-width - 16px, 130px, 264px);
+                        // Everything in the row stands where src/desktop/filter_row.rs puts it.
+                        private property <length> room: self.width;
+                        init => { FilterRow.resized(self.width); }
+                        changed room => { FilterRow.resized(self.room); }
                         search := TextField {
                             x: Theme.gutter; y: 10px;
-                            width: parent.search-width; height: 30px;
+                            width: FilterRow.search-width; height: 30px;
                             icon: "search";
                             clearable: true;
                             enabled: root.filter-row;
@@ -725,13 +764,12 @@ export component MainWindow inherits Window {
                             cleared => { Workspace.search(""); root.focus-table(); }
                             accepted => { root.focus-table(); }
                         }
-                        find-tools := HorizontalLayout {
-                            x: Theme.gutter + parent.search-width + 6px; y: 10px;
-                            width: self.preferred-width; height: 30px;
-                            spacing: 6px;
-                            if Workspace.mix-filter-label != "" || Workspace.mix-label != "" : mix-chip := Rectangle {
+                        if FilterRow.mix-width > 0px : FilterSpot {
+                            x: Theme.gutter + FilterRow.search-width + 6px;
+                            width: FilterRow.mix-width;
+                            pin: "mix";
+                            mix-chip := Rectangle {
                                 private property <bool> on: Workspace.mix-filter-label != "";
-                                width: chip-row.preferred-width;
                                 border-radius: Theme.radius;
                                 background: self.on ? Theme.key-fill : chip-hit.has-hover ? Theme.surface-hi : Theme.surface;
                                 animate background { duration: Theme.quick; easing: ease; }
@@ -743,16 +781,22 @@ export component MainWindow inherits Window {
                                 accessible-label: self.on ? "Stop filtering, mixes with " + Workspace.mix-filter-label : "Only show tracks that mix with " + Workspace.mix-title;
                                 accessible-action-default => { Workspace.command("toggle-mix-filter"); }
                                 forward-focus: chip-focus;
-                                chip-row := HorizontalLayout {
-                                    padding-left: 12px; padding-right: 12px; spacing: 8px;
+                                HorizontalLayout {
+                                    padding-left: 12px; padding-right: 10px; spacing: 7px;
+                                    if FilterRow.mix-brief : VectorIcon { name: "mix"; size: 14px; tint: mix-chip.on ? Theme.key-text : Theme.muted; y: (parent.height - 14px) / 2; }
                                     Text {
-                                        text: "Mixes with " + (mix-chip.on ? Workspace.mix-filter-label : Workspace.mix-label);
+                                        horizontal-stretch: 1; min-width: 0px;
+                                        text: (FilterRow.mix-brief ? "" : "Mixes with ") + (mix-chip.on ? Workspace.mix-filter-label : Workspace.mix-label);
                                         color: mix-chip.on ? Theme.key-text : chip-hit.has-hover ? Theme.fg : Theme.muted;
                                         font-size: 12.5px; font-weight: 600;
                                         vertical-alignment: center;
                                         accessible-role: none;
                                     }
-                                    if mix-chip.on : VectorIcon { name: "close"; size: 11px; tint: Theme.key-text; y: (parent.height - 11px) / 2; }
+                                    // Its room is kept, so switching the filter moves nothing.
+                                    Rectangle {
+                                        width: 11px;
+                                        if mix-chip.on : VectorIcon { name: "close"; size: 11px; tint: Theme.key-text; y: (parent.height - 11px) / 2; }
+                                    }
                                 }
                                 chip-focus := FocusScope {
                                     key-pressed(event) => {
@@ -762,109 +806,155 @@ export component MainWindow inherits Window {
                                 }
                                 chip-hit := TouchArea {
                                     clicked => { Workspace.command("toggle-mix-filter"); }
+                                    pointer-event(event) => {
+                                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                            Workspace.open-context-menu("filter", "mix", 0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                        }
+                                    }
                                     Tooltip { TipBody { text: mix-chip.on ? "Matches " + Workspace.mix-filter-detail : "Only tracks that mix with " + Workspace.mix-title; } }
                                 }
                             }
-                            if filters.width >= 700px || (Workspace.bpm-index > 0 && !filters.tight) : Select {
+                        }
+                        for pin in FilterRow.pins : FilterSpot {
+                            x: pin.x;
+                            width: pin.width;
+                            pin: pin.id;
+                            if pin.shown && (pin.id == "energy" || pin.id == "rating") : ScaleFilter {
+                                pin: pin;
+                                right-clicked(x, y) => { Workspace.open-context-menu("filter", pin.id, 0, x, y); }
+                            }
+                            if pin.shown && pin.id == "bpm" : Select {
                                 accessible-label: "Filter by BPM";
-                                fit: true; fit-limit: filters.chip-limit; caption: "BPM";
+                                fit: true; fit-limit: pin.width; caption: "BPM";
                                 model: Workspace.bpm-options;
                                 current-index: Workspace.bpm-index;
-                                active: Workspace.bpm-index > 0;
+                                active: pin.active;
                                 chosen(index, value) => { Workspace.set-quick-filter("bpm", value); }
+                                right-clicked(x, y) => { Workspace.open-context-menu("filter", pin.id, 0, x, y); }
                             }
-                            if Workspace.genre-options.length > 1 && (filters.width >= 780px || (Workspace.genre-index > 0 && !filters.tight)) : Select {
+                            if pin.shown && pin.id == "key" : Select {
+                                accessible-label: "Filter by key";
+                                fit: true; fit-limit: pin.width; caption: "Key";
+                                model: FilterRow.key-options;
+                                current-index: FilterRow.key-index;
+                                active: pin.active;
+                                chosen(index, value) => { Workspace.set-quick-filter("key", value); }
+                                right-clicked(x, y) => { Workspace.open-context-menu("filter", pin.id, 0, x, y); }
+                            }
+                            if pin.shown && pin.id == "genre" : Select {
                                 accessible-label: "Filter by genre";
-                                fit: true; fit-limit: filters.chip-limit; caption: "Genre";
+                                fit: true; fit-limit: pin.width; caption: "Genre";
                                 model: Workspace.genre-options;
                                 current-index: Workspace.genre-index;
-                                active: Workspace.genre-index > 0;
+                                active: pin.active;
                                 chosen(index, value) => { Workspace.set-quick-filter("genre", value); }
+                                right-clicked(x, y) => { Workspace.open-context-menu("filter", pin.id, 0, x, y); }
                             }
-                            if Workspace.tag-options.length > 1 && (filters.width >= 860px || (Workspace.tag-index > 0 && !filters.tight)) : Select {
+                            if pin.shown && pin.id == "tags" : Select {
                                 accessible-label: "Filter by tag";
-                                fit: true; fit-limit: filters.chip-limit; caption: "Tags";
+                                fit: true; fit-limit: pin.width; caption: "Tags";
                                 model: Workspace.tag-options;
                                 current-index: Workspace.tag-index;
-                                active: Workspace.tag-index > 0;
+                                active: pin.active;
                                 chosen(index, value) => { Workspace.set-quick-filter("tag", value); }
+                                right-clicked(x, y) => { Workspace.open-context-menu("filter", pin.id, 0, x, y); }
                             }
-                            if filters.width >= 1040px || (Vibes.chosen != "" && !filters.tight) : VibeFilter {
-                                // Room for two words. The search field gives way.
-                                fit-limit: max(filters.chip-limit, 134px);
+                            if pin.shown && pin.id == "vibe" : VibeFilter {
+                                fit-limit: pin.width;
+                                right-clicked(x, y) => { Workspace.open-context-menu("filter", pin.id, 0, x, y); }
                             }
-                            if filters.width >= 1300px || (Workspace.prep-index > 0 && filters.width >= 1100px) : Select {
+                            if pin.shown && pin.id == "prep" : Select {
                                 accessible-label: "Filter by preparation status";
-                                fit: true; fit-limit: filters.chip-limit; caption: "Preparation";
+                                fit: true; fit-limit: pin.width; caption: "Preparation";
                                 model: ["Any prep status", "Needs analysis", "Has cues", "No cues"];
                                 current-index: Workspace.prep-index;
-                                active: Workspace.prep-index > 0;
+                                active: pin.active;
                                 chosen(index, value) => { Workspace.set-quick-filter("prep", value); }
+                                right-clicked(x, y) => { Workspace.open-context-menu("filter", pin.id, 0, x, y); }
                             }
+                        }
+                        FilterSpot {
+                            x: FilterRow.more-x;
+                            width: 46px;
+                            pin: "more";
                             IconButton {
-                                icon: "filter"; icon-size: 15px; width: 30px; horizontal-padding: 0px;
+                                x: 0px; width: FilterRow.hidden-count > 0 ? 46px : 30px; horizontal-padding: 0px;
+                                icon: "filter"; icon-size: 15px;
                                 quiet: true;
-                                // In a narrow window the active filters are only listed behind this button.
-                                selected: filters.tight && root.own-filters;
-                                description: "More filters…";
-                                tooltip: "More filters";
+                                // Filters that are on and not in the row are listed behind this button.
+                                label: FilterRow.hidden-count > 0 ? FilterRow.hidden-count : "";
+                                selected: FilterRow.hidden-count > 0;
+                                description: "More filters…" + (FilterRow.hidden-count > 0 ? " Also on: " + FilterRow.hidden-names : "");
+                                tooltip: FilterRow.hidden-count > 0 ? "Also on: " + FilterRow.hidden-names : "More filters";
                                 clicked => { Workspace.command("filters"); }
+                                right-clicked(x, y) => { Workspace.open-context-menu("filter", "more", 0, x, y); }
                             }
-                            if root.own-filters : ActionButton {
-                                label: filters.width >= 1200px ? "Clear" : ""; icon: filters.width >= 1200px ? "" : "close"; quiet: true; horizontal-padding: 8px;
-                                tooltip: filters.width >= 1200px ? "" : "Clear filters";
-                                description: "Clear filters";
-                                clicked => { Workspace.command("clear-filters"); }
-                            }
-                            if root.own-filters && filters.width >= 1200px : ActionButton {
-                                icon: "smart"; quiet: true; horizontal-padding: 8px;
-                                label: filters.width >= 1500px ? "Save as smart playlist" : "";
-                                description: "Save as smart playlist";
-                                tooltip: filters.width >= 1500px ? "" : self.description;
-                                clicked => { Workspace.command("smart-from-filter"); }
-                            }
+                        }
+                        if FilterRow.own : ActionButton {
+                            private property <bool> worded: FilterRow.clear-width > 30px;
+                            x: FilterRow.clear-x; y: 10px; width: FilterRow.clear-width; height: 30px;
+                            label: self.worded ? "Clear" : ""; icon: self.worded ? "" : "close"; quiet: true; horizontal-padding: 0px;
+                            tooltip: self.worded ? "" : "Clear filters";
+                            description: "Clear filters";
+                            clicked => { Workspace.command("clear-filters"); }
+                        }
+                        if FilterRow.own && FilterRow.save-width > 0px : ActionButton {
+                            private property <bool> worded: FilterRow.save-width > 30px;
+                            x: FilterRow.save-x; y: 10px; width: FilterRow.save-width; height: 30px;
+                            icon: "smart"; quiet: true; horizontal-padding: 0px;
+                            label: self.worded ? "Save as smart playlist" : "";
+                            description: "Save as smart playlist";
+                            tooltip: self.worded ? "" : self.description;
+                            clicked => { Workspace.command("smart-from-filter"); }
                         }
                         view-tools := HorizontalLayout {
                             x: parent.width - Theme.gutter - self.width; y: 10px;
                             width: self.preferred-width; height: 30px;
                             spacing: 6px;
-                            Text {
-                                visible: filters.width >= 700px;
-                                width: filters.width >= 700px ? min(self.preferred-width, filters.width < 1200px ? 110px : 220px) : 0px;
-                                text: Workspace.busy ? "Working…" :
-                                    Workspace.audio-specs-loading ? "Reading audio specs…" :
-                                    Workspace.selection-count > 1 ? "\{Workspace.selection-count} selected" :
-                                    Workspace.footer-count;
-                                color: Theme.faint;
-                                font-size: 12.5px;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                accessible-live-region: polite;
+                            // The count and the activity share one place, so neither moves the rest.
+                            // Without either it is not there, or its spacing would still take room.
+                            if FilterRow.count-width > 0px || FilterRow.shows-activity : HorizontalLayout {
+                                width: FilterRow.count-width > 0px ? FilterRow.count-width : FilterRow.shows-activity ? self.preferred-width : 0px;
+                                spacing: 6px;
+                                if FilterRow.shows-activity && (Workspace.activity-running || Workspace.activity-errors > 0 || Workspace.activity-open) : IconButton {
+                                    icon: "activity"; icon-size: 15px; horizontal-padding: 6px;
+                                    label: Workspace.activity-errors > 0 ? "\{Workspace.activity-errors}" : "";
+                                    quiet: true;
+                                    selected: Workspace.activity-open;
+                                    checkable: true;
+                                    description: Workspace.activity-errors > 0 ? "Background analysis, \{Workspace.activity-errors} issues" : "Background analysis";
+                                    tooltip: Workspace.analysis-status != "" ? Workspace.analysis-status : "Background analysis";
+                                    clicked => { Workspace.activity-open = !Workspace.activity-open; }
+                                    if Workspace.activity-running : Rectangle {
+                                        x: parent.width - 9px; y: 5px; width: 5px; height: 5px; border-radius: 2.5px;
+                                        background: Theme.key-line;
+                                    }
+                                }
+                                if FilterRow.count-width > 0px : Text {
+                                    horizontal-stretch: 1; min-width: 0px;
+                                    text: Workspace.busy ? "Working…" :
+                                        Workspace.audio-specs-loading ? "Reading specs…" :
+                                        Workspace.selection-count > 1 ? "\{Workspace.selection-count} selected" :
+                                        Workspace.footer-count;
+                                    color: Theme.faint;
+                                    font-size: 12.5px;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    accessible-live-region: polite;
+                                }
                             }
-                            if filters.width >= 700px : Rectangle { width: 4px; }
-                            if Workspace.can-undo && !filters.tight : IconButton {
+                            if FilterRow.count-width > 0px : Rectangle { width: 4px; }
+                            // Without something to undo it is only dimmed, so the count stays put.
+                            if !FilterRow.tight : IconButton {
                                 icon: "undo"; icon-size: 15px; width: 30px; horizontal-padding: 0px;
                                 quiet: true;
                                 description: "Undo last library edit";
                                 tooltip: "Undo last library edit  ⌘Z";
-                                enabled: !Workspace.busy;
+                                enabled: Workspace.can-undo && !Workspace.busy;
                                 clicked => { Workspace.command("undo"); }
                             }
-                            if Workspace.activity-running || Workspace.activity-errors > 0 || Workspace.activity-open : IconButton {
-                                icon: "activity"; icon-size: 15px;
-                                label: Workspace.activity-errors > 0 ? "\{Workspace.activity-errors}" : "";
-                                quiet: true;
-                                selected: Workspace.activity-open;
-                                checkable: true;
-                                description: Workspace.activity-errors > 0 ? "Background analysis, \{Workspace.activity-errors} issues" : "Background analysis";
-                                tooltip: Workspace.analysis-status != "" ? Workspace.analysis-status : "Background analysis";
-                                clicked => { Workspace.activity-open = !Workspace.activity-open; }
-                                if Workspace.activity-running : Rectangle {
-                                    x: parent.width - 9px; y: 5px; width: 5px; height: 5px; border-radius: 2.5px;
-                                    background: Theme.key-line;
-                                }
-                            }
-                            if !filters.tight : IconButton {
+                            if !FilterRow.tight : IconButton {
                                 icon: "columns"; icon-size: 15px; width: 30px; horizontal-padding: 0px;
                                 quiet: true;
                                 description: "Track columns";
@@ -881,7 +971,7 @@ export component MainWindow inherits Window {
                                 tooltip: root.panel-shown ? "Hide matches, details, and queue" : "Show matches, details, and queue";
                                 clicked => { root.toggle-panel(); }
                             }
-                            if filters.tight : more-button := IconButton {
+                            if FilterRow.tight : more-button := IconButton {
                                 icon: "more"; icon-size: 15px; width: 30px; horizontal-padding: 0px;
                                 quiet: true;
                                 description: "More view options";
@@ -895,8 +985,10 @@ export component MainWindow inherits Window {
                             }
                             add-button := ActionButton {
                                 icon: "plus"; icon-size: 14px;
-                                label: filters.width >= 640px ? "Add music" : "";
-                                primary: true;
+                                label: FilterRow.names-add ? "Add music" : "";
+                                width: FilterRow.names-add ? 108px : 30px; horizontal-padding: 0px;
+                                // In Incoming the filled button is the one that marks as reviewed.
+                                primary: !root.reviewing;
                                 description: "Add music";
                                 tooltip: "Add music or a DJ library  ⌘O";
                                 enabled: Workspace.ready && !Workspace.busy;
@@ -911,21 +1003,23 @@ export component MainWindow inherits Window {
                     }
 
                     if root.view-row : Rectangle {
-                        y: 50px; height: 42px;
+                        x: 0px; y: filters.y + 50px;
+                        width: filters.width; height: 42px;
                         HorizontalLayout {
                             x: Theme.gutter; width: parent.width - 2 * Theme.gutter; y: 6px; height: 30px;
                             spacing: 6px;
-                            Text { max-width: 320px; text: Workspace.heading; color: Theme.fg; font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                            Text { min-width: min(self.preferred-width, 160px); max-width: 320px; text: Workspace.heading; color: Theme.fg; font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide; }
                             Text { horizontal-stretch: 1; min-width: 0px; text: "  " + Workspace.summary; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; overflow: elide; }
                                 if Workspace.view == "missing" : ActionButton {
                                     label: "Relink files"; enabled: Workspace.tracks.length > 0;
                                     clicked => { Workspace.command("workflow:relink"); }
                                 }
-                                if Workspace.view == "incoming" : ActionButton {
-                                    label: "Watch folder…";                                     clicked => { Workspace.command("workflow:watch"); }
+                                if root.incoming && filters.width >= 560px : ActionButton {
+                                    label: "Watch folder…"; clicked => { Workspace.command("workflow:watch"); }
                                 }
-                                if Workspace.view == "incoming" && Workspace.tracks.length > 0 : ActionButton {
-                                    label: "Mark reviewed";
+                                if root.reviewing : ActionButton {
+                                    label: Workspace.review-label; primary: true;
+                                    enabled: !Workspace.busy;
                                     clicked => { Workspace.command("review-incoming"); }
                                 }
                                 if Workspace.view == "history" && Workspace.tracks.length > 0 : ActionButton {
@@ -1099,7 +1193,19 @@ export component MainWindow inherits Window {
 
         // What you can do with several tracks at once.
         if root.multi-bar-open : Rectangle {
-            width: min(workspace.width - 24px, multi-row.preferred-width);
+            private property <length> room: workspace.width - 24px;
+            // Labels give way to their icons before anything is cut, those that say least first.
+            // All it needs with every label: the words, 21 px for an icon beside one, 24 px in
+            // each button, the way out of the selection, and what is around and between.
+            private property <length> wide: count-text.preferred-width + known-words.preferred-width + playlist-words.preferred-width + last-words.preferred-width
+                + 260px + (root.reviewing ? 28px : 0px) + (Workspace.manual-playlist ? 28px : 0px) + (Workspace.hidden-selection-count > 0 ? 28px : 0px);
+            private property <bool> brief: self.wide > self.room;
+            private property <bool> briefer: self.wide - known-words.preferred-width - 51px > self.room;
+            private property <bool> briefest: self.wide - known-words.preferred-width - playlist-words.preferred-width - 68px > self.room;
+            known-words := BarWords { text: "TagEditMore"; }
+            playlist-words := BarWords { text: "Add to playlist"; }
+            last-words := BarWords { text: (root.reviewing ? "Mark reviewed" : "") + (Workspace.manual-playlist ? "Remove" : "") + (Workspace.hidden-selection-count > 0 ? "Clear hidden" : ""); }
+            width: min(self.room, multi-row.preferred-width);
             height: 46px;
             x: root.sidebar-width + (workspace.width - self.width) / 2;
             y: root.height - self.height - 16px;
@@ -1117,7 +1223,9 @@ export component MainWindow inherits Window {
                 padding: 8px;
                 padding-left: 14px;
                 spacing: 4px;
-                Text {
+                count-text := Text {
+                    min-width: 0px;
+                    overflow: elide;
                     text: Workspace.selection-count + " selected" + (Workspace.hidden-selection-count > 0 ? " · " + Workspace.hidden-selection-count + " hidden" : "");
                     color: Theme.fg;
                     font-size: 13px;
@@ -1126,13 +1234,13 @@ export component MainWindow inherits Window {
                     accessible-live-region: polite;
                 }
                 Rectangle { width: 6px; }
-                ActionButton { icon: "playlist"; label: "Add to playlist"; quiet: true; clicked => { Workspace.command("add-to-playlist"); } }
-                ActionButton { icon: "tag"; label: "Tag"; quiet: true; clicked => { Workspace.command("tag-selection"); } }
-                ActionButton { icon: "edit"; label: "Edit"; quiet: true; clicked => { Workspace.command("bulk-edit"); } }
-                if Workspace.manual-playlist : ActionButton { label: "Remove"; quiet: true; clicked => { Workspace.command("playlist-remove"); } }
-                sel-more := ActionButton {
-                    icon: "more"; label: "More";
-                    quiet: true;
+                BarButton { icon: "playlist"; words: "Add to playlist"; brief: briefer; clicked => { Workspace.command("add-to-playlist"); } }
+                BarButton { icon: "tag"; words: "Tag"; brief: brief; clicked => { Workspace.command("tag-selection"); } }
+                BarButton { icon: "edit"; words: "Edit"; brief: brief; clicked => { Workspace.command("bulk-edit"); } }
+                if root.reviewing : BarButton { icon: briefest ? "cleanup" : ""; words: "Mark reviewed"; brief: briefest; description: Workspace.review-label; enabled: !Workspace.busy; clicked => { Workspace.command("review-selected"); } }
+                if Workspace.manual-playlist : BarButton { icon: briefest ? "minus" : ""; words: "Remove"; brief: briefest; clicked => { Workspace.command("playlist-remove"); } }
+                sel-more := BarButton {
+                    icon: "more"; words: "More"; brief: brief;
                     description: "More selection actions";
                     clicked => {
                         Workspace.menu-anchor-x = sel-more.absolute-position.x + sel-more.width;
@@ -1141,7 +1249,7 @@ export component MainWindow inherits Window {
                         Workspace.command("selection-actions");
                     }
                 }
-                if Workspace.hidden-selection-count > 0 : ActionButton { label: "Clear hidden"; quiet: true; clicked => { Workspace.command("clear-hidden-selection"); } }
+                if Workspace.hidden-selection-count > 0 : BarButton { icon: briefest ? "filter" : ""; words: "Clear hidden"; brief: briefest; clicked => { Workspace.command("clear-hidden-selection"); } }
                 IconButton {
                     icon: "close"; icon-size: 11px; width: 28px;
                     quiet: true;
@@ -1168,9 +1276,20 @@ export component MainWindow inherits Window {
             Arrive {
                 from: -6px;
                 VibeMenu {
-                    x: clamp(Vibes.anchor-x, root.sidebar-width + 12px, parent.width - self.width - 12px);
+                    x: clamp(root.sidebar-width + FilterRow.vibe-x, root.sidebar-width + 12px, parent.width - self.width - 12px);
                     y: below.y + filters.y + 46px;
                     room: root.height - self.y - 12px;
+                }
+            }
+        }
+
+        if FilterRow.menu != "" && root.filter-row : Rectangle {
+            TouchArea { clicked => { FilterRow.menu = ""; } }
+            Arrive {
+                from: -6px;
+                ScaleMenu {
+                    x: clamp(root.sidebar-width + FilterRow.menu-x, 12px, parent.width - self.width - 12px);
+                    y: below.y + filters.y + 46px;
                 }
             }
         }
@@ -1283,6 +1402,7 @@ export component MainWindow inherits Window {
         }
 
         if TableLayout.editor-open : TrackColumnEditor {}
+        if FilterRow.editor-open : FilterRowEditor {}
         overlay := EditOverlay { visible: root.editor-open; }
         if SpectrogramState.open : SpectrogramOverlay {}
         if Curves.open : CurveSheet {}
@@ -1318,5 +1438,6 @@ export component MainWindow inherits Window {
                 }
             }
         }
+        StepTips {}
     }
 }

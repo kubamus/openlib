@@ -1,4 +1,5 @@
 use anyhow::Result;
+use serde_json::json;
 use slint::ComponentHandle;
 
 use super::super::{CommandItem, ShortcutRow, ShortcutSection, Workspace};
@@ -53,6 +54,7 @@ impl Controller {
     pub(super) fn command_palette(&self) {
         let state = self.state().borrow();
         let mut commands = Vec::new();
+        let busy = self.ui().is_some_and(|ui| ui.global::<Workspace>().get_busy());
         let mut add = |label: &str, hint: &str, cat: &str, kw: &str, action: &str| {
             commands.push(CommandEntry::full(label, hint, cat, kw, action));
         };
@@ -73,6 +75,9 @@ impl Controller {
         // Library & Views
         add("New playlist…", "Create a manual playlist, smart playlist, or folder (⌘N)", "Library", "create folder smartlist", "new-playlist");
         add("Filter tracks…", "Filter by BPM range, musical key, rating, genre, tag, or missing metadata", "Library", "bpm key rating genre tag missing", "filters");
+        add("Filter by energy…", "One level, or a range", "Library", "energy level floor chill groove peak", "filter:energy");
+        add("Filter by rating…", "One number of stars, or a range", "Library", "stars popularity hits popular known", "filter:rating");
+        add("Customize filters…", "Which filters the row above the table has, and the BPM ranges", "Library", "pin unpin filter row toolbar order bpm ranges presets", "customize-filters");
         if state.filters.active() || !state.query.trim().is_empty() {
             add("Save filters as smart playlist…", "Turn the current search and filters into a live smart playlist", "Library", "smartlist rules save filter", "smart-from-filter");
         }
@@ -162,6 +167,7 @@ impl Controller {
         add("Key analysis settings…", "Switch between Drone-v2 and KeyMyna key detection engines", "Settings & help", "drone keymyna key engine", "workflow:key");
         add("Tune energy estimates…", "Fit the estimates to tracks you know", "Settings & help", "energy scale reference calibrate", "workflow:energy");
         add("Vibe settings…", "The model, how it fits your library, and vibes of your own", "Settings & help", "vibe model download scale fit custom", "workflow:vibes");
+        add("Stars and energy…", "What each star and energy level means, in your words", "Settings & help", "rating popularity words meaning names tooltip", "workflow:scale-words");
         add("Match settings…", "Learn from your sets, or start over", "Settings & help", "matches suggestions suggestion learning learn reset", "workflow:suggestions");
         add("Local API settings…", "Enable and inspect the local HTTP API and bearer token", "Settings & help", "http api token curl automation", "workflow:api");
         add("Keyboard shortcuts", "View all keyboard shortcuts", "Settings & help", "hotkeys keybindings help", "shortcuts");
@@ -172,8 +178,11 @@ impl Controller {
         if state.view == "history" && !state.visible.is_empty() {
             add("Save history to playlist…", "Create a playlist from recently played tracks", "Library", "history playlist", "save-history");
         }
-        if state.view == "incoming" && !state.visible.is_empty() {
-            add("Mark incoming tracks reviewed", "Clear the New badge on incoming tracks", "Library", "review incoming", "review-incoming");
+        let review = state.review();
+        if !review.ids.is_empty() && !busy {
+            // The tracks its words are about, also when the selection changes under the open palette.
+            let action = format!("review:{}", json!(review.ids));
+            add(&review.label(), "Clear the New badge on incoming tracks", "Library", "review incoming", &action);
         }
 
         // Selected tracks commands
@@ -215,7 +224,13 @@ impl Controller {
             for level in 1..=10 {
                 add(&format!("Set energy to {level}"), "", "Selected tracks", "energy level", &format!("energy:{level}"));
             }
-            add("Clear energy", "Removes the energy you set", "Selected tracks", "energy level remove", "energy:clear");
+            let (clear, estimates) = self.energy_offers(&state);
+            if clear {
+                add("Clear energy", "Removes set values and estimates", "Selected tracks", "energy level remove", "energy:clear");
+            }
+            if estimates {
+                add("Use estimates", "Goes back from the energy you set to the estimate", "Selected tracks", "energy level estimate reset", "energy:estimates");
+            }
         }
 
         if let Some(id) = state.cursor.as_deref()

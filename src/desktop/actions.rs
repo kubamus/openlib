@@ -6,6 +6,8 @@ mod column_steps;
 #[cfg(debug_assertions)]
 mod curve_steps;
 mod energy;
+#[cfg(debug_assertions)]
+mod filter_steps;
 mod genres;
 #[cfg(debug_assertions)]
 mod energy_steps;
@@ -41,7 +43,7 @@ pub(super) use analyze::fields_for as analysis_fields;
 use commands::CommandEntry;
 pub(super) use energy::{Energy, cell as energy_cell, progress as estimate_progress};
 pub(super) use menus::MenuTarget;
-pub(super) use vibe_words::{Own as OwnVibe, own_vibes, words_of_tracks as vibe_words};
+pub(super) use vibe_words::{chosen as chosen_vibes, Own as OwnVibe, own_vibes, words_of_tracks as vibe_words};
 pub(super) use vibes::{Vibes, progress as vibe_progress};
 use playlists::append_rule;
 #[cfg(debug_assertions)]
@@ -976,26 +978,32 @@ impl Controller {
             "clear-selection" => self.clear_selection(false),
             "clear-hidden-selection" => self.clear_selection(true),
             "review-incoming" => {
-                let state = self.state().borrow();
-                let scope = if ids.is_empty() { &state.visible } else { &ids };
-                let ids = scope
-                    .iter()
-                    .filter(|id| {
-                        state
-                            .catalog
-                            .track(id)
-                            .is_some_and(|track| track["incoming"] == true)
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-                drop(state);
-                ensure!(!ids.is_empty(), "No incoming tracks to review.");
-                self.change(
-                    "reviewIncoming",
-                    json!({"ids":ids}),
-                    "Incoming tracks marked as reviewed",
-                );
+                let ids = self.state().borrow().review().ids;
+                self.review_incoming(ids)?;
             }
+            action if action.starts_with("review:") => {
+                let mut ids: Vec<String> = serde_json::from_str(&action["review:".len()..])?;
+                let new = self.state().borrow().incoming_ids();
+                ids.retain(|id| new.contains(id));
+                self.review_incoming(ids)?;
+            }
+            "review-selected" => {
+                let ids = self.state().borrow().review_selected();
+                self.review_incoming(ids)?;
+            }
+            "review-all-incoming" => {
+                let ids = self.state().borrow().incoming_ids();
+                self.review_incoming(ids)?;
+            }
+            "customize-filters" => {
+                self.dismiss_form();
+                self.open_filter_editor();
+            }
+            "filter:energy" | "filter:rating" => {
+                self.leave_tools();
+                self.open_scale_filter(&command["filter:".len()..]);
+            }
+            action if action.starts_with("unpin:") => self.unpin_filter(&action["unpin:".len()..]),
             "archive" => {
                 ensure!(!ids.is_empty(), "Select tracks first.");
                 let restore = view == "archive";
@@ -1255,6 +1263,27 @@ impl Controller {
         self.show_form(form);
     }
 
+    fn review_incoming(&self, ids: Vec<String>) -> Result<()> {
+        ensure!(!ids.is_empty(), "No incoming tracks to review.");
+        let this = self.clone();
+        self.work(
+            move |backend| {
+                let (result, step) = energy::edit_once(backend, "reviewIncoming", json!({"ids": ids}))?;
+                Ok(json!({"reviewed": result["reviewed"], "step": step}))
+            },
+            move |result| match result {
+                Ok(value) => {
+                    let count = value["reviewed"].as_u64().unwrap_or_default();
+                    let message = format!("{count} {} marked as reviewed", if count == 1 { "track" } else { "tracks" });
+                    this.notice_with_library_undo(&message, value["step"].clone());
+                    this.refresh();
+                }
+                Err(error) => this.notice(&format!("{error:#}"), true),
+            },
+        );
+        Ok(())
+    }
+
     pub(super) fn change(&self, action: &'static str, payload: Value, success: &str) {
         let this = self.clone();
         let success = success.to_owned();
@@ -1310,6 +1339,11 @@ impl Controller {
                 &filters.rating.map(|n| n.to_string()).unwrap_or_default(),
                 "Any",
             ),
+            text_field(
+                "Maximum rating",
+                &filters.rating_max.map(|n| n.to_string()).unwrap_or_default(),
+                "Any",
+            ),
             text_field("Energy from", &shown(&json!(filters.energy_min)), "Any, 1 to 10"),
             text_field("Energy to", &shown(&json!(filters.energy_max)), "Any, 1 to 10"),
             text_field("Vibe", &vibes, "Such as Dark, Driving"),
@@ -1347,7 +1381,7 @@ impl Controller {
                 "Tags",
             ]),
         ));
-        form.actions = options(&["Clear filters", "Save as smart playlist…"]);
+        form.actions = options(&["Clear filters", "Save as smart playlist…", "Customize filters…"]);
         self.show_form(form);
     }
 
@@ -1542,6 +1576,12 @@ impl Controller {
                 if index == 0 {
                     self.dismiss_form();
                     self.command("clear-filters")?;
+                } else if index == 2 {
+                    // What was typed is kept.
+                    let filters = read_filters(&form, &self.state().borrow().catalog.vibes)?;
+                    self.apply_form_filters(filters);
+                    self.filters_changed();
+                    self.command("customize-filters")?;
                 } else {
                     let filters = read_filters(&form, &self.state().borrow().catalog.vibes)?;
                     self.apply_form_filters(filters);
@@ -1631,10 +1671,16 @@ fn read_filters(form: &Form, own: &[OwnVibe]) -> Result<Filters> {
         !matches!((bpm_min, bpm_max), (Some(min), Some(max)) if min > max),
         "Minimum BPM must be at most maximum BPM."
     );
-    let (energy_min, energy_max) = (energy::level(form.value(6))?, energy::level(form.value(7))?);
+    let (energy_min, energy_max) = (energy::level(form.value(7))?, energy::level(form.value(8))?);
     ensure!(
         !matches!((energy_min, energy_max), (Some(min), Some(max)) if min > max),
         "Energy from must be at most Energy to."
+    );
+    let stars = |index| -> Result<Option<i64>> { Ok(metadata_change("rating", form.value(index))?.as_i64()) };
+    let (rating, rating_max) = (stars(5)?, stars(6)?);
+    ensure!(
+        !matches!((rating, rating_max), (Some(min), Some(max)) if min > max),
+        "Minimum rating must be at most maximum rating."
     );
     Ok(Filters {
         bpm_min,
@@ -1644,20 +1690,21 @@ fn read_filters(form: &Form, own: &[OwnVibe]) -> Result<Filters> {
         key: form.value(2).into(),
         genre: form.value(3).into(),
         tag: form.value(4).into(),
-        rating: metadata_change("rating", form.value(5))?.as_i64(),
-        vibes: vibe_words::read(form.value(8), own)?,
+        rating,
+        rating_max,
+        vibes: vibe_words::read(form.value(9), own)?,
         mix: None,
-        missing: match form.value(10) {
+        missing: match form.value(11) {
             "Musical key" => "key".into(),
             "Energy" => "energyLevel".into(),
             "Vibe" => "vibes".into(),
             "Any" | "" => "".into(),
             value => value.to_ascii_lowercase(),
         },
-        prep: if form.value(9) == "Any" {
+        prep: if form.value(10) == "Any" {
             String::new()
         } else {
-            form.value(9).into()
+            form.value(10).into()
         },
     })
 }

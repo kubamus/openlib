@@ -28,6 +28,19 @@ CREATE TRIGGER IF NOT EXISTS delete_energy_estimate AFTER DELETE ON tracks
 BEGIN
     DELETE FROM energy_estimates WHERE track_id = OLD.id;
 END;
+-- Estimates that Clear took away, kept for as long as the undo step that can bring them back.
+-- Not in `history` itself, so that a version without them can still undo.
+CREATE TABLE IF NOT EXISTS energy_cleared (
+    step INTEGER NOT NULL,
+    track_id TEXT NOT NULL, source_path TEXT NOT NULL, signature BLOB NOT NULL,
+    extractor INTEGER NOT NULL, raw REAL, reason TEXT,
+    features TEXT NOT NULL, coverage REAL NOT NULL,
+    PRIMARY KEY (step, track_id)
+);
+CREATE TRIGGER IF NOT EXISTS delete_energy_cleared AFTER DELETE ON history
+BEGIN
+    DELETE FROM energy_cleared WHERE step = OLD.id;
+END;
 ";
 
 const SCALE: &str = "energyScale.v1";
@@ -106,6 +119,53 @@ fn stored(db: &Connection, track_id: &str) -> Result<Option<Row>> {
         .query_row([track_id], row)
         .optional()?
         .map(|(_, row)| row))
+}
+
+/// Whether the track has an estimate that counts, also behind a set value.
+pub(super) fn has_estimate(db: &Connection, track: &Value) -> Result<bool> {
+    let path = track["path"].as_str().unwrap_or_default();
+    Ok(stored(db, id(&track["id"])?)?.is_some_and(|row| {
+        row.raw.is_some() && row.describes(path, media_file_signature(Path::new(path)))
+    }))
+}
+
+/// Takes the estimates of these tracks away, for the undo step `step`.
+pub(super) fn clear(db: &Connection, step: i64, ids: &[String]) -> Result<()> {
+    let mut keep = db.prepare(
+        "INSERT INTO energy_cleared SELECT ?1, * FROM energy_estimates WHERE track_id = ?2",
+    )?;
+    let mut remove = db.prepare("DELETE FROM energy_estimates WHERE track_id = ?")?;
+    for id in ids {
+        keep.execute(params![step, id])?;
+        remove.execute([id])?;
+    }
+    Ok(())
+}
+
+/// Brings back what the step `step` cleared. Not over a newer estimate, and not for a file that
+/// is another one by now. The tracks have to be restored first.
+pub(super) fn restore(db: &Connection, step: i64) -> Result<()> {
+    let mut query = db.prepare(
+        "SELECT c.track_id, c.source_path, c.signature, t.path FROM energy_cleared c
+         JOIN tracks t ON t.id = c.track_id WHERE c.step = ?",
+    )?;
+    let mut insert = db.prepare(
+        "INSERT OR IGNORE INTO energy_estimates
+         SELECT track_id, source_path, signature, extractor, raw, reason, features, coverage
+         FROM energy_cleared WHERE step = ?1 AND track_id = ?2",
+    )?;
+    let mut rows = query.query([step])?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let source: String = row.get(1)?;
+        let signature: Vec<u8> = row.get(2)?;
+        let path: String = row.get(3)?;
+        let current = media_file_signature(Path::new(&path));
+        if same_file((&source, decode_signature(&signature)), &path, current) {
+            insert.execute(params![step, id])?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn manual(track: &Value) -> Option<u8> {
@@ -431,7 +491,7 @@ pub(super) fn levels<'a>(
 }
 
 /// What is measured from the audio, and is still true when OpenLib moves or tags the file.
-const MEASURED: [&str; 2] = ["energy_estimates", "track_vibes"];
+const MEASURED: [&str; 3] = ["energy_estimates", "energy_cleared", "track_vibes"];
 
 /// Lets an estimate and an analysis follow a file that OpenLib itself moved.
 pub(super) fn moved(db: &Connection, track_id: &str, from: &str, to: &str) -> Result<()> {
@@ -986,25 +1046,29 @@ impl Library {
         };
         self.transaction(true, |db| {
             for table in MEASURED {
-                let row: Option<(String, Vec<u8>)> = db
-                    .query_row(
-                        &format!("SELECT source_path, signature FROM {table} WHERE track_id = ?"),
-                        [track_id],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
-                    )
-                    .optional()?;
-                if let Some((source, signature)) = row
-                    && let Some(signature) = decode_signature(&signature)
-                    && Path::new(&source) == path
-                    && Some(signature[2]) == before(2)
-                    && Some(signature[3]) == before(3)
-                    && let Some(signature) = media_file_signature(path)
-                    && signature[..4] == written[..4]
-                {
-                    db.execute(
-                        &format!("UPDATE {table} SET signature = ? WHERE track_id = ?"),
-                        params![&signature_bytes(signature)[..], track_id],
-                    )?;
+                // A cleared estimate can be there once for each step that cleared one.
+                let rows: Vec<(String, Vec<u8>)> = db
+                    .prepare(&format!(
+                        "SELECT DISTINCT source_path, signature FROM {table} WHERE track_id = ?"
+                    ))?
+                    .query_map([track_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                for (source, old) in rows {
+                    if let Some(signature) = decode_signature(&old)
+                        && Path::new(&source) == path
+                        && Some(signature[2]) == before(2)
+                        && Some(signature[3]) == before(3)
+                        && let Some(signature) = media_file_signature(path)
+                        && signature[..4] == written[..4]
+                    {
+                        db.execute(
+                            &format!(
+                                "UPDATE {table} SET signature = ?1
+                                 WHERE track_id = ?2 AND signature = ?3"
+                            ),
+                            params![&signature_bytes(signature)[..], track_id, old],
+                        )?;
+                    }
                 }
             }
             Ok(())

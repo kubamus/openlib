@@ -21,7 +21,7 @@ Common audio formats are read directly. To analyze older formats such as WMA, in
 - Switch tags on and off in **Track Details**, where every tag keeps its place. Type to find a tag or create a new one. For several tracks, right-click and choose **Tags…**. An outlined tag is on some of them. **Manage** renames, deletes, and counts tags.
 - OpenLib analyzes local files in the background to estimate BPM and key and draw waveforms. Open **View → Library Activity** to follow or stop a manual job, pause automatic analysis, or retry failed tracks.
 - Use preparation tools to preview metadata fixes and cue templates, find harmonically compatible tracks, and match a requested set list against your music. Cue templates can start at the first grid marker, the end of the track, or a named cue. Right-click a track to re-analyze existing BPM, key or beatgrid values.
-- Monitor a folder for new tracks, review incoming files, and scan duplicates by tags, file content, or audio signature. Compare track versions at the same playback position, keep both, or reconcile their playlist memberships. In **Missing files**, choose **Relink from folder** to review and apply several path changes together. File tools also offer a preview before renaming, moving, or writing supported tags.
+- Monitor a folder for new tracks, review incoming files with **Mark all reviewed** above the table, which you can undo, and scan duplicates by tags, file content, or audio signature. Compare track versions at the same playback position, keep both, or reconcile their playlist memberships. In **Missing files**, choose **Relink from folder** to review and apply several path changes together. File tools also offer a preview before renaming, moving, or writing supported tags.
 
 ## Matches
 
@@ -48,9 +48,13 @@ Plan a set under **Sets**.
 
 ## Energy
 
-Give a track an energy from 1 to 10 in **Track Details**, under the rating. For several tracks, right-click them and choose **Energy**. Turn on the column in **View → Track Columns** to see and sort by it, and open **More filters** to find a range or the tracks that have none.
+Give a track an energy from 1 to 10 in **Track Details**, under the rating. For several tracks, right-click them and choose **Energy**. Turn on the column in **View → Track Columns** to see and sort by it, and open **More filters** to find the tracks that have none.
 
-OpenLib can also estimate energy. Choose **Track → Estimate Energy…** for the selected tracks. Estimates come from rhythm, bass and brightness, are made locally, and never run by themselves. They have not been checked against what DJs hear, so listen before you rely on one. An estimate is shown as **~7** and never replaces a value you set. Files that are silent, damaged, or have less than 24 seconds of sound get no estimate.
+**Energy** and **Rating** beside the search field filter with one click on a step, and another click on it takes the filter off. For a range, choose **Add range** and then the other end, drag across the steps, or hold ⇧ with a click or the arrow keys. A range up to the last step reads **7+**. Point at a star or a level anywhere to see what it is good for. **Settings → Stars and energy** changes those words to yours.
+
+Right-click a filter and choose **Customize filters…** to say which filters stand in the row, in which order, and which BPM ranges it offers. In a narrow window the last ones go behind **More filters**, which counts and names the ones that are on.
+
+OpenLib can also estimate energy. Choose **Track → Estimate Energy…** for the selected tracks. Estimates come from rhythm, bass and brightness, are made locally, and never run by themselves. They have not been checked against what DJs hear, so listen before you rely on one. An estimate is shown as **~7** and never replaces a value you set. **Clear** removes both, so no energy is left, and Undo brings them back. **Use estimates** in the **Energy** menu drops only your own values where there is an estimate. Files that are silent, damaged, or have less than 24 seconds of sound get no estimate.
 
 To fit the estimates to your own scale, set and estimate a few tracks you know well, and switch on **Use as a reference** in Track Details. Then open **Settings → Tune estimates to your library…** to see which tracks would change level, and apply it. **Copy to stars or comment…** in the **Energy** menu puts the value where other DJ apps can show it, as two points per star or a code such as `E07`. This changes the OpenLib catalog. Your files change only when you write tags.
 
@@ -103,6 +107,8 @@ OpenLib analyzes the selected audio file locally. Choose **Import analysis JSON*
 
 OpenLib reads and writes Rekordbox XML, Traktor NML, VirtualDJ database XML, Apple Music/iTunes XML, M3U/M3U8, CSV and legacy Serato crate files. Serato crates carry ordered file references. VirtualDJ XML carries track data, and M3U carries playlist order. Choose the active library, playlists, selected tracks, or the current table results when exporting. The preview shows track counts, unavailable paths, and format limitations. When you select a file to import, OpenLib detects its format and previews changes and conflicts. Existing values are kept by default, and reimporting the same file updates previously imported playlists.
 
+For CSV you also choose the columns, among them energy, tags and vibes, and whether keys are written as musical names (A minor) or Camelot codes (10A), which spreadsheet apps can read as a time. A semicolon inside a tag is written `\;`, and a backslash `\\`, so that tags come back as they were. A file without the path column cannot be imported again. OpenLib remembers these choices and the format of your last export.
+
 Use **Export File** to save a portable file, then import it from your DJ app. Rekordbox XML carries supported track fields, cues and beatgrids in their standard XML fields. OpenLib adds custom tags and other extended metadata after your existing text in the Rekordbox **Comments** column. Keep the `OpenLib metadata v1` line intact if you plan to import that XML back into OpenLib.
 
 Use **Update Rekordbox** to write comments, tags, and star ratings directly to existing tracks in the local Rekordbox 6 or 7 Collection. Preview the library, playlist, or selection and uncheck any changes you want to skip. Quit Rekordbox before applying. OpenLib matches existing Collection entries by full audio path and skips ambiguous matches. Tags appear in **Comments**, alongside any existing Rekordbox notes. Tracks without an OpenLib rating keep their Rekordbox stars. OpenLib saves an encrypted backup under `Rekordbox Sync Backups` in its data folder before updating the database. Reopen Rekordbox to see the changes.
@@ -128,7 +134,7 @@ cargo run --locked -- --smoke-test
 
 The smoke test opens a real macOS window and checks search, playback, seeking, metadata saves, playlist creation, and the export workflow against a disposable demo library.
 
-After a change to one area, run only its part: `cargo run --locked -- --smoke-test=matches`, or several as in `--smoke-test=sets,curves`. The parts are `app`, `keys`, `energy`, `sets`, `curves`, `columns`, `plans`, `matches`, `transitions` and `vibes`. `scripts/smoke` runs them all, three windows at a time, and `scripts/smoke 820` does so in a narrow window. The plain `--smoke-test` runs them one after another in one window, which also shows whether they get in each other's way.
+After a change to one area, run only its part: `cargo run --locked -- --smoke-test=matches`, or several as in `--smoke-test=sets,curves`. The parts are `app`, `keys`, `energy`, `sets`, `curves`, `columns`, `plans`, `matches`, `transitions`, `vibes` and `filters`. `scripts/smoke` runs them all, three windows at a time, and `scripts/smoke 820` does so in a narrow window. The plain `--smoke-test` runs them one after another in one window, which also shows whether they get in each other's way.
 
 To use the app from a script, build it and run `scripts/gui start`. It opens on a throwaway library and stays open for commands such as `scripts/gui 'click Sets' 'click New set' 'type Friday' 'wait Create set'`. Each command says what it changed in the window. `scripts/gui` alone lists the commands, and `scripts/gui stop` closes the app. Only debug builds can be driven.
 

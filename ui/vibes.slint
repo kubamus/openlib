@@ -45,7 +45,6 @@ export global Vibes {
     // What is chosen, in the words of the button. Empty for nothing.
     in property <string> chosen;
     in-out property <bool> menu-open;
-    in-out property <length> anchor-x;
     callback toggle(string);
     callback clear();
 
@@ -233,11 +232,7 @@ export component VibeFilter inherits Rectangle {
     in property <length> fit-limit: 170px;
     private property <bool> active: Vibes.chosen != "";
     private property <brush> ink: root.active || Vibes.menu-open ? Theme.fg : Theme.muted;
-    private property <length> here: self.absolute-position.x;
-    init => { Vibes.anchor-x = self.absolute-position.x; }
-    changed here => { Vibes.anchor-x = root.here; }
     function open() {
-        Vibes.anchor-x = self.absolute-position.x;
         Vibes.menu-open = !Vibes.menu-open;
     }
     min-width: min(caption.preferred-width + 43px, root.fit-limit);
@@ -273,7 +268,15 @@ export component VibeFilter inherits Rectangle {
             return reject;
         }
     }
-    hit := TouchArea { clicked => { focus.focus(); root.open(); } }
+    callback right-clicked(length, length);
+    hit := TouchArea {
+        clicked => { focus.focus(); root.open(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.right-clicked(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
 }
 
 export component VibeMenu inherits Rectangle {

@@ -58,6 +58,12 @@ impl Backend {
         })
     }
 
+    /// Runs an edit and gives the undo step it made itself. An edit that changed nothing has
+    /// none, also when somebody else wrote meanwhile.
+    pub fn run_edit(&self, action: &str, payload: Value) -> Result<(Value, Option<i64>)> {
+        library::with_step(|| self.run(action, payload))
+    }
+
     pub fn run(&self, action: &str, payload: Value) -> Result<Value> {
         ensure!(payload.is_object(), "A payload object is required.");
         let lib = &self.inner.library;

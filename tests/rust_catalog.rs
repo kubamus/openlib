@@ -622,3 +622,126 @@ fn analysis_for_an_old_file_cannot_overwrite_metadata_after_restore() {
     assert!(stale.is_err());
     assert_eq!(call(&library, "getWaveform", json!({"id": id})), stored);
 }
+
+#[test]
+fn the_filter_row_and_the_words_of_the_scales_are_checked_and_in_backups() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = Library::open(&temp.path().join("library.sqlite")).unwrap();
+    let standard = call(&library, "getFilterRow", json!({}));
+    assert_eq!(
+        standard,
+        json!({"pins": ["energy", "rating", "bpm", "genre", "tags", "vibe", "prep"], "bpmRanges": []})
+    );
+    let row = call(&library, "setFilterRow", json!({
+        "pins": ["key", "color", "key", 3, "energy"],
+        "bpmRanges": [[null, 99.99], [120, 124], [120, 124], [130, 120], [null, null], ["fast", 90], [160, null]]
+    }));
+    let kept = json!({"pins": ["key", "energy"], "bpmRanges": [[null, 99.99], [120.0, 124.0], [160.0, null]]});
+    assert_eq!(row, kept);
+    let many: Vec<_> = (0..30).map(|step| json!([100 + step, 101 + step])).collect();
+    let cut = call(&library, "setFilterRow", json!({"pins": [], "bpmRanges": many}));
+    assert_eq!((cut["pins"].clone(), cut["bpmRanges"].as_array().unwrap().len()), (json!([]), 20));
+    assert_eq!(call(&library, "getFilterRow", json!({}))["pins"], json!([]));
+
+    let words = call(&library, "getScaleWords", json!({}));
+    assert_eq!(words["rating"][3], json!({"name": "Hit", "sentence": "Most recognize it quickly."}));
+    assert_eq!(words["energy"][4]["name"], "Peak");
+    let own = json!({"rating": [{"name": "  Rare\nfind ", "sentence": ""}], "energy": []});
+    let changed = call(&library, "setScaleWords", own);
+    assert_eq!(changed["rating"][0], json!({"name": "Rare find", "sentence": "Few will recognize it."}));
+    assert_eq!(changed["rating"][1], words["rating"][1]);
+    let long = json!({"energy": [{"name": "x".repeat(25)}]});
+    let error = library.dispatch("setScaleWords", &long).unwrap_err().to_string();
+    assert!(error.contains("at most 24"), "{error}");
+
+    call(&library, "setFilterRow", kept.clone());
+    let backup = temp.path().join("backup.sqlite");
+    call(&library, "backup", json!({"path": backup}));
+    call(&library, "setFilterRow", standard);
+    assert_eq!(call(&library, "setScaleWords", json!({})), words);
+    call(&library, "restore", json!({"path": backup}));
+    assert_eq!(call(&library, "getFilterRow", json!({})), kept);
+    assert_eq!(call(&library, "getScaleWords", json!({})), changed);
+}
+
+#[test]
+fn an_optional_setting_that_cannot_be_read_is_the_default() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("library.sqlite");
+    let library = Library::open(&path).unwrap();
+    let read = ["getFilterRow", "getScaleWords", "getExportPreferences", "getTablePreferences"];
+    let standard = read.map(|action| call(&library, action, json!({})));
+    let db = Connection::open(&path).unwrap();
+    let break_all = || {
+        for key in ["filterRow", "scaleWords", "exportPreferences.v1", "tablePreferences"] {
+            db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, '{')", [key]).unwrap();
+        }
+    };
+    break_all();
+    assert_eq!(read.map(|action| call(&library, action, json!({}))), standard);
+    // Neither opening the library nor a backup of it stops at one.
+    let library = Library::open(&path).unwrap();
+    let backup = temp.path().join("backup.sqlite");
+    call(&library, "backup", json!({"path": backup}));
+    call(&library, "restore", json!({"path": backup}));
+    assert_eq!(read.map(|action| call(&library, action, json!({}))), standard);
+    break_all();
+    call(&library, "setExportPreferences", json!({"format": "csv"}));
+    assert_eq!(call(&library, "getExportPreferences", json!({}))["format"], "csv");
+    // What the database itself says still comes through.
+    db.execute("DROP TABLE settings", []).unwrap();
+    assert!(read.iter().all(|action| library.dispatch(action, &json!({})).is_err()));
+}
+
+#[test]
+fn a_backup_from_before_the_filter_row_brings_back_the_standard_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = Library::open(&temp.path().join("library.sqlite")).unwrap();
+    let read = ["getFilterRow", "getScaleWords"];
+    let standard = read.map(|action| call(&library, action, json!({})));
+    let backup = temp.path().join("backup.sqlite");
+    call(&library, "backup", json!({"path": backup}));
+    call(&library, "setFilterRow", json!({"pins": ["key"], "bpmRanges": [[120, 124]]}));
+    call(&library, "setScaleWords", json!({"rating": [{"name": "Rare"}]}));
+    call(&library, "restore", json!({"path": backup}));
+    assert_eq!(read.map(|action| call(&library, action, json!({}))), standard);
+}
+
+#[test]
+fn an_edit_knows_its_own_undo_step() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("library.sqlite");
+    let backend = Backend::open(&path).unwrap();
+    let files = ["one.wav", "two.wav"].map(|name| wave(temp.path(), name));
+    backend.run("importFiles", json!({"paths": files})).unwrap();
+    let state = backend.run("workspaceState", json!({})).unwrap();
+    let ids = [0, 1].map(|index| state["tracks"][index]["id"].as_str().unwrap().to_owned());
+    let edit = |id: &str, comment: String| json!({"id": id, "changes": {"comment": comment}});
+
+    backend.run("updateTrack", json!({"id": ids[0], "changes": {"incoming": true}})).unwrap();
+    let review = || backend.run_edit("reviewIncoming", json!({"ids": [ids[0]]})).unwrap();
+    let (reviewed, step) = review();
+    assert_eq!(reviewed["reviewed"], 1);
+    assert_eq!(json!(step), backend.run("libraryStep", json!({})).unwrap());
+    // Nothing is left to review, whatever else was changed since.
+    backend.run("updateTrack", edit(&ids[1], "since".into())).unwrap();
+    let (reviewed, step) = review();
+    assert_eq!((reviewed["reviewed"].as_u64(), step), (Some(0), None));
+
+    // Somebody else writes all the time.
+    let db = Connection::open(&path).unwrap();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            for round in 0..60 {
+                backend.run("updateTrack", edit(&ids[1], format!("other {round}"))).unwrap();
+            }
+        });
+        for round in 0..30 {
+            let (_, step) = backend.run_edit("updateTrack", edit(&ids[0], format!("mine {round}"))).unwrap();
+            let changes: String = db
+                .query_row("SELECT changes FROM history WHERE id = ?", [step.unwrap()], |row| row.get(0))
+                .unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&changes).unwrap()[0][1], ids[0]);
+        }
+    });
+}

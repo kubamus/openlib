@@ -1,0 +1,62 @@
+import { Theme, TipBody } from "theme.slint";
+
+// What a star and an energy level mean. The words are from src/desktop/scale_words.rs.
+export global Scales {
+    // For each star, and for each level.
+    in property <[string]> rating-names;
+    in property <[string]> rating-sentences;
+    in property <[string]> energy-names;
+    in property <[string]> energy-sentences;
+    // Both in a sentence, such as "4 stars · Hit — Most recognize it quickly."
+    in property <[string]> rating-tips;
+    in property <[string]> energy-tips;
+    // The whole scale, a line for each step.
+    in property <string> rating-help;
+    in property <string> energy-help;
+}
+
+// The tip above a step. Slint puts its own under the pointer, over the next row, and takes it
+// away between two stars. There is one of these for the window, and it only changes its words.
+export global StepTip {
+    out property <string> text;
+    out property <length> x;
+    out property <length> top;
+    out property <length> bottom;
+    out property <bool> wanted;
+    in-out property <bool> shown;
+    private property <int> ticket;
+    // Gives a ticket to leave with.
+    public function point(text: string, x: length, y: length, width: length, height: length) -> int {
+        self.ticket += 1;
+        self.text = text;
+        self.x = x + width / 2;
+        self.top = y;
+        self.bottom = y + height;
+        self.wanted = text != "";
+        return self.ticket;
+    }
+    // The next star may have been pointed at before this one was left.
+    public function leave(ticket: int) {
+        if (ticket == self.ticket) { self.wanted = false; }
+    }
+    public function hide() {
+        self.wanted = false;
+        self.shown = false;
+    }
+}
+
+export component StepTips inherits Rectangle {
+    private property <string> text: StepTip.text;
+    Timer { interval: 450ms; running: StepTip.wanted && !StepTip.shown; triggered => { StepTip.shown = true; } }
+    // Long enough to get from one star to the next.
+    Timer { interval: 90ms; running: !StepTip.wanted && StepTip.shown; triggered => { StepTip.shown = false; } }
+    // What it was about can go without the pointer leaving it.
+    Timer { interval: 12s; running: StepTip.wanted && StepTip.shown; triggered => { StepTip.hide(); } }
+    if StepTip.shown : tip := TipBody {
+        x: clamp(StepTip.x - self.width / 2, 8px, max(8px, root.width - self.width - 8px));
+        y: StepTip.top - self.height - 6px >= 8px ? StepTip.top - self.height - 6px : StepTip.bottom + 6px;
+        width: self.preferred-width;
+        height: self.preferred-height;
+        text: root.text;
+    }
+}

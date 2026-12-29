@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
 use super::{
-    Deck, MainWindow, WorkflowAction, WorkflowField, WorkflowMarker, WorkflowPhraseMark, WorkflowRow, Workflows,
+    Deck, MainWindow, WorkflowAction, WorkflowColumn, WorkflowField, WorkflowMarker, WorkflowPhraseMark, WorkflowRow, Workflows,
     Workspace, workspace::refill,
 };
 
@@ -73,6 +73,7 @@ enum Page {
     Energy,
     Suggestions,
     Vibes,
+    ScaleWords,
     Api,
 }
 
@@ -102,6 +103,7 @@ impl Page {
             "energy" => Self::Energy,
             "suggestions" => Self::Suggestions,
             "vibes" => Self::Vibes,
+            "scale-words" => Self::ScaleWords,
             "api" => Self::Api,
             _ => Self::Tools,
         }
@@ -202,6 +204,10 @@ impl Page {
                 "Vibes",
                 "OpenLib can listen to your tracks and describe how they sound, such as dark or bright, chilled or driving. These are estimates and can be wrong.",
             ),
+            Self::ScaleWords => (
+                "Stars and energy",
+                "What each star and each energy level means. These words show when you point at one, in the filters and in Track details.",
+            ),
             Self::Api => (
                 "Local API",
                 "Allow other apps on this computer to access the OpenLib catalog over loopback HTTP.",
@@ -237,6 +243,7 @@ impl Page {
                 Self::Energy,
                 Self::Suggestions,
                 Self::Vibes,
+                Self::ScaleWords,
                 Self::Api,
                 Self::Backup,
                 Self::Restore,
@@ -260,7 +267,7 @@ impl Page {
             Self::Energy => energy::open(backend),
             Self::Suggestions => suggestions::open(backend),
             Self::Vibes => vibes::open(backend),
-            Self::Watch | Self::Incoming | Self::Key | Self::Api => settings::open(self, backend),
+            Self::Watch | Self::Incoming | Self::Key | Self::ScaleWords | Self::Api => settings::open(self, backend),
         }
     }
 
@@ -294,6 +301,7 @@ struct Screen {
     phrase_preview_scope: bool,
     live_watch: bool,
     rows_when: Option<ChoiceFilter>,
+    columns: Option<interchange::Columns>,
     reset_confirmation: Option<&'static str>,
     /// Every row has a choice to make, and none of them is left out. So nothing to check off.
     keeps_all_rows: bool,
@@ -683,6 +691,7 @@ impl Action {
             label: self.label.as_str().into(),
             enabled: (!self.selection || screen.selected().next().is_some())
                 && self.confirmation.is_none_or(|key| screen.checked(key))
+                && screen.columns().is_none_or(interchange::Columns::any)
                 && self
                     .required_choice
                     .is_none_or(|key| !text(screen.option(key)).is_empty()),
@@ -971,6 +980,7 @@ impl Session {
         global.set_failed(self.screen.failed);
         self.render_fields(ui);
         self.render_rows(ui);
+        self.render_columns(ui);
         self.render_actions(ui);
     }
 
@@ -1551,6 +1561,7 @@ pub(super) fn install(
                 state.render_rows(&ui);
             }
             state.render_effect(&ui);
+            state.render_columns(&ui);
             if state.screen.marker_template.is_some() {
                 ui.global::<Workflows>().set_marker_unit(
                     if state.screen.option("units") == "beats" {
@@ -1695,6 +1706,8 @@ pub(super) fn install(
             state.render_actions(&ui);
         }
     });
+
+    interchange::install_columns(ui, &session);
 
     let watch_backend = backend.clone();
     let execute = {

@@ -1,6 +1,7 @@
 import { ScrollView, TextEdit } from "std-widgets.slint";
-import { ActionButton, IconButton, TextField, Select, StyledCheckBox, Theme } from "theme.slint";
+import { ActionButton, IconButton, TextField, Select, StyledCheckBox, VectorIcon, Theme } from "theme.slint";
 import { Deck } from "deck.slint";
+import { Focus } from "focus.slint";
 import { PhraseTimeline, WorkflowPhraseMark } from "phrase-timeline.slint";
 
 export struct WorkflowField {
@@ -41,6 +42,11 @@ export struct WorkflowAction {
     primary: bool,
 }
 
+export struct WorkflowColumn {
+    label: string,
+    checked: bool,
+}
+
 export global Workflows {
     in-out property <bool> open;
     in-out property <bool> busy;
@@ -67,6 +73,14 @@ export global Workflows {
     in property <string> phrase-duration;
     in property <[WorkflowRow]> rows;
     in property <[WorkflowAction]> actions;
+    // The columns of a CSV export; empty for every other page and format.
+    in property <[WorkflowColumn]> columns;
+    in property <int> chosen-columns;
+    in property <bool> key-chosen;
+    in property <int> key-notation;
+    callback toggle-column(int);
+    callback pick-columns(string);
+    callback choose-key-notation(int);
     callback show(string);
     callback show-for-track(string, string);
     callback close();
@@ -195,6 +209,157 @@ component CueTemplateEditor inherits VerticalLayout {
         }
     }
 }
+component ColumnCell inherits Rectangle {
+    in property <WorkflowColumn> column;
+    in property <bool> ring;
+    callback chosen();
+    height: 28px;
+    border-radius: 4px;
+    background: hit.has-hover ? Theme.hover : transparent;
+    border-width: root.ring ? 1px : 0px;
+    border-color: Theme.focus;
+    accessible-role: checkbox;
+    accessible-label: root.column.label;
+    accessible-checkable: true;
+    accessible-checked: root.column.checked;
+    accessible-enabled: !Workflows.busy;
+    accessible-action-default => { root.chosen(); }
+    Rectangle {
+        x: 4px; y: (parent.height - 15px) / 2; width: 15px; height: 15px;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: root.column.checked || hit.has-hover || root.ring ? Theme.accent : #6d6f7d;
+        background: root.column.checked ? Theme.accent : transparent;
+        if root.column.checked : VectorIcon { x: 1.5px; y: 1.5px; size: 12px; name: "check"; tint: Theme.ink; }
+    }
+    Text {
+        x: 27px; width: parent.width - 31px; height: 100%;
+        text: root.column.label;
+        color: Theme.fg;
+        font-size: 13px;
+        vertical-alignment: center; overflow: elide;
+        accessible-role: none;
+    }
+    hit := TouchArea { enabled: !Workflows.busy; clicked => { root.chosen(); } }
+}
+
+// Which columns a CSV file gets. One stop: the arrows move inside, Space or Return switches.
+component ColumnGrid inherits Rectangle {
+    // Asks the page to bring the cell of the keyboard into view.
+    callback reveal(length);
+    private property <int> cursor;
+    private property <int> count: Workflows.columns.length;
+    private property <int> per-row: max(2, floor((root.width + 8px) / 180px));
+    private property <length> cell: (root.width + 8px) / root.per-row - 8px;
+    private property <bool> ring: keys.has-focus && Focus.by-keys;
+    height: ceil(root.count / root.per-row) * 28px;
+    vertical-stretch: 0;
+    forward-focus: keys;
+    accessible-role: groupbox;
+    accessible-label: "Columns";
+    accessible-delegate-focus: root.cursor;
+
+    function show() {
+        root.reveal(root.absolute-position.y + floor(root.cursor / root.per-row) * 28px);
+    }
+    function switch(index: int) {
+        root.cursor = index;
+        if (!Workflows.busy) { Workflows.toggle-column(index); }
+    }
+    function go(to: int) {
+        if (to >= 0 && to < root.count) { root.cursor = to; root.show(); }
+    }
+
+    for column[index] in Workflows.columns : ColumnCell {
+        x: Math.mod(index, root.per-row) * (root.cell + 8px);
+        y: floor(index / root.per-row) * 28px;
+        width: root.cell;
+        column: column;
+        ring: root.ring && root.cursor == index;
+        chosen => { keys.focus(); root.switch(index); }
+    }
+    // Last, so that VoiceOver counts the cells from the first.
+    keys := FocusScope {
+        width: 0px; height: 0px;
+        changed has-focus => { if (self.has-focus && Focus.by-keys) { root.show(); } }
+        key-pressed(event) => {
+            if (event.modifiers.alt || event.modifiers.control || event.modifiers.meta) { return reject; }
+            if (event.text == Key.LeftArrow) { root.go(root.cursor - 1); return accept; }
+            if (event.text == Key.RightArrow) { root.go(root.cursor + 1); return accept; }
+            if (event.text == Key.UpArrow) { root.go(root.cursor - root.per-row); return accept; }
+            if (event.text == Key.DownArrow) { root.go(root.cursor + root.per-row); return accept; }
+            if (event.text == Key.Home) { root.go(0); return accept; }
+            if (event.text == Key.End) { root.go(root.count - 1); return accept; }
+            if (event.text == " " || event.text == Key.Return) {
+                if (!event.repeat) { root.switch(root.cursor); root.show(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+component ColumnChooser inherits VerticalLayout {
+    callback reveal <=> grid.reveal;
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 4px;
+        Text { text: "Columns"; color: Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+        // Beside what causes it, where it is in view and moves nothing.
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: Workflows.chosen-columns == 0 ? "Choose at least one column." : "";
+            color: Theme.muted;
+            font-size: 13px;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-live-region: polite;
+        }
+        ActionButton {
+            label: "All"; description: "Choose all columns"; quiet: true;
+            enabled: !Workflows.busy;
+            clicked => { Workflows.pick-columns("all"); }
+        }
+        ActionButton {
+            label: "None"; description: "Choose no columns"; quiet: true;
+            enabled: !Workflows.busy;
+            clicked => { Workflows.pick-columns("none"); }
+        }
+        ActionButton {
+            label: "Default"; description: "Choose the default columns"; quiet: true;
+            enabled: !Workflows.busy;
+            clicked => { Workflows.pick-columns("default"); }
+        }
+    }
+    grid := ColumnGrid {}
+    if Workflows.key-chosen: VerticalLayout {
+        padding-top: 6px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 6px;
+            Text { text: "Key notation"; color: Theme.fg; font-size: 13px; font-weight: 600; }
+            // On the line of the label, so that it is in view with the menu and moves nothing.
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: Workflows.key-notation == 1 ? "Numbers and Excel can read 10A as a time." : "";
+                color: Theme.muted;
+                font-size: 13px;
+                overflow: elide;
+                accessible-live-region: polite;
+            }
+        }
+        Select {
+            accessible-label: "Key notation";
+            model: ["Musical (A minor)", "Camelot (10A)"];
+            current-index: Workflows.key-notation;
+            enabled: !Workflows.busy;
+            chosen(index, value) => { Workflows.choose-key-notation(index); }
+        }
+    }
+}
+
 component WorkflowResult inherits Rectangle {
     in property <WorkflowRow> item;
     in property <int> index;
@@ -272,6 +437,12 @@ export component WorkflowPanel inherits Rectangle {
     horizontal-stretch: 1;
     private property <int> revision: Workflows.revision;
     changed revision => { scroll.content-y = 0px; }
+    // Scrolls so that a row of 28px at this height of the window is in view.
+    function reveal(at: length) {
+        let top = at - scroll.absolute-position.y;
+        if (top < 0px) { scroll.content-y -= top; }
+        else if (top + 28px > scroll.visible-height) { scroll.content-y -= top + 28px - scroll.visible-height; }
+    }
 
     VerticalLayout {
         padding-left: max(24px, (root.width - 760px) / 2);
@@ -329,6 +500,8 @@ export component WorkflowPanel inherits Rectangle {
                     for field in Workflows.fields: WorkflowInput { field: field; index: field.index; }
                     if Workflows.marker-editor: CueTemplateEditor {}
                     for row[i] in Workflows.rows: WorkflowResult { item: row; index: i; }
+                    // Below the playlists, so that choosing a format moves nothing above.
+                    if Workflows.columns.length > 0: ColumnChooser { reveal(at) => { root.reveal(at); } }
                 }
         }
         }

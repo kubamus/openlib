@@ -802,6 +802,13 @@ fn rules_from_filters(filters: &Filters, query: &str, view: &str) -> Vec<Value> 
     if let Some(rating) = filters.rating {
         rules.push(json!({"field":"rating", "operator":"gte", "value":rating}));
     }
+    if let Some(rating) = filters.rating_max {
+        // In a rule 0 stars are a number. The table takes them for no rating.
+        if filters.rating.is_none_or(|least| least < 1) {
+            rules.push(json!({"field":"rating", "operator":"gt", "value":0}));
+        }
+        rules.push(json!({"field":"rating", "operator":"lte", "value":rating}));
+    }
     if let Some(min) = filters.energy_min {
         rules.push(json!({"field":"energyLevel", "operator":"gte", "value":min}));
     }
@@ -869,6 +876,48 @@ mod tests {
             rules_from_filters(&missing, "", "library"),
             [json!({"field": "energyLevel", "operator": "empty", "value": ""})]
         );
+    }
+
+    #[test]
+    fn a_saved_filter_has_the_tracks_the_table_showed() {
+        let folder = tempfile::tempdir().unwrap();
+        let backend = openlib::Backend::open(&folder.path().join("catalog.sqlite")).unwrap();
+        let track = |(name, rating, energy): (&str, Value, Value)| {
+            let path = folder.path().join(format!("{name}.wav"));
+            std::fs::write(&path, name).unwrap();
+            json!({"path": path, "title": name, "rating": rating, "energyManual": energy})
+        };
+        let tracks: Vec<_> = [
+            ("zero", json!(0), json!(2)),
+            ("none", Value::Null, Value::Null),
+            ("two", json!(2), json!(5)),
+            ("five", json!(5), json!(10)),
+        ].into_iter().map(track).collect();
+        backend.run("importLibraryData", json!({"tracks": tracks})).unwrap();
+        let state = |action| backend.run(action, json!({})).unwrap();
+        let tracks = state("workspaceState")["tracks"].take();
+        for track in array(&tracks) {
+            let energy = match string(track, "title") { "zero" => 2, "two" => 5, "five" => 10, _ => continue };
+            let changes = json!({"energyManual": energy});
+            backend.run("updateTrack", json!({"id": track["id"], "changes": changes})).unwrap();
+        }
+        let tracks = state("workspaceState")["tracks"].take();
+        assert!(array(&tracks).iter().any(|track| track["rating"].as_f64() == Some(0.0)));
+        for (filters, count) in [
+            (Filters { rating_max: Some(3), ..Default::default() }, 1),
+            (Filters { rating: Some(1), rating_max: Some(3), ..Default::default() }, 1),
+            (Filters { rating: Some(2), ..Default::default() }, 2),
+            (Filters { energy_max: Some(5), ..Default::default() }, 2),
+            (Filters { energy_min: Some(1), energy_max: Some(4), ..Default::default() }, 1),
+        ] {
+            let rules = rules_from_filters(&filters, "", "library");
+            let made = backend.run("createPlaylist", json!({"name": "Saved", "smartRules": rules})).unwrap();
+            let state = state("workspaceState");
+            let list = array(&state["playlists"]).iter().find(|list| list["id"] == made["id"]).unwrap();
+            let shown: Vec<_> = array(&tracks).iter().filter(|track| filters.includes(track)).map(|track| track["id"].clone()).collect();
+            assert_eq!(shown.len(), count, "{rules:?}");
+            assert_eq!(list["trackIds"], json!(shown), "{rules:?}");
+        }
     }
 
     fn form() -> Form {

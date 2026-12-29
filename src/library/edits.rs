@@ -165,9 +165,21 @@ pub(super) fn edit_playlist(db: &Connection, action: &str, payload: &Value) -> R
 
 pub(super) fn edit_tracks(db: &Connection, action: &str, payload: &Value) -> Result<Value> {
     let mut changes = Vec::new();
-    let result = if action == "updateTrackChanges" {
-        apply_track_previews(db, &mut changes, list(&payload["updates"], "Updates")?)?
-    } else {
+    // Tracks whose estimate goes with this edit.
+    let mut cleared = Vec::new();
+    if action == "updateTrackChanges" {
+        let updates = list(&payload["updates"], "Updates")?;
+        let tracks = apply_track_previews(db, &mut changes, &mut cleared, updates)?;
+        if cleared.is_empty() {
+            history(db, &changes)?;
+        } else {
+            let step = history_step(db, &changes)?;
+            energy::clear(db, step, &cleared)?;
+        }
+        // Only now, without the estimates that just went.
+        return Ok(json!(energy::publish(db, tracks)?));
+    }
+    let result = {
         let single = payload.get("id");
         let ids = match single {
             Some(value) => vec![id(value)?],
@@ -280,8 +292,9 @@ pub(super) fn edit_tracks(db: &Connection, action: &str, payload: &Value) -> Res
 fn apply_track_previews(
     db: &Connection,
     changes: &mut Vec<Value>,
+    cleared: &mut Vec<String>,
     updates: &[Value],
-) -> Result<Value> {
+) -> Result<Vec<Value>> {
     let mut vocab = if updates
         .iter()
         .any(|item| item["changes"].get("tags").is_some())
@@ -292,6 +305,14 @@ fn apply_track_previews(
     };
     let initial_size = vocab.len();
     let mut result = Vec::new();
+    // Asked once for all of them: every look reads the scale.
+    let shown = energy::levels(
+        db,
+        updates
+            .iter()
+            .filter(|value| value["energy"] == "clear")
+            .filter_map(|value| value["id"].as_str()),
+    )?;
     for value in updates {
         let old = require(db, Tracks, id(&value["id"])?)?;
         if let Some(before) = value.get("before") {
@@ -305,17 +326,36 @@ fn apply_track_previews(
                 "A track changed since this preview. Refresh the preview and try again."
             );
         }
-        let update = track_changes(&value["changes"], &mut vocab)?;
+        let mut update = track_changes(&value["changes"], &mut vocab)?;
+        // "clear" leaves no energy at all, "estimate" drops a set value that has an estimate.
+        let mut lost = false;
+        match value["energy"].as_str() {
+            None => {}
+            Some("clear") => {
+                let identifier = id(&old["id"])?;
+                lost = shown.contains_key(identifier);
+                if lost {
+                    cleared.push(identifier.to_owned());
+                }
+                update.insert("energyManual".into(), Value::Null);
+            }
+            Some("estimate") => {
+                if energy::has_estimate(db, &old)? {
+                    update.insert("energyManual".into(), Value::Null);
+                }
+            }
+            Some(_) => bail!("Unknown energy change."),
+        }
         let updated = merge(&old, update.clone());
         energy::check_reference(db, &old, &update, &updated)?;
-        if record(db, changes, Tracks, Some(&old), Some(&updated))? {
+        if record(db, changes, Tracks, Some(&old), Some(&updated))? || lost {
             result.push(updated);
         }
     }
     if vocab.len() != initial_size {
         save_vocabulary(db, &vocab)?;
     }
-    Ok(json!(energy::publish(db, result)?))
+    Ok(result)
 }
 
 pub(super) fn edit_tags(db: &Connection, action: &str, payload: &Value) -> Result<Value> {
@@ -565,6 +605,7 @@ pub(super) fn undo(db: &Connection, payload: &Value) -> Result<Value> {
             save(db, table, item)?;
         }
     }
+    energy::restore(db, entry_id)?;
     db.execute("DELETE FROM history WHERE id = ?", [entry_id])?;
     Ok(json!({"undone": true}))
 }

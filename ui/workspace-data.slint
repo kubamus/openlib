@@ -144,6 +144,8 @@ export global Workspace {
     in property <bool> manual-playlist;
     in property <bool> filters-active;
     in property <int> active-filter-count;
+    // What "review-incoming" would do now, such as "Mark all 18 reviewed". Empty for nothing.
+    in property <string> review-label;
     in property <[string]> genre-options: ["All genres"];
     in property <int> genre-index;
     in property <[string]> tag-options: ["All tags"];

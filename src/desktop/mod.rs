@@ -3,12 +3,14 @@ mod curve;
 mod drag;
 #[cfg(debug_assertions)]
 mod drive;
+mod filter_row;
 mod focus;
 mod jobs;
 mod legacy_storage;
 mod mixes;
 mod panes;
 mod playback;
+mod scale_words;
 mod set_plan;
 mod sets;
 mod suggest;

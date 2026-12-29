@@ -131,8 +131,21 @@ impl Library {
             } else {
                 db.execute("DELETE FROM settings WHERE key = ?", [TAG_VOCABULARY])?;
             }
-            if has_settings && let Some(prefs) = get_setting(&snapshot, TABLE_PREFERENCES)?.filter(Value::is_object) {
+            if has_settings && let Some(prefs) = optional_setting(&snapshot, TABLE_PREFERENCES)?.filter(Value::is_object) {
                 set_setting(db, TABLE_PREFERENCES, &table_preferences(&prefs))?;
+            }
+            // A backup from before there were any goes back to the standard ones.
+            for key in [EXPORT_PREFERENCES, FILTER_ROW, SCALE_WORDS] {
+                db.execute("DELETE FROM settings WHERE key = ?", [key])?;
+            }
+            if has_settings && let Some(prefs) = optional_setting(&snapshot, EXPORT_PREFERENCES)?.filter(Value::is_object) {
+                set_setting(db, EXPORT_PREFERENCES, &crate::formats::export_preferences(&prefs))?;
+            }
+            if has_settings && let Some(row) = optional_setting(&snapshot, FILTER_ROW)?.filter(Value::is_object) {
+                set_setting(db, FILTER_ROW, &filter_row(&row))?;
+            }
+            if has_settings && let Some(words) = optional_setting(&snapshot, SCALE_WORDS)?.filter(Value::is_object) {
+                set_setting(db, SCALE_WORDS, &scale_words(&words))?;
             }
             if has_energy {
                 energy::copy_snapshot(&snapshot, db)?;

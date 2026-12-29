@@ -19,6 +19,6 @@ part() {
 }
 export -f part
 # The longest go first, so that none is left to run alone at the end.
-printf '%s\n' matches transitions keys sets curves energy vibes plans app columns |
+printf '%s\n' matches transitions keys sets curves energy vibes filters plans app columns |
     xargs -P 3 -I {} bash -c 'part {}'
 echo "All parts passed at width $OPENLIB_SMOKE_WIDTH."

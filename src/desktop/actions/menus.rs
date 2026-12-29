@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use slint::{ComponentHandle, Model};
 
+use super::super::filter_row;
 use super::{
     Controller, Deck, MenuOption, Workspace, icons, manual, model, string, title,
 };
@@ -122,7 +123,7 @@ fn track_menu(menu: TrackMenu<'_>) -> (Vec<MenuOption>, Vec<MenuOption>) {
         items.push(item("New vibe from selection…", "new-vibe-selection"));
     }
     match menu.view {
-        "incoming" => items.push(item("Mark as reviewed", "review-incoming")),
+        "incoming" => items.push(item("Mark as reviewed", "review-selected")),
         "missing" => items.push(item("Relink from a folder…", "workflow:relink")),
         _ => {}
     }
@@ -348,6 +349,22 @@ impl Controller {
                 }
                 let (heading, items) = self.selection_menu(false);
                 (heading, items, MenuTarget::Track(index))
+            }
+            "filter" => {
+                let mut items = Vec::new();
+                if let Some(label) = filter_row::pin_label(id) {
+                    items.push(item(&format!("Unpin {label}"), &format!("unpin:{id}")));
+                }
+                items.push(item("Customize filters…", "customize-filters"));
+                ("Filter row".to_owned(), (items, Vec::new()), MenuTarget::App)
+            }
+            "incoming" => {
+                let any = !self.state().borrow().incoming_ids().is_empty();
+                let items = vec![
+                    enabled(item("Mark all reviewed", "review-all-incoming"), any),
+                    item("Watch a folder…", "workflow:watch"),
+                ];
+                ("Incoming".to_owned(), (items, Vec::new()), MenuTarget::App)
             }
             "playlist" => {
                 let state = self.state().borrow();

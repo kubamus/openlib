@@ -144,6 +144,8 @@ export component Select inherits Rectangle {
     private property <string> label: root.brief != "" ? root.brief : root.caption != "" && root.shown <= 0 ? root.caption : root.model[root.shown];
     out property <bool> has-focus: focus.has-focus || root.open;
     callback chosen(int, string);
+    // Where in the window.
+    callback right-clicked(length, length);
 
     private property <int> shown: root.current-index;
     private property <bool> open;
@@ -212,7 +214,15 @@ export component Select inherits Rectangle {
             return reject;
         }
     }
-    hit := TouchArea { enabled: root.enabled; clicked => { focus.focus(); root.expand(); } }
+    hit := TouchArea {
+        enabled: root.enabled;
+        clicked => { focus.focus(); root.expand(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.right-clicked(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
 
     popup := PopupWindow {
         x: 0px;

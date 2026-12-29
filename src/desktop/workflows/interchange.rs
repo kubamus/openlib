@@ -271,7 +271,14 @@ fn preview_tags(backend: &Backend, path: String) -> Result<Screen> {
 
 fn export_setup(backend: &Backend, context: &Context) -> Result<Screen> {
     let catalog = request(backend, "workspaceState")?;
+    let stored = request(backend, "getExportPreferences")?;
     let mut screen = Screen::new(Page::Export);
+    screen.columns = Some(Columns::new(&stored));
+    let mut formats = Choices::new(FORMATS.iter().map(|&(id, name, _)| (name, id)));
+    formats.index = FORMATS
+        .iter()
+        .position(|(format, _, _)| stored["format"] == *format)
+        .unwrap_or_default();
     let mut chosen_ids = scope_options(context, active, &catalog).items;
     chosen_ids.pop();
     let playlists: Vec<_> = array(&catalog["playlists"])
@@ -306,11 +313,7 @@ fn export_setup(backend: &Backend, context: &Context) -> Result<Screen> {
         options.index = 1;
     }
     screen.fields.extend([
-        Field::select(
-            "format",
-            "File format",
-            Choices::new(FORMATS.iter().map(|&(id, name, _)| (name, id))),
-        ),
+        Field::select("format", "File format", formats),
         Field::select("target", "Export scope", options),
     ]);
     let playlist_names: std::collections::HashMap<_, _> = playlists
@@ -354,11 +357,147 @@ fn export_setup(backend: &Backend, context: &Context) -> Result<Screen> {
                 }
             }
             payload["format"] = screen.option("format").clone();
+            if let Some(columns) = screen.columns() {
+                columns.write(&mut payload)?;
+            }
             Ok(work(move |backend| {
                 preview_export(backend, payload, &scope, &filename)
             }))
         }));
     Ok(screen)
+}
+
+/// The CSV columns of the Export page, and how it writes keys.
+pub(super) struct Columns {
+    /// Id, name, and whether the default has it.
+    all: Vec<(String, String, bool)>,
+    chosen: Vec<bool>,
+    camelot: bool,
+}
+
+impl Columns {
+    fn new(stored: &Value) -> Self {
+        let all: Vec<_> = array(&stored["available"])
+            .iter()
+            .map(|column| {
+                (
+                    id(column).to_owned(),
+                    text(&column["label"]).to_owned(),
+                    column["default"] == true,
+                )
+            })
+            .collect();
+        let chosen = all
+            .iter()
+            .map(|(id, _, _)| array(&stored["columns"]).iter().any(|value| value == id))
+            .collect();
+        Self {
+            all,
+            chosen,
+            camelot: stored["keyNotation"] == "camelot",
+        }
+    }
+
+    pub(super) fn any(&self) -> bool {
+        self.chosen.contains(&true)
+    }
+
+    fn write(&self, payload: &mut Value) -> Result<()> {
+        let chosen: Vec<_> = self
+            .all
+            .iter()
+            .zip(&self.chosen)
+            .filter_map(|((id, _, _), &chosen)| chosen.then_some(id))
+            .collect();
+        ensure!(!chosen.is_empty(), "Choose at least one column.");
+        payload["columns"] = json!(chosen);
+        payload["keyNotation"] = json!(if self.camelot { "camelot" } else { "musical" });
+        Ok(())
+    }
+}
+
+impl Screen {
+    /// The columns, while the format has them.
+    pub(super) fn columns(&self) -> Option<&Columns> {
+        self.columns
+            .as_ref()
+            .filter(|_| self.option("format") == "csv")
+    }
+}
+
+impl Session {
+    pub(super) fn render_columns(&self, ui: &MainWindow) {
+        let global = ui.global::<Workflows>();
+        let columns = self.screen.columns();
+        let cells = columns.map_or_else(Vec::new, |columns| {
+            columns
+                .all
+                .iter()
+                .zip(&columns.chosen)
+                .map(|((_, label, _), &checked)| WorkflowColumn {
+                    label: label.as_str().into(),
+                    checked,
+                })
+                .collect()
+        });
+        global.set_columns(refill(global.get_columns(), cells));
+        global.set_chosen_columns(columns.map_or(0, |columns| {
+            columns.chosen.iter().filter(|&&chosen| chosen).count() as i32
+        }));
+        global.set_key_chosen(columns.is_some_and(|columns| {
+            columns
+                .all
+                .iter()
+                .zip(&columns.chosen)
+                .any(|((id, _, _), &chosen)| chosen && id == "key")
+        }));
+        global.set_key_notation(columns.map_or(0, |columns| i32::from(columns.camelot)));
+    }
+}
+
+/// What the column grid of the Export page asks for.
+pub(super) fn install_columns(ui: &MainWindow, session: &Rc<RefCell<Session>>) {
+    let global = ui.global::<Workflows>();
+    let change = {
+        let session = session.clone();
+        let ui = ui.as_weak();
+        Rc::new(move |change: &dyn Fn(&mut Columns)| {
+            let Some(ui) = ui.upgrade() else {
+                return;
+            };
+            let mut state = session.borrow_mut();
+            if let Some(columns) = state.screen.columns.as_mut() {
+                change(columns);
+                state.render_columns(&ui);
+                state.render_actions(&ui);
+            }
+        })
+    };
+    global.on_toggle_column({
+        let change = change.clone();
+        move |index| {
+            change(&|columns| {
+                if let Some(chosen) = columns.chosen.get_mut(index as usize) {
+                    *chosen = !*chosen;
+                }
+            })
+        }
+    });
+    global.on_pick_columns({
+        let change = change.clone();
+        move |which| {
+            change(&|columns| {
+                for (chosen, (_, _, default)) in columns.chosen.iter_mut().zip(&columns.all) {
+                    *chosen = match which.as_str() {
+                        "all" => true,
+                        "none" => false,
+                        _ => *default,
+                    };
+                }
+            })
+        }
+    });
+    global.on_choose_key_notation(move |index| change(&|columns| columns.camelot = index == 1));
 }
 
 fn playlist_path(playlist: &Value, playlists: &[Value]) -> String {
@@ -415,7 +554,13 @@ fn preview_export(
             let mut payload = payload.clone();
             payload["path"] = json!(path);
             Ok(work(move |backend| {
+                let mut chosen = json!({"format": payload["format"]});
+                for key in ["columns", "keyNotation"] {
+                    chosen[key] = payload[key].clone();
+                }
                 let result = backend.run("exportLibrary", payload)?;
+                // The file is written; that the choice could not be kept is no reason to fail.
+                let _ = backend.run("setExportPreferences", chosen);
                 Ok(saved(
                     "Export saved",
                     format!("{} tracks exported.", result["tracks"]),
