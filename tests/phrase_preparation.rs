@@ -69,15 +69,11 @@ fn analyze_import_and_plan_without_overwriting_cues_or_grid() -> Result<()> {
         )?;
     }
     let generated = backend.run("analyzePhraseMap", json!({"id":a}))?;
-    assert!(
-        generated["map"]["sections"]
-            .as_array()
-            .is_some_and(|sections| {
-                sections.iter().any(|section| {
-                    (section["start"].as_f64().unwrap_or_default() - 8.0).abs() <= 0.5
-                })
-            })
-    );
+    // Too short to have sections of its own, so everything below comes from the imported file.
+    let sections = generated["map"]["sections"].as_array().expect("sections");
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0]["label"], "unknown");
+    assert_eq!(sections[0]["end"], 16.0);
     assert_eq!(generated["map"]["vocalEvents"], json!([]));
 
     let model = dir.join("sections.json");

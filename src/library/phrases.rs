@@ -1,4 +1,5 @@
 use super::*;
+use crate::mix_phrase::{self, GridPoint};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read};
@@ -8,6 +9,10 @@ const MAX_REGIONS: usize = 4096;
 const MAX_VOCAL_EVENTS: usize = 8192;
 const HOT_CUE_SLOTS: u64 = 8;
 const MAX_SUGGESTIONS: usize = 12;
+/// Of these, at most this many that say no more than that something starts.
+const MAX_UNNAMED: usize = 4;
+/// Below this, a time is only a rough one.
+const USABLE_TIME: f64 = 0.48;
 const IMPORT_ALGORITHM: &str = "songformer-import-v1";
 
 pub(super) const ACTIONS: &[&str] = &[
@@ -89,9 +94,13 @@ struct CueSuggestion {
     time: f64,
     name: String,
     reason: &'static str,
+    /// How sure the time is.
     confidence: f64,
     #[serde(skip)]
     vocal: bool,
+    /// Says what happens there, and not only that something does.
+    #[serde(skip)]
+    named: bool,
 }
 
 fn non_blank(value: &str, max_chars: usize) -> bool {
@@ -215,7 +224,7 @@ impl PhraseMap {
 
     fn suggestions(&self) -> Vec<CueSuggestion> {
         let mut candidates = Vec::new();
-        let mut add = |time, name: String, reason, confidence: f64, vocal| {
+        let mut add = |time, name: String, reason, confidence: f64, vocal, named| {
             if (0.0..self.duration).contains(&time) {
                 candidates.push(CueSuggestion {
                     time,
@@ -223,11 +232,15 @@ impl PhraseMap {
                     reason,
                     confidence,
                     vocal,
+                    named,
                 });
             }
         };
         for (index, section) in self.sections.iter().enumerate() {
             let label = section.label.trim().to_ascii_lowercase();
+            // Of a row of sections with one label, the first one is where it begins.
+            let continued = index > 0
+                && self.sections[index - 1].label.trim().eq_ignore_ascii_case(&label);
             let boundary = section.boundary_confidence.unwrap_or(section.confidence);
             let named = match label.as_str() {
                 "intro" if section.end - section.start >= 3.0 && section.confidence >= 0.5 => {
@@ -247,25 +260,29 @@ impl PhraseMap {
                     Some(("Breakdown", "Start of the labeled breakdown."))
                 }
                 _ => None,
-            };
+            }
+            .filter(|_| !continued);
             if let Some(anchor) = section.mix_anchor {
                 let name = named.map_or("Mix anchor", |(name, _)| name);
                 add(
                     anchor,
                     name.into(),
                     "Mix anchor from the current phrase map.",
-                    (0.18 + boundary.max(section.confidence)).min(0.9),
+                    // Older and imported maps only say how sure the label is.
+                    section.boundary_confidence.unwrap_or((0.18 + section.confidence).min(0.9)),
                     false,
+                    named.is_some(),
                 );
             } else if let Some((name, reason)) = named {
                 add(
                     section.start,
                     name.into(),
                     reason,
-                    section.confidence,
+                    boundary,
                     false,
+                    true,
                 );
-            } else if index > 0 && boundary >= 0.48 {
+            } else if index > 0 && boundary >= USABLE_TIME {
                 let name = if label == "unknown" {
                     "Arrangement change".into()
                 } else {
@@ -277,6 +294,7 @@ impl PhraseMap {
                     "Measured arrangement change at the source time.",
                     boundary.min(0.7),
                     false,
+                    false,
                 );
             }
         }
@@ -287,6 +305,7 @@ impl PhraseMap {
                     "Phrase start".into(),
                     "Start of a supported phrase in the current map.",
                     phrase.confidence,
+                    false,
                     false,
                 );
             }
@@ -308,17 +327,21 @@ impl PhraseMap {
                     "Vocal evidence at the original timing.",
                     entry.confidence,
                     true,
+                    true,
                 );
             }
             last_vocal_end = Some(exit.time);
         }
+        let useful = |cue: &CueSuggestion| cue.named && cue.confidence >= USABLE_TIME;
         candidates.sort_by(|a, b| {
-            b.confidence
-                .total_cmp(&a.confidence)
+            useful(b)
+                .cmp(&useful(a))
+                .then_with(|| b.confidence.total_cmp(&a.confidence))
                 .then_with(|| b.vocal.cmp(&a.vocal))
                 .then_with(|| a.time.total_cmp(&b.time))
         });
         let mut suggestions: Vec<CueSuggestion> = Vec::new();
+        let mut unnamed = 0;
         for candidate in candidates {
             if suggestions.iter().any(|other| {
                 // Preserve distinct pickups even when they are close to a launch anchor.
@@ -330,6 +353,12 @@ impl PhraseMap {
                 (other.time - candidate.time).abs() < tolerance
             }) {
                 continue;
+            }
+            if !candidate.named {
+                if unnamed == MAX_UNNAMED {
+                    continue;
+                }
+                unnamed += 1;
             }
             suggestions.push(candidate);
             if suggestions.len() == MAX_SUGGESTIONS {
@@ -420,9 +449,8 @@ impl StoredMaps {
         self.generated
             .as_ref()
             .filter(|stored| {
-                stored.file == input.file
-                    && stored.grid == input.grid
-                    && stored.map.algorithm == algorithm
+                // The grid may be another one by now: the map comes from the sound alone.
+                stored.file == input.file && stored.map.algorithm == algorithm
             })
             .map(|stored| &stored.map)
     }
@@ -437,12 +465,11 @@ impl StoredMaps {
         let authored = self.usable_curated(input)?;
         let mut result = authored.map.clone();
         if let Some(inherited) = &authored.inherited_grid
-            && (authored.grid != input.grid || inherited.algorithm != algorithm)
+            && inherited.algorithm != algorithm
         {
             inherited.remove_from(&mut result);
         }
         if result.algorithm == IMPORT_ALGORITHM
-            && input.has_grid
             && let Some(native) = self.usable_generated(input, algorithm)
         {
             merge_native(&mut result, native);
@@ -457,9 +484,10 @@ impl StoredMaps {
         map: &PhraseMap,
     ) -> Option<InheritedGrid> {
         let mut inherited = if let Some(authored) = self.usable_curated(input) {
-            authored.inherited_grid.clone().filter(|inherited| {
-                authored.grid == input.grid && inherited.algorithm == algorithm
-            })?
+            authored
+                .inherited_grid
+                .clone()
+                .filter(|inherited| inherited.algorithm == algorithm)?
         } else {
             // On the first edit of a live estimate, mark only its untouched
             // grid landmarks as derived data. A moved or new point is authored.
@@ -505,6 +533,14 @@ impl StoredMaps {
         };
         let effective = curated.as_ref().or(generated);
         let map = json!(effective);
+        // About the map that is shown, with the bars of the sound if they are known.
+        let grid_mismatch = current.zip(effective).is_some_and(|(input, map)| {
+            let anchors: Vec<_> = map.sections.iter().filter_map(|s| s.mix_anchor).collect();
+            // The longest phrases have eight bars.
+            let phrases = generated.unwrap_or(map).phrases.iter();
+            let bar = phrases.map(|phrase| (phrase.end - phrase.start) / 8.0).max_by(f64::total_cmp);
+            mix_phrase::grid_misses(&input.grid_points, &anchors, bar)
+        });
         json!({
             "mapRevision": effective.map(|_| map_revision(&map)),
             "map": map,
@@ -515,6 +551,7 @@ impl StoredMaps {
             "stale": stale,
             "hasGrid": current.is_some_and(|input| input.has_grid),
             "fileRevision": current.map(|input| &input.file),
+            "gridMismatch": grid_mismatch,
             "gridRevision": current.map(|input| &input.grid),
         })
     }
@@ -553,6 +590,7 @@ struct Input {
     signature: FileSignature,
     grid: String,
     has_grid: bool,
+    grid_points: Vec<GridPoint>,
 }
 
 fn grid_key(track: &Value) -> Result<String> {
@@ -600,7 +638,17 @@ impl Input {
             signature,
             grid: grid_key(track)?,
             has_grid: has_grid(track),
+            grid_points: mix_phrase::grid(track, f64::MAX),
         }))
+    }
+
+    /// Checks the file and takes over the grid, which may have changed since `capture`.
+    fn refresh(&mut self, track: &Value) -> Result<()> {
+        self.verify(track, false)?;
+        self.grid = grid_key(track)?;
+        self.has_grid = has_grid(track);
+        self.grid_points = mix_phrase::grid(track, f64::MAX);
+        Ok(())
     }
 
     fn verify(&self, track: &Value, check_grid: bool) -> Result<()> {
@@ -673,15 +721,17 @@ fn merge_native(imported: &mut PhraseMap, native: &PhraseMap) {
             .sections
             .iter()
             .filter(|candidate| (candidate.start - section.start).abs() <= AGREEMENT_SECS)
-            .filter_map(|candidate| candidate.mix_anchor.map(|anchor| (candidate.start, anchor)))
-            .filter(|(_, anchor)| (section.start..section.end).contains(anchor))
+            .filter_map(|candidate| Some((candidate.start, candidate.mix_anchor?, candidate.boundary_confidence)))
+            .filter(|(_, anchor, _)| (section.start..section.end).contains(anchor))
             .min_by(|a, b| {
                 (a.0 - section.start)
                     .abs()
                     .total_cmp(&(b.0 - section.start).abs())
             });
-        if let Some((_, anchor)) = matched {
+        if let Some((_, anchor, sure)) = matched {
             section.mix_anchor = Some(anchor);
+            // How sure the label is says nothing about the time of the anchor.
+            section.boundary_confidence = section.boundary_confidence.or(sure);
             anchors += 1;
         }
     }
@@ -721,19 +771,21 @@ fn strip_unchanged_overlay(submitted: &mut PhraseMap, authored: &PhraseMap, effe
         .phrases
         .retain(|phrase| authored.phrases.contains(phrase) || !effective.phrases.contains(phrase));
     for section in &mut submitted.sections {
-        let original = authored
-            .sections
-            .iter()
-            .find(|original| original.start == section.start && original.end == section.end);
-        let visible = effective
-            .sections
-            .iter()
-            .find(|visible| visible.start == section.start && visible.end == section.end);
-        if let (Some(original), Some(visible)) = (original, visible)
-            && visible.mix_anchor != original.mix_anchor
-            && section.mix_anchor == visible.mix_anchor
-        {
-            section.mix_anchor = original.mix_anchor;
+        // A borrowed anchor tells which section this was, also after both edges moved.
+        let mut pairs = authored.sections.iter().zip(&effective.sections);
+        let same_anchor = pairs.clone().find(|(_, visible)| {
+            visible.mix_anchor.is_some() && visible.mix_anchor == section.mix_anchor
+        });
+        let before = same_anchor.or_else(|| {
+            pairs.find(|(old, _)| old.start == section.start || old.end == section.end)
+        });
+        if let Some((original, visible)) = before {
+            if section.mix_anchor == visible.mix_anchor {
+                section.mix_anchor = original.mix_anchor;
+            }
+            if section.boundary_confidence == visible.boundary_confidence {
+                section.boundary_confidence = original.boundary_confidence;
+            }
         }
     }
     if let Some(provenance) = &mut submitted.provenance {
@@ -900,10 +952,11 @@ pub(super) fn analyze(
     detector: impl FnOnce(&Path, &Value) -> Result<Value>,
 ) -> Result<Value> {
     let track_id = id(&payload["id"])?;
+    let generation = lib.analysis_generation();
     let track = existing_track(lib, track_id)?;
-    let input = Input::capture(&track)?.context("Relink the audio file before analyzing it.")?;
+    let mut input = Input::capture(&track)?.context("Relink the audio file before analyzing it.")?;
     let cached = lib.transaction(false, |db| {
-        input.verify(&require(db, Tracks, track_id)?, true)?;
+        input.refresh(&require(db, Tracks, track_id)?)?;
         let stored = StoredMaps::load(db, track_id)?;
         Ok(stored
             .usable_generated(&input, algorithm)
@@ -922,14 +975,19 @@ pub(super) fn analyze(
     );
     // Verify both the catalog data and the exact bytes after decoding. Do not
     // hold SQLite's writer lock during decoding or large-file hashing.
-    let verified = Input::capture(&existing_track(lib, track_id)?)?
+    let mut verified = Input::capture(&existing_track(lib, track_id)?)?
         .context("The audio file was removed during analysis.")?;
     ensure!(
-        input.file == verified.file && input.grid == verified.grid && input.path == verified.path,
-        "The audio file or beatgrid changed during analysis. Try again."
+        input.file == verified.file && input.path == verified.path,
+        "The audio file changed during analysis. Try again."
     );
     lib.transaction(true, |db| {
-        verified.verify(&require(db, Tracks, track_id)?, true)?;
+        // A restored library has its own maps.
+        ensure!(
+            generation == lib.analysis_generation(),
+            "The library was restored during analysis. Try again."
+        );
+        verified.refresh(&require(db, Tracks, track_id)?)?;
         let mut stored = StoredMaps::load(db, track_id)?;
         stored.store(
             db,
@@ -969,7 +1027,7 @@ pub(super) fn dispatch(
             return Ok(response);
         }
     }
-    let input = Input::capture(&track)?;
+    let mut input = Input::capture(&track)?;
     if let Some(revision) = payload
         .get("expectedFileRevision")
         .filter(|revision| !revision.is_null())
@@ -985,8 +1043,8 @@ pub(super) fn dispatch(
 
     match action {
         "getPhraseMap" | "resetPhraseMap" => lib.transaction(action == "resetPhraseMap", |db| {
-            if let Some(input) = &input {
-                input.verify(&require(db, Tracks, track_id)?, true)?;
+            if let Some(input) = &mut input {
+                input.refresh(&require(db, Tracks, track_id)?)?;
             }
             if action == "resetPhraseMap" {
                 db.execute("UPDATE phrase_maps SET curated = NULL WHERE track_id = ?", [track_id])?;
@@ -995,7 +1053,7 @@ pub(super) fn dispatch(
             Ok(StoredMaps::load(db, track_id)?.response(input.as_ref(), algorithm))
         }),
         "savePhraseMap" | "importPhraseMap" => {
-            let input = input.context("Relink the audio file before saving its phrase map.")?;
+            let mut input = input.context("Relink the audio file before saving its phrase map.")?;
             let (mut map, conflicts) = if action == "importPhraseMap" {
                 let duration = lib.transaction(false, |db| {
                     Ok(StoredMaps::load(db, track_id)?.duration(&input, &track))
@@ -1014,7 +1072,7 @@ pub(super) fn dispatch(
             }
             lib.transaction(true, |db| {
                 let current = require(db, Tracks, track_id)?;
-                input.verify(&current, true)?;
+                input.refresh(&current)?;
                 let mut stored = StoredMaps::load(db, track_id)?;
                 ensure_duration(&map, stored.duration(&input, &current))?;
                 if let Some(expected) = payload.get("expected") {
@@ -1167,7 +1225,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_audio_grid_and_algorithm_invalidate_generated_cache_but_curated_survives_grid_changes()
+    fn audio_and_algorithm_invalidate_a_generated_map_and_a_changed_grid_does_not()
     -> Result<()> {
         let (_temp, lib, id, file) = catalog()?;
         let request = json!({"id": id});
@@ -1209,23 +1267,24 @@ mod tests {
             "updateTrack",
             &json!({"id": id,"changes":{"grid":[{"time":0.2,"bpm":120.0,"beat":1}]}}),
         )?;
-        let stale = lib.dispatch("getPhraseMap", &request)?;
-        assert_eq!(stale["generated"], Value::Null);
-        assert_eq!(stale["source"], "curated");
-        assert_eq!(stale["stale"], true);
-        assert_eq!(stale["map"]["sections"][0]["mixAnchor"], Value::Null);
-        assert_eq!(stale["map"]["sections"][1]["mixAnchor"], 21.0);
-        assert_eq!(stale["map"]["phrases"], Value::Null);
-        let fresh = lib.analyze_phrase_map(&request, ALGORITHM, analyze)?;
-        assert_eq!(starts.get(), 3);
-        assert_eq!(fresh["map"]["sections"][0]["label"], "manual edit");
-        assert_eq!(fresh["map"]["sections"][0]["mixAnchor"], Value::Null);
-        assert_eq!(fresh["map"]["sections"][1]["mixAnchor"], 21.0);
-        assert_eq!(fresh["generated"]["sections"][0]["label"], "intro");
+        let kept = lib.dispatch("getPhraseMap", &request)?;
+        assert_eq!((&kept["source"], &kept["stale"]), (&json!("curated"), &json!(false)));
+        assert_eq!(kept["map"], saved["map"]);
+        assert_eq!(kept["generated"], initial["map"]);
+        lib.analyze_phrase_map(&request, ALGORITHM, analyze)?;
+        assert_eq!(starts.get(), 2);
+        // Another edit after the change keeps what the first one took from the estimate.
+        let mut again = kept["map"].clone();
+        again["sections"][0]["label"] = json!("second edit");
+        lib.dispatch("savePhraseMap", &json!({"id": id, "map": again, "expected": kept["map"]}))?;
 
         let next = lib.analyze_phrase_map(&request, "hybrid-v2", |_, _| Ok(demo("hybrid-v2")))?;
         assert_eq!(next["generated"]["algorithm"], "hybrid-v2");
         assert_eq!(next["source"], "curated");
+        // What came from another algorithm goes with it, and what the user set stays.
+        assert_eq!(next["map"]["sections"][0]["mixAnchor"], Value::Null);
+        assert_eq!(next["map"]["sections"][1]["mixAnchor"], 21.0);
+        assert_eq!(next["map"]["phrases"], Value::Null);
 
         // Same byte length and restored mtime still cannot reuse old DSP/edits.
         let old_mtime = fs::metadata(&file)?.modified()?;
@@ -1250,7 +1309,44 @@ mod tests {
             lib.analyze_phrase_map(&request, ALGORITHM, analyze)?["source"],
             "generated"
         );
-        assert_eq!(starts.get(), 4);
+        assert_eq!(starts.get(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn a_map_of_the_old_detector_is_renewed_and_a_grid_that_misses_the_anchors_is_named() -> Result<()> {
+        let (_temp, lib, id, _) = catalog()?;
+        let request = json!({"id": id});
+        const OLD: &str = "openlib-hybrid-dsp-v4";
+        lib.analyze_phrase_map(&request, OLD, |_, _| Ok(demo(OLD)))?;
+        let old = lib.dispatch("getPhraseMap", &request)?;
+        assert_eq!((&old["source"], &old["stale"]), (&json!("none"), &json!(true)));
+
+        let mut map = demo(ALGORITHM);
+        map["sections"] = (0..4)
+            .map(|index| {
+                let start = f64::from(index) * 8.0;
+                json!({"start": start, "end": start + 8.0, "label": "verse", "confidence": 0.8,
+                    "boundaryConfidence": 0.7, "mixAnchor": start})
+            })
+            .collect();
+        let renewed = lib.analyze_phrase_map(&request, ALGORITHM, |_, _| Ok(map.clone()))?;
+        assert_eq!((&renewed["source"], &renewed["stale"]), (&json!("generated"), &json!(false)));
+        assert_eq!(renewed["gridMismatch"], false, "there is no grid");
+        // Correcting the grid makes the hint go away, and the map stays.
+        for (time, mismatch) in [(0.5, true), (0.0, false)] {
+            let grid = json!([{"time": time, "bpm": 120.0, "beat": 1}]);
+            lib.dispatch("updateTrack", &json!({"id": id, "changes": {"grid": grid}}))?;
+            let result = lib.dispatch("getPhraseMap", &request)?;
+            assert_eq!((&result["gridMismatch"], &result["map"]), (&json!(mismatch), &renewed["map"]));
+        }
+        // The hint is about the map that is shown.
+        let mut own = renewed["map"].clone();
+        for section in own["sections"].as_array_mut().unwrap() {
+            section["mixAnchor"] = json!(section["start"].as_f64().unwrap() + 0.5);
+        }
+        let shown = lib.dispatch("savePhraseMap", &json!({"id": id, "map": own}))?;
+        assert_eq!(shown["gridMismatch"], true);
         Ok(())
     }
 
@@ -1378,7 +1474,7 @@ mod tests {
             .collect();
         assert_eq!(
             points,
-            [("Drop", 10.1), ("First vocal", 9.85), ("Mix out", 26.0)]
+            [("First vocal", 9.85), ("Drop", 10.1), ("Mix out", 26.0)]
         );
         Ok(())
     }
@@ -1444,16 +1540,119 @@ mod tests {
                 "id": id, "changes": {"grid": [{"time": 0.33, "bpm": 120.0, "beat": 1}]}
             }),
         )?;
-        let stale = lib.dispatch("getPhraseMap", &json!({"id":id}))?;
-        assert_eq!(stale["map"]["sections"][0]["label"], "dj intro");
-        assert_eq!(stale["map"]["sections"][0]["mixAnchor"], Value::Null);
-        assert_eq!(stale["map"]["phrases"], Value::Null);
-        assert_eq!(stale["map"]["vocalEvents"].as_array().unwrap().len(), 4);
-        assert_eq!(stale["stale"], true);
-        assert!(
-            lib.dispatch("applyPhraseCue", &json!({"id":id,"time":4.0}))
-                .is_err()
-        );
+        let kept = lib.dispatch("getPhraseMap", &json!({"id":id}))?;
+        assert_eq!(kept["map"], edited, "another grid changes nothing");
+        assert_eq!(kept["stale"], false);
+        lib.dispatch("applyPhraseCue", &json!({"id":id,"time":4.0}))?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_overlaid_anchor_brings_its_own_timing_confidence_and_leaves_with_it() -> Result<()> {
+        let (temp, lib, id, _) = catalog()?;
+        let request = json!({"id": id});
+        let mut native = demo(ALGORITHM);
+        for section in native["sections"].as_array_mut().unwrap() {
+            section["mixAnchor"] = section["start"].clone();
+            section["boundaryConfidence"] = json!(0.4);
+        }
+        lib.analyze_phrase_map(&request, ALGORITHM, |_, _| Ok(native))?;
+        let path = temp.path().join("import.json");
+        let sections = json!([
+            {"start": 0.0, "end": 15.8, "label": "intro", "confidence": 0.95},
+            {"start": 15.8, "end": 32.0, "label": "chorus", "confidence": 0.95, "boundaryConfidence": 0.7}
+        ]);
+        fs::write(&path, json!({"sections": sections, "duration": 32.0}).to_string())?;
+        let shown = lib.dispatch("importPhraseMap", &json!({"id": id, "path": path}))?["map"].clone();
+        assert_eq!(shown["sections"][0]["mixAnchor"], 0.0);
+        assert_eq!(shown["sections"][0]["boundaryConfidence"], 0.4);
+        assert_eq!(shown["sections"][1]["mixAnchor"], 16.0);
+        assert_eq!(shown["sections"][1]["boundaryConfidence"], 0.7);
+        // Also when the edit moves one edge, or both.
+        let mut edited = shown.clone();
+        edited["sections"][0]["end"] = json!(15.0);
+        edited["sections"][1]["start"] = json!(15.0);
+        edited["sections"][1]["end"] = json!(31.0);
+        lib.dispatch("savePhraseMap", &json!({"id": id, "map": edited, "expected": shown}))?;
+        let raw: String = lib.transaction(false, |db| {
+            Ok(db.query_row("SELECT curated FROM phrase_maps", [], |row| row.get(0))?)
+        })?;
+        let stored: Value = serde_json::from_str(&raw)?;
+        assert_eq!(stored["map"]["sections"][0]["mixAnchor"], Value::Null);
+        assert_eq!(stored["map"]["sections"][0]["boundaryConfidence"], Value::Null);
+        assert_eq!(stored["map"]["sections"][1]["mixAnchor"], Value::Null);
+        assert_eq!(stored["map"]["sections"][1]["boundaryConfidence"], 0.7);
+        Ok(())
+    }
+
+    #[test]
+    fn an_analysis_does_not_write_into_a_restored_library() -> Result<()> {
+        let (temp, lib, id, _) = catalog()?;
+        let request = json!({"id": id, "force": true});
+        lib.analyze_phrase_map(&request, ALGORITHM, |_, _| Ok(demo(ALGORITHM)))?;
+        let backup = temp.path().join("copy.sqlite");
+        lib.dispatch("backup", &json!({"path": backup}))?;
+        let mut other = demo(ALGORITHM);
+        other["sections"][0]["label"] = json!("verse");
+        let late = lib.analyze_phrase_map(&request, ALGORITHM, |_, _| {
+            lib.dispatch("restore", &json!({"path": backup}))?;
+            Ok(other)
+        });
+        assert!(late.is_err());
+        let map = lib.dispatch("getPhraseMap", &json!({"id": id}))?;
+        assert_eq!(map["map"]["sections"][0]["label"], "intro");
+        Ok(())
+    }
+
+    #[test]
+    fn a_grid_that_changes_during_the_analysis_does_not_fail_it() -> Result<()> {
+        let (_temp, lib, id, _) = catalog()?;
+        let grid = json!([{"time": 0.25, "bpm": 120.0, "beat": 1}]);
+        let result = lib.analyze_phrase_map(&json!({"id": id}), ALGORITHM, |_, _| {
+            lib.dispatch("updateTrack", &json!({"id": id, "changes": {"grid": grid}}))?;
+            Ok(demo(ALGORITHM))
+        })?;
+        assert_eq!((&result["source"], &result["stale"]), (&json!("generated"), &json!(false)));
+        assert_eq!(result["hasGrid"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn cue_suggestions_name_the_useful_points_first_and_trust_the_time() -> Result<()> {
+        let labels = ["intro", "intro", "verse", "chorus", "verse", "chorus", "chorus", "bridge", "outro"];
+        let map = |sure: f64, anchored: bool| {
+            let sections: Vec<_> = labels
+                .iter()
+                .enumerate()
+                .map(|(index, label)| {
+                    let start = index as f64 * 32.0;
+                    let mut section = json!({"start": start, "end": start + 32.0, "label": label,
+                        "confidence": 0.95, "boundaryConfidence": sure});
+                    if anchored {
+                        section["mixAnchor"] = json!(start);
+                    }
+                    section
+                })
+                .collect();
+            let phrases: Vec<_> = (0..18)
+                .map(|index| f64::from(index) * 16.0)
+                .map(|start| json!({"start": start, "end": start + 16.0, "confidence": 0.6}))
+                .collect();
+            PhraseMap::parse(json!({"duration": 288.0, "sections": sections, "phrases": phrases,
+                "vocalEvents": [], "algorithm": ALGORITHM}))
+        };
+        let cues = map(0.75, true)?.suggestions();
+        let names: Vec<_> = cues.iter().map(|cue| (cue.name.as_str(), cue.time)).collect();
+        assert_eq!(names[..4], [("Mix in", 0.0), ("Hook", 96.0), ("Hook", 160.0), ("Mix out", 256.0)]);
+        assert!(names[4..].iter().all(|cue| cue.0 == "Mix anchor"));
+        assert_eq!(names.len(), 4 + MAX_UNNAMED);
+        assert!(cues.iter().all(|cue| cue.confidence == 0.75));
+
+        // A sure label does not make a rough time sure, and does not come before a good time.
+        let mut rough = map(0.4, false)?;
+        assert!(rough.suggestions().iter().all(|cue| cue.name == "Phrase start" || cue.confidence == 0.4));
+        rough.sections[2].boundary_confidence = Some(0.7);
+        assert_eq!(rough.suggestions()[0].time, 64.0);
         Ok(())
     }
 

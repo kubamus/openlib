@@ -1,0 +1,10 @@
+sections.bin, the model that finds the sections of a song, was trained for OpenLib on the
+annotations and loudness curves of the Harmonix Set. The data is not part of OpenLib. It is
+distributed under the MIT License (sections-LICENSE.txt), (c) 2019 Oriol Nieto.
+
+Oriol Nieto, Matthew McCallum, Matthew E. P. Davies, Andrew Robertson, Adam Stark and Eran
+Egozy: "The Harmonix Set: Beats, Downbeats, and Functional Segment Annotations of Western
+Popular Music", ISMIR 2019.
+https://github.com/urinieto/harmonixset
+
+scripts/train-sections.py makes the file again from a checkout of the dataset.

@@ -109,7 +109,7 @@ fn screen_for_map(id: &str, track: &Value, analysis: &Value, next: Option<&str>)
     let map = &analysis["map"];
     if map.is_null() {
         screen.status = if local && analysis["stale"] == true {
-            "A saved map no longer matches the audio or beatgrid. Run local analysis or import a current map.".into()
+            "The saved map is from an older version, or the audio changed since. Analyze again or import a current map.".into()
         } else if local {
             "No analysis yet. Run the offline estimator or import a local JSON file.".into()
         } else {
@@ -145,6 +145,11 @@ fn screen_for_map(id: &str, track: &Value, analysis: &Value, next: Option<&str>)
         screen
             .status
             .push_str(&format!(" · Vocals: {}", vocal_sources.join(", ")));
+    }
+    if analysis["gridMismatch"] == true {
+        screen.status.push_str(
+            " · The saved beatgrid does not fit these sections. Check it with Prepare → Beatgrid → Analyze grid.",
+        );
     }
     if analysis["stale"] == true {
         screen

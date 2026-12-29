@@ -8,7 +8,7 @@ const VOCAL_CONFIDENCE: f64 = 0.55;
 pub(crate) const PHASE_TOLERANCE: f64 = 0.075;
 const MAX_TRACK_SECONDS: f64 = 86400.0;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct GridPoint {
     pub(crate) time: f64,
     pub(crate) bpm: f64,
@@ -52,6 +52,27 @@ fn closest_downbeat(point: GridPoint, time: f64) -> Option<f64> {
     Some(downbeat + ((time - downbeat) / bar).round() * bar)
 }
 
+/// Whether the grid's downbeats are elsewhere than most of the mix anchors. Only anchors with a
+/// known downbeat of the grid near them can tell, and a few of them prove nothing. `bar` is the
+/// length of a bar in the sound: a grid at half its tempo has every other downbeat, and is right.
+pub(crate) fn grid_misses(grid: &[GridPoint], anchors: &[f64], bar: Option<f64>) -> bool {
+    let offsets: Vec<f64> = anchors
+        .iter()
+        .filter_map(|&time| {
+            let point = tempo_at(grid, time).or_else(|| {
+                // The first marker also holds for the bar before it.
+                grid.first().copied().filter(|first| first.time - time <= 240.0 / first.bpm)
+            })?;
+            let offset = (closest_downbeat(point, time)? - time).abs();
+            let own_bar = 240.0 / point.bpm;
+            let half_time = bar.is_some_and(|bar| (1.8..=2.2).contains(&(own_bar / bar)));
+            Some(if half_time { offset.min((own_bar / 2.0 - offset).abs()) } else { offset })
+        })
+        .collect();
+    let near = offsets.iter().filter(|&&offset| offset <= PHASE_TOLERANCE).count();
+    offsets.len() >= 4 && 2 * near < offsets.len()
+}
+
 fn time_in(value: &Value, duration: f64) -> Option<f64> {
     value.as_f64().filter(|t| (0.0..=duration).contains(t))
 }
@@ -64,6 +85,7 @@ fn confidence(value: &Value) -> f64 {
 struct Boundary<'a> {
     time: f64,
     label: &'a str,
+    /// How sure the time is, not the label.
     confidence: f64,
     nomination: bool,
 }
@@ -82,7 +104,9 @@ fn boundaries(map: &Value, duration: f64, outgoing: bool) -> Vec<Boundary<'_>> {
         result.push(Boundary {
             time: anchor.unwrap_or(start),
             label,
-            confidence: confidence(&section["confidence"]),
+            confidence: section["boundaryConfidence"]
+                .as_f64()
+                .map_or_else(|| confidence(&section["confidence"]), |sure| sure.clamp(0.0, 1.0)),
             nomination: anchor.is_some(),
         });
     }
@@ -445,6 +469,56 @@ mod tests {
         assert_eq!(plan["overlapSeconds"], 8.0);
         assert_eq!(plan["vocalOverlap"]["risk"], "likely");
         assert_eq!(plan["vocalOverlap"]["seconds"], 2.0);
+    }
+
+    #[test]
+    fn timing_follows_the_boundary_confidence_and_not_the_label() {
+        let track = track("a", 120.0, Some(0.0));
+        let known = |label: f64, boundary: Value| {
+            let mut reply = map("outro", 40.04, label, (41.0, 44.0));
+            reply["map"]["sections"][0]["boundaryConfidence"] = boundary;
+            let side = PlanSide::new(&track, &reply).unwrap();
+            let endpoint = side.endpoint(&Value::Null, true).unwrap();
+            (endpoint.downbeat_known, endpoint.confidence)
+        };
+        assert_eq!(known(0.95, json!(0.4)), (false, 0.4));
+        assert_eq!(known(0.3, json!(0.8)), (true, 0.8));
+        // Imported and older maps have one confidence for both.
+        assert_eq!(known(0.9, Value::Null), (true, 0.9));
+    }
+
+    #[test]
+    fn a_grid_that_misses_most_anchors_is_noticed() {
+        let steady = grid(&track("a", 120.0, Some(0.0)), 100.0);
+        let misses = |grid: &[GridPoint], anchors: &[f64]| grid_misses(grid, anchors, Some(2.0));
+        assert!(!misses(&steady, &[2.0, 10.05, 18.0, 26.0]));
+        assert!(!misses(&steady, &[2.0, 10.0, 19.0, 27.0]));
+        assert!(misses(&steady, &[2.0, 11.0, 19.0, 27.0]));
+        assert!(!misses(&steady, &[3.0, 11.0, 19.0]), "too few to tell");
+        assert!(!misses(&[], &[3.0, 11.0, 19.0, 27.0]), "no grid to blame");
+    }
+
+    #[test]
+    fn only_anchors_with_a_known_downbeat_can_blame_the_grid() {
+        let grid = |markers: Value| grid(&json!({"grid": markers}), 100.0);
+        let estimated = grid(json!([
+            {"time": 0.0, "bpm": 120.0, "beat": 1},
+            {"time": 16.0, "bpm": 120.0, "beat": 1, "phaseSource": "estimated"}
+        ]));
+        assert!(!grid_misses(&estimated, &[9.0, 24.0, 40.0, 56.0, 72.0], None));
+        let late = grid(json!([{"time": 61.0, "bpm": 120.0, "beat": 1}]));
+        assert!(!grid_misses(&late, &[8.0, 24.0, 40.0, 56.0, 61.0], None));
+        assert!(grid_misses(&late, &[60.0, 66.0, 72.0, 80.0], None), "one bar before still counts");
+    }
+
+    #[test]
+    fn a_grid_in_half_or_double_time_fits() {
+        let anchors = [2.0, 10.0, 18.0, 26.0, 34.0];
+        let at = |bpm: f64| grid(&track("a", bpm, Some(0.0)), 100.0);
+        assert!(!grid_misses(&at(60.0), &anchors, Some(2.0)));
+        assert!(!grid_misses(&at(240.0), &anchors, Some(2.0)));
+        assert!(grid_misses(&at(60.0), &anchors, Some(4.0)), "really on the third beat");
+        assert!(grid_misses(&at(60.0), &anchors.map(|time| time + 1.0), Some(2.0)));
     }
 
     #[test]

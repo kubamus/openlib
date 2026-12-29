@@ -27,7 +27,8 @@ type Tracker = BeatThis<<RtenRuntime as Runtime>::Model>;
 // Reuse the active model between tracks and serialize the CPU-intensive inference.
 static TRACKER: Mutex<Option<(Mode, Tracker)>> = Mutex::new(None);
 
-pub(super) fn detect(path: &Path, mode: Mode) -> Result<BeatEvents> {
+/// `limit` in seconds stops the listening there. Without one, a file of over two hours is an error.
+pub(super) fn detect(path: &Path, mode: Mode, limit: Option<u32>) -> Result<BeatEvents> {
     let mut cached = TRACKER
         .lock()
         .map_err(|_| anyhow::anyhow!("The Beat This! analysis worker stopped."))?;
@@ -49,7 +50,7 @@ pub(super) fn detect(path: &Path, mode: Mode) -> Result<BeatEvents> {
     }
 
     let (_, tracker) = cached.as_mut().expect("loaded beat tracker");
-    let analysis = match analyze_file(tracker, path) {
+    let analysis = match analyze_file(tracker, path, limit) {
         Err(error)
             if matches!(
                 error.downcast_ref::<DecodeError>(),
@@ -58,9 +59,10 @@ pub(super) fn detect(path: &Path, mode: Mode) -> Result<BeatEvents> {
         {
             let temporary = tempfile::tempdir()?;
             let wave = temporary.path().join("converted.wav");
-            compatibility::convert(path, &wave, MAX_ANALYSIS_SECONDS + 1, compatibility::NARROW)
+            let seconds = limit.unwrap_or(MAX_ANALYSIS_SECONDS + 1);
+            compatibility::convert(path, &wave, seconds, compatibility::NARROW)
                 .context("Could not decode audio for Beat This! analysis.")?;
-            analyze_file(tracker, &wave)?
+            analyze_file(tracker, &wave, limit)?
         }
         result => result?,
     };
@@ -84,7 +86,33 @@ fn model_directory() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/models/beat-this")
 }
 
-fn analyze_file(tracker: &mut Tracker, path: &Path) -> Result<BeatAnalysis> {
+fn analyze_file(tracker: &mut Tracker, path: &Path, limit: Option<u32>) -> Result<BeatAnalysis> {
+    let mut available_tracker = Some(tracker);
+    let mut stream = None;
+    feed(path, limit, |rate, mono| {
+        let pending = match &mut stream {
+            Some(pending) => pending,
+            slot @ None => slot.insert(
+                available_tracker
+                    .take()
+                    .expect("first decoded packet")
+                    .stream(rate)?,
+            ),
+        };
+        pending.push(mono)?;
+        Ok(())
+    })?;
+    stream
+        .context("The track contains no decodable audio.")?
+        .finish()
+}
+
+/// Decodes the file in pieces, up to `limit` seconds, and passes on their rate and mono samples.
+fn feed(
+    path: &Path,
+    limit: Option<u32>,
+    mut push: impl FnMut(u32, &[f32]) -> Result<()>,
+) -> Result<()> {
     let mut container = open_audio_container(path)?;
     let track = container
         .default_track(TrackType::Audio)
@@ -99,8 +127,6 @@ fn analyze_file(tracker: &mut Tracker, path: &Path) -> Result<BeatAnalysis> {
         symphonia::default::get_codecs().make_audio_decoder(parameters, &Default::default())?;
     let mut interleaved = Vec::<f32>::new();
     let mut mono = Vec::<f32>::new();
-    let mut available_tracker = Some(tracker);
-    let mut stream = None;
     let mut sample_rate = 0;
     let mut frames = 0u64;
     while let Some(packet) = container.next_packet()? {
@@ -123,23 +149,16 @@ fn analyze_file(tracker: &mut Tracker, path: &Path) -> Result<BeatAnalysis> {
             "The audio sample rate changed during decoding."
         );
         sample_rate = rate;
-        frames += audio.frames() as u64;
+        let wanted = limit.map_or(u64::MAX, |limit| u64::from(rate) * u64::from(limit) - frames);
+        let used = wanted.min(audio.frames() as u64);
+        frames += used;
         ensure!(
             frames <= u64::from(rate) * u64::from(MAX_ANALYSIS_SECONDS),
             "The audio is longer than two hours."
         );
-        let pending = match &mut stream {
-            Some(pending) => pending,
-            slot @ None => slot.insert(
-                available_tracker
-                    .take()
-                    .expect("first decoded packet")
-                    .stream(rate)?,
-            ),
-        };
         audio.copy_to_vec_interleaved(&mut interleaved);
         mono.clear();
-        mono.extend(interleaved.chunks_exact(channels).map(|samples| {
+        mono.extend(interleaved.chunks_exact(channels).take(used as usize).map(|samples| {
             let average = samples.iter().sum::<f32>() / channels as f32;
             if average.is_finite() {
                 average.clamp(-1.0, 1.0)
@@ -147,9 +166,35 @@ fn analyze_file(tracker: &mut Tracker, path: &Path) -> Result<BeatAnalysis> {
                 0.0
             }
         }));
-        pending.push(&mono)?;
+        push(rate, &mono)?;
+        if used == wanted {
+            break;
+        }
     }
-    stream
-        .context("The track contains no decodable audio.")?
-        .finish()
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::write_test_wave;
+
+    #[test]
+    fn a_limit_ends_the_listening_and_long_files_need_one() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("Long.wav");
+        let rate = 1_000;
+        write_test_wave(&path, rate, 1, &vec![0; (MAX_ANALYSIS_SECONDS + 60) as usize * 1_000])?;
+        let heard = |limit| {
+            let mut samples = 0;
+            feed(&path, limit, |_, mono| {
+                samples += mono.len();
+                Ok(())
+            })?;
+            Ok::<_, anyhow::Error>(samples)
+        };
+        assert_eq!(heard(Some(900))?, 900_000);
+        assert!(heard(None).is_err());
+        Ok(())
+    }
 }

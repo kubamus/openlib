@@ -1,3 +1,4 @@
+mod beat_events;
 mod beat_fit;
 mod beat_model;
 mod beat_refine;
@@ -9,6 +10,7 @@ mod key_analysis;
 mod myna_key;
 pub(crate) mod phrases;
 mod region;
+mod section_model;
 mod spectrogram;
 #[cfg(target_os = "macos")]
 mod thumbnail;
@@ -17,7 +19,7 @@ pub(crate) mod vibe;
 pub use detail::DetailWave;
 pub use region::{Region, read_region};
 
-use crate::library::{BeatCacheKey, FileSignature, Library, signature_from_metadata};
+use crate::library::{FileSignature, Library, signature_from_metadata};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use lofty::{
@@ -46,8 +48,10 @@ use symphonia::core::{
 use tempfile::NamedTempFile;
 
 const RATE: f64 = 11025.0;
+const SECTION_RATE: u32 = 20_000;
 const RESOLUTION: u32 = 100;
 const MAX_ANALYSIS_SECONDS: u32 = 7200;
+const PHRASE_SECONDS: u32 = 15 * 60;
 const KEY_SAMPLE_SECONDS: u32 = 1800;
 const FAST_KEY_SAMPLE_SECONDS: u32 = 300;
 const TEMPO_SAMPLE_SECONDS: u32 = 60;
@@ -313,6 +317,8 @@ enum DecodePurpose {
     Verify,
     Fingerprint,
     Phrase,
+    /// Up to the treble, which the section model listens to as well.
+    Sections,
     Key,
     Analyze { sample_seconds: u32 },
     Detail,
@@ -326,7 +332,7 @@ impl DecodePurpose {
         match self {
             Self::Verify | Self::Detail | Self::Energy | Self::Vibe { .. } => 0,
             Self::Fingerprint => KEY_SAMPLE_SECONDS,
-            Self::Phrase => 15 * 60,
+            Self::Phrase | Self::Sections => PHRASE_SECONDS,
             Self::Key => FAST_KEY_SAMPLE_SECONDS,
             Self::Analyze { sample_seconds } => sample_seconds,
         }
@@ -376,9 +382,10 @@ fn decode_while(
                 DecodePurpose::Key => purpose.sample_seconds(),
                 _ => MAX_ANALYSIS_SECONDS,
             };
-            // Energy needs both channels and the treble that the other analyses do without.
+            // Energy needs both channels, and sections and energy the treble that the other analyses
+            // do without.
             let format = match purpose {
-                DecodePurpose::Energy => compatibility::WIDE,
+                DecodePurpose::Energy | DecodePurpose::Sections => compatibility::WIDE,
                 DecodePurpose::Vibe { .. } => ["1", "48000"],
                 _ => compatibility::NARROW,
             };
@@ -475,6 +482,8 @@ fn decode_native(
     let mut step = 1usize;
     let mut frame_limit = 0usize;
     let mut sample_limit = 0usize;
+    // The samples of a group that the last packet left unfinished.
+    let mut group = (0.0f32, 0usize);
     loop {
         let packet = match container.next_packet() {
             Ok(Some(packet)) => packet,
@@ -516,9 +525,11 @@ fn decode_native(
         let result = decoded.get_or_insert_with(|| {
             source_rate = rate;
             // Drone-v2 applies its own anti-aliasing filter before resampling.
-            if !matches!(purpose, DecodePurpose::Key) {
-                step = (f64::from(rate) / RATE).round().max(1.0) as usize;
-            }
+            step = match purpose {
+                DecodePurpose::Key => 1,
+                DecodePurpose::Sections => (rate / SECTION_RATE).max(1) as usize,
+                _ => (f64::from(rate) / RATE).round().max(1.0) as usize,
+            };
             frame_limit = (rate as usize).saturating_mul(MAX_ANALYSIS_SECONDS as usize);
             let rate = f64::from(rate) / step as f64;
             sample_limit = (rate * f64::from(purpose.sample_seconds())).round() as usize;
@@ -555,6 +566,19 @@ fn decode_native(
             audio.copy_to_vec_interleaved(&mut interleaved);
             for frame in interleaved[..frames * channels].chunks_exact(channels) {
                 detail.push(mono(frame));
+            }
+        } else if matches!(purpose, DecodePurpose::Sections) {
+            if result.samples.len() < sample_limit {
+                audio.copy_to_vec_interleaved(&mut interleaved);
+                for frame in interleaved[..frames * channels].chunks_exact(channels) {
+                    group = (group.0 + mono(frame), group.1 + 1);
+                    // The mean of a group filters out most of what the lower rate cannot hold.
+                    if group.1 == step {
+                        result.samples.push(group.0 / step as f32);
+                        group = (0.0, 0);
+                    }
+                }
+                result.samples.truncate(sample_limit);
             }
         } else if start < frames && (result.waveform.is_some() || result.samples.len() < sample_limit) {
             audio.copy_to_vec_interleaved(&mut interleaved);
@@ -813,32 +837,24 @@ fn analyze(lib: &Library, payload: &Value) -> Result<Value> {
         } else {
             beat_model::Mode::Full
         };
-        // Include both the model checkpoint and the streaming frontend revision.
-        let detector = match mode {
-            beat_model::Mode::Full => "beat-this-final0-rten-1.1.0-v1",
-            beat_model::Mode::Small => "beat-this-small1-rten-1.1.0-v1",
-        };
-        let cache_key = BeatCacheKey {
+        let source = beat_events::Source {
             track_id: id,
             path: location,
             signature: signature.expect("analyzable file has a signature"),
             generation,
-            detector,
         };
         let fitted = (|| {
-            let (beats, downbeats, duration) = if let Some(cached) = lib.load_beat_events(&cache_key)? {
+            let events = if let Some(cached) = source.cached(lib, mode)? {
                 used_cached_beats = true;
-                (cached.beats, cached.downbeats, cached.duration)
+                cached
             } else {
                 ensure!(!refit_only, "Saved beat detections are unavailable for this file. Use Analyze grid again.");
                 let duration = audio.as_ref().map(|audio| audio.duration)
                     .filter(|duration| *duration > 0.0)
                     .context("Analyze the file to determine its duration before refitting.")?;
-                let events = beat_model::detect(path, mode)?;
-                lib.store_beat_events(&cache_key, duration, &events.beats, &events.downbeats)?;
-                (events.beats, events.downbeats, duration)
+                source.detect(lib, mode, duration, beat_model::detect)?
             };
-            beat_fit::fit_mode(&beats, &downbeats, duration, fit_mode)
+            beat_fit::fit_mode(&events.beats, &events.downbeats, events.duration, fit_mode)
                 .context("Beat This! found too little consistent rhythm to build a grid.")
         })();
         match fitted {
@@ -1511,9 +1527,59 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
     }
 }
 
+/// Writes 16-bit samples, interleaved if there are several channels.
+#[cfg(test)]
+fn write_test_wave(path: &Path, rate: u32, channels: u16, samples: &[i16]) -> Result<()> {
+    let bytes = (samples.len() * 2) as u32;
+    let mut data = b"RIFF".to_vec();
+    data.extend((bytes + 36).to_le_bytes());
+    data.extend(b"WAVEfmt ");
+    data.extend(16u32.to_le_bytes());
+    data.extend([1, 0]);
+    data.extend(channels.to_le_bytes());
+    data.extend(rate.to_le_bytes());
+    data.extend((rate * u32::from(channels) * 2).to_le_bytes());
+    data.extend((channels * 2).to_le_bytes());
+    data.extend([16, 0]);
+    data.extend(b"data");
+    data.extend(bytes.to_le_bytes());
+    data.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
+    fs::write(path, data)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sections_average_groups_of_samples_across_packets() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("Odd.wav");
+        // Five samples in a group, which no packet of a power of two holds evenly.
+        let rate = 101_003;
+        let frames: Vec<[i16; 2]> = (0..rate as i64 / 2)
+            .map(|index| [(index * 7919 % 20_011) as i16 - 9_000, (index * 104_729 % 9_973) as i16])
+            .collect();
+        write_test_wave(&path, rate, 2, frames.as_flattened())?;
+        let audio = decode_native(&path, DecodePurpose::Sections, &|| true)?;
+        assert!((audio.rate - 20_200.6).abs() < 1e-9);
+        assert!((audio.duration - frames.len() as f64 / f64::from(rate)).abs() < 1e-9);
+        let expected: Vec<f32> = frames
+            .as_chunks::<5>()
+            .0
+            .iter()
+            .map(|group| {
+                let sum: f32 = group.as_flattened().iter().map(|&sample| f32::from(sample)).sum();
+                sum / 32_768.0 / 10.0
+            })
+            .collect();
+        assert_eq!(audio.samples.len(), expected.len());
+        for (sample, expected) in audio.samples.iter().zip(expected) {
+            assert!((sample - expected).abs() < 1e-5);
+        }
+        Ok(())
+    }
 
     #[test]
     fn reads_source_bit_depth_and_rate_from_a_24_bit_wave() -> Result<()> {
@@ -1643,7 +1709,7 @@ mod tests {
         let state = lib.dispatch("state", &json!({}))?;
         let id = state["tracks"][0]["id"].as_str().unwrap();
         let path = state["tracks"][0]["path"].as_str().unwrap();
-        let key = BeatCacheKey {
+        let key = crate::library::BeatCacheKey {
             track_id: id,
             path,
             signature: media_file_signature(Path::new(path)).unwrap(),

@@ -396,7 +396,8 @@ impl Room {
     /// leave first.
     fn fitting(&self, room: f32, active: impl Fn(Pin) -> bool) -> Vec<Pin> {
         let mut pins = self.pins.clone();
-        while pins.iter().map(|pin| pin.widths().0 + GAP).sum::<f32>() > room {
+        // While the window opens there can be less than no room.
+        while !pins.is_empty() && pins.iter().map(|pin| pin.widths().0 + GAP).sum::<f32>() > room {
             let last = pins.iter().rposition(|&pin| !active(pin)).unwrap_or(pins.len() - 1);
             pins.remove(last);
         }
@@ -857,6 +858,13 @@ mod tests {
         assert_eq!(widths.map(|width| shown(width, false)), [2, 2, 3, 6, 7]);
         assert_eq!(widths.map(|width| shown(width, true)), [1, 1, 2, 5, 7]);
         assert_eq!([688.0, 888.0, 1388.0].map(|width| shown(width, false)), [3, 3, 7]);
+    }
+
+    #[test]
+    fn a_window_that_only_just_opens_has_no_room_and_no_filters() {
+        for width in [0.0, 100.0, 300.0] {
+            assert!(ids(&default_room(width, true).layout(|_| true, None)).is_empty());
+        }
     }
 
     #[test]

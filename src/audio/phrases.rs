@@ -1,245 +1,275 @@
-use std::path::Path;
+use std::{path::Path, sync::LazyLock};
 
 use anyhow::{Result, ensure};
-use rustfft::num_complex::Complex32;
 use serde_json::{Value, json};
 
-use super::{DecodePurpose, decode, number};
+use super::{
+    DecodePurpose, PHRASE_SECONDS,
+    beat_events::Source,
+    beat_model::{self, BeatEvents, Mode},
+    decode,
+    section_model::{self, Model, Section},
+};
+use crate::library::Library;
 
-const FFT: usize = 2048;
-const HOP: f64 = 0.125;
-const MIN_SECTION: f64 = 2.0;
-const MIN_EDGE: f64 = 1.0;
-const BANDS: usize = 5;
-const PITCH_CLASSES: usize = 12;
-pub(crate) const ALGORITHM: &str = "openlib-hybrid-dsp-v4";
+pub(crate) const ALGORITHM: &str = "openlib-sections-v5";
 
-#[derive(Clone, Copy, Default)]
-struct Frame {
-    power: f32,
-    bands: [f32; BANDS],
-    chroma: [f32; PITCH_CLASSES],
+/// Shorter recordings have no sections to speak of.
+const MIN_SECONDS: f64 = 20.0;
+/// In dB. A track that stays below it for nine tenths of the time counts as silent.
+const SILENCE: f32 = -65.0;
+/// What stands in for bars where no reliable beat was found.
+const RASTER_SECONDS: f64 = 2.0;
+const RASTER_CONFIDENCE: f64 = 0.4;
+/// How far a downbeat may be from the start of the file to be there.
+const START_TOLERANCE: f64 = 0.075;
+const PHRASE_BARS: usize = 8;
+
+static MODEL: LazyLock<Model> = LazyLock::new(|| {
+    Model::parse(include_bytes!("../../assets/models/sections.bin"))
+        .expect("the bundled section model is valid")
+});
+
+/// The beats and downbeats of a track in seconds.
+struct Beats {
+    beats: Vec<f64>,
+    downbeats: Vec<f64>,
 }
 
-#[derive(Clone, Copy)]
-struct Boundary {
-    time: f64,
-    acoustic: f32,
-    anchor: Option<f64>,
-    drop_confidence: Option<f32>,
+/// The bars of a track, with its end after the last one.
+struct Bars {
+    times: Vec<f64>,
+    /// The usual length of a beat.
+    beat: f64,
+    /// Whether there is a real downbeat where the track starts.
+    starts_on_downbeat: bool,
+    /// False for the even raster that stands in for bars.
+    reliable: bool,
 }
 
-#[derive(Clone, Copy)]
-struct GridPoint {
-    time: f64,
-    period: f64,
-    beat: Option<f64>,
-}
-
-fn grid_points(track: &Value) -> Vec<GridPoint> {
-    let mut grid: Vec<_> = track["grid"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|row| {
-            let time = number(&row["time"])?;
-            let bpm = number(&row["bpm"]).or_else(|| number(&track["bpm"]))?;
-            if !(35.0..=300.0).contains(&bpm) || time < 0.0 {
-                return None;
-            }
-            let beat = number(&row["beat"])
-                .filter(|n| *n >= 1.0 && n.fract() == 0.0 && row["phaseSource"] != "estimated");
-            Some(GridPoint {
-                time,
-                period: 60.0 / bpm,
-                beat,
-            })
-        })
-        .collect();
-    grid.sort_by(|a, b| a.time.total_cmp(&b.time));
-    grid.dedup_by(|a, b| a.time == b.time);
-    grid
-}
-
-fn first_downbeat(point: &GridPoint) -> Option<f64> {
-    Some(point.time + (1.0 - point.beat?).rem_euclid(4.0) * point.period)
-}
-
-fn nearby_downbeat(grid: &[GridPoint], time: f64) -> Option<f64> {
-    let index = grid.partition_point(|entry| entry.time <= time);
-    [index.checked_sub(1), Some(index)]
-        .into_iter()
-        .flatten()
-        .filter_map(|index| {
-            let point = grid.get(index)?;
-            let first = first_downbeat(point)?;
-            let bar = point.period * 4.0;
-            let candidate = first + ((time - first) / bar).round().max(0.0) * bar;
-            (grid.get(index + 1).is_none_or(|next| candidate < next.time)
-                && (candidate - time).abs() <= 0.16)
-                .then_some(candidate)
-        })
-        .min_by(|a, b| (a - time).abs().total_cmp(&(b - time).abs()))
-}
-
-fn frames(audio: &[f32], rate: f64) -> Vec<Frame> {
-    let step = (rate * HOP).round().max(1.0) as usize;
-    let fft = openlib_dsp::forward_fft(FFT);
-    let mut scratch = vec![Complex32::default(); fft.get_inplace_scratch_len()];
-    let mut spectrum = vec![Complex32::default(); FFT];
-    let hann: Vec<_> = (0..FFT)
-        .map(|index| 0.5 - 0.5 * (std::f32::consts::TAU * index as f32 / FFT as f32).cos())
-        .collect();
-    let bins: Vec<_> = (1..FFT / 2)
-        .map(|index| {
-            [140.0, 400.0, 1200.0, 3200.0]
-                .partition_point(|hz| index as f64 * rate / FFT as f64 >= *hz)
-        })
-        .collect();
-    audio
-        .chunks(step)
-        .enumerate()
-        .map(|(index, samples)| {
-            let start = index * step;
-            let fft_start = (start + samples.len() / 2) as isize - (FFT / 2) as isize;
-            let mut frame = Frame {
-                power: samples.iter().map(|sample| sample * sample).sum::<f32>()
-                    / samples.len() as f32,
-                ..Frame::default()
+impl Bars {
+    fn new(found: &Beats, duration: f64) -> Self {
+        let mut downbeats = found.downbeats.clone();
+        downbeats.retain(|time| (0.0..duration).contains(time));
+        if !steady(&downbeats, duration) {
+            downbeats = whole_bars(&downbeats, duration);
+        }
+        if downbeats.is_empty() {
+            let count = (duration / RASTER_SECONDS).ceil() as usize;
+            let raster: Vec<_> = (0..count).map(|step| step as f64 * RASTER_SECONDS).collect();
+            return Self {
+                times: section_model::bars(&raster, duration),
+                beat: 0.5,
+                starts_on_downbeat: false,
+                reliable: false,
             };
-            for (index, item) in spectrum.iter_mut().enumerate() {
-                let sample = audio
-                    .get((fft_start + index as isize) as usize)
-                    .copied()
-                    .unwrap_or(0.0);
-                *item = Complex32::new(sample * hann[index], 0.0);
+        }
+        Self {
+            times: section_model::bars(&downbeats, duration),
+            beat: section_model::median(gaps(&found.beats)).unwrap_or(0.5),
+            starts_on_downbeat: downbeats[0] <= START_TOLERANCE,
+            reliable: true,
+        }
+    }
+}
+
+fn gaps(times: &[f64]) -> Vec<f64> {
+    times.windows(2).map(|pair| pair[1] - pair[0]).collect()
+}
+
+/// Whether the downbeats are regular enough, and heard in enough of the track, to count bars.
+fn steady(downbeats: &[f64], duration: f64) -> bool {
+    if downbeats.len() < 16 {
+        return false;
+    }
+    let lengths = gaps(downbeats);
+    let Some(bar) = section_model::median(lengths.clone()) else {
+        return false;
+    };
+    let deviation = section_model::median(lengths.iter().map(|gap| (gap - bar).abs()).collect());
+    // Two missed downbeats in a row are not yet a passage without a beat.
+    let covered: f64 = lengths.iter().filter(|&&gap| gap < 3.5 * bar).sum();
+    deviation.is_some_and(|deviation| deviation <= 0.08 * bar) && 2.0 * covered >= duration
+}
+
+/// Leaves out the downbeats that the detector heard within bars, as it does in some songs with an
+/// otherwise even beat: those with no other one a bar away, and those too soon after the last.
+/// Empty if single bars of one length do not add up to two thirds of the track, which downbeats at
+/// random do not come near.
+fn whole_bars(downbeats: &[f64], duration: f64) -> Vec<f64> {
+    // Extra downbeats make many short gaps, but these take little time. This is the gap in the
+    // middle of the song's time.
+    let mut lengths = gaps(downbeats);
+    lengths.sort_by(f64::total_cmp);
+    let half = lengths.iter().sum::<f64>() / 2.0;
+    let mut passed = 0.0;
+    let middle = lengths.iter().find(|&&gap| {
+        passed += gap;
+        passed >= half
+    });
+    let Some(&bar) = middle else {
+        return Vec::new();
+    };
+    let near = |length: f64| (length - bar).abs() <= 0.08 * bar;
+    let mut kept: Vec<f64> = Vec::new();
+    for &time in downbeats {
+        let paired = downbeats.iter().any(|other| near((other - time).abs()));
+        if paired && kept.last().is_none_or(|last| time - last >= 0.75 * bar) {
+            kept.push(time);
+        }
+    }
+    let regular: f64 = gaps(&kept).into_iter().filter(|&gap| near(gap)).sum();
+    if steady(&kept, duration) && 3.0 * regular >= 2.0 * duration { kept } else { Vec::new() }
+}
+
+/// The confidence of a section start. It fits how often such starts were right in songs that the
+/// networks had not seen.
+fn start_confidence(section: &Section) -> f64 {
+    0.36 + 0.5 * f64::from(section_model::sigmoid(section.start_score))
+}
+
+/// Phrases of eight bars from each section start. A rest of at least four bars gives one of four,
+/// and what is left after that stays open. No phrase goes on into the next section.
+fn phrases(sections: &[Section], bars: &[f64]) -> Vec<Value> {
+    // The file often ends within a bar.
+    let count = bars.len() - 1;
+    let whole = section_model::median(gaps(bars))
+        .is_some_and(|bar| bars[count] - bars[count - 1] >= 0.9 * bar);
+    let last = if whole { count } else { count - 1 };
+    let mut result = Vec::new();
+    for section in sections {
+        let end = section.end.min(last);
+        let mut first = section.first;
+        let mut confidence = start_confidence(section);
+        while first + PHRASE_BARS / 2 <= end {
+            let length = if first + PHRASE_BARS <= end { PHRASE_BARS } else { PHRASE_BARS / 2 };
+            result.push(json!({
+                "start": bars[first], "end": bars[first + length], "confidence": confidence,
+            }));
+            if length < PHRASE_BARS {
+                break;
             }
-            fft.process_with_scratch(&mut spectrum, &mut scratch);
-            for (&part, bin) in bins.iter().zip(&spectrum[1..FFT / 2]) {
-                frame.bands[part] += bin.norm_sqr() / (FFT * FFT) as f32;
-            }
-            frame.chroma = pitch_classes(&spectrum, rate);
-            frame
-        })
-        .collect()
-}
-
-fn pitch_classes(spectrum: &[Complex32], rate: f64) -> [f32; PITCH_CLASSES] {
-    let hz_per_bin = rate / FFT as f64;
-    let low = (150.0 / hz_per_bin).ceil() as usize;
-    let high = ((2_400.0 / hz_per_bin).floor() as usize).min(FFT / 2 - 1);
-    let mut chroma = [0.0; PITCH_CLASSES];
-    if low > high {
-        return chroma;
-    }
-    let power = |index: usize| spectrum[index].norm_sqr();
-    let strongest = (low..=high).map(power).fold(0.0, f32::max);
-    if strongest < 1e-8 {
-        return chroma;
-    }
-    for index in low..=high {
-        let (left, center, right) = (power(index - 1), power(index), power(index + 1));
-        if center < strongest * 0.025 || center <= left || center <= right {
-            continue;
+            first += length;
+            confidence = 0.6;
         }
-        let offset = 0.5 * (left - right) / (left - 2.0 * center + right);
-        let frequency = (index as f64 + f64::from(offset)) * hz_per_bin;
-        let note = 69.0 + 12.0 * (frequency / 440.0).log2();
-        let pitch = (note.round() as i32).rem_euclid(PITCH_CLASSES as i32) as usize;
-        chroma[pitch] += center / (FFT * FFT) as f32;
-    }
-    chroma
-}
-
-fn mean(frames: &[Frame]) -> Frame {
-    mean_with_cap(frames, f32::INFINITY)
-}
-
-fn typical_mean(frames: &[Frame]) -> Frame {
-    let cap = 1.4 * quantile(frames.iter().map(|frame| frame.power).collect(), 0.65);
-    mean_with_cap(frames, cap.max(1e-10))
-}
-
-fn mean_with_cap(frames: &[Frame], cap: f32) -> Frame {
-    if frames.is_empty() {
-        return Frame::default();
-    }
-    let mut result = Frame::default();
-    for frame in frames {
-        let weight = if frame.power > cap {
-            (cap / frame.power).powi(2)
-        } else {
-            1.0
-        };
-        result.power += weight * frame.power;
-        for (sum, &band) in result.bands.iter_mut().zip(&frame.bands) {
-            *sum += weight * band;
-        }
-        for (sum, &pitch) in result.chroma.iter_mut().zip(&frame.chroma) {
-            *sum += weight * pitch;
-        }
-    }
-    result.power /= frames.len() as f32;
-    for band in &mut result.bands {
-        *band /= frames.len() as f32;
-    }
-    for pitch in &mut result.chroma {
-        *pitch /= frames.len() as f32;
     }
     result
 }
 
+/// The label with its confidence. The model knows no drops, and calls them bridges when they do
+/// not sound like a chorus.
+fn label(section: &Section, start: f64, drops: &[Drop], beat: f64) -> (&'static str, f32) {
+    drops
+        .iter()
+        .filter(|drop| section.label == "bridge" && (drop.time - start).abs() <= beat)
+        .map(|drop| ("drop", drop.confidence))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap_or((section.label, section.label_probability))
+}
+
+/// `beats` is only asked when there is something to analyze.
+fn detect(
+    samples: &[f32],
+    rate: f64,
+    duration: f64,
+    beats: impl FnOnce() -> Result<Beats>,
+) -> Result<Value> {
+    let map = |sections: Vec<Value>, phrases: Vec<Value>| {
+        // A mono mix cannot tell voices from instruments, so vocals need another source.
+        json!({"duration": duration, "sections": sections, "phrases": phrases,
+            "vocalEvents": [], "algorithm": ALGORITHM})
+    };
+    let unknown = |start: f64| {
+        json!({"start": start, "end": duration, "label": "unknown", "confidence": 0.0,
+            "boundaryConfidence": 0.0})
+    };
+    let analyzed = (samples.len() as f64 / rate).min(duration);
+    let analyzed = if duration - analyzed < 0.125 { duration } else { analyzed };
+    if analyzed < MIN_SECONDS {
+        return Ok(map(vec![unknown(0.0)], Vec::new()));
+    }
+    let curve = section_model::loudness_curve(samples, rate);
+    if section_model::typical_level(&curve, 0) < SILENCE {
+        return Ok(map(vec![unknown(0.0)], Vec::new()));
+    }
+    let heard = (curve.len() / section_model::BANDS) as f64 / section_model::CURVE_RATE;
+    let bars = Bars::new(&beats()?, heard);
+    let found = MODEL.sections(&curve, &bars.times);
+    let drops = drop_boundaries(samples, rate, bars.beat, loud_power(samples, rate));
+    let mut sections: Vec<_> = found
+        .iter()
+        .enumerate()
+        .map(|(index, section)| {
+            let start = if index == 0 { 0.0 } else { bars.times[section.first] };
+            let end = found.get(index + 1).map_or(analyzed, |next| bars.times[next.first]);
+            let (label, confidence) = label(section, start, &drops, bars.beat);
+            let boundary = start_confidence(section);
+            let mut result = json!({
+                "start": start, "end": end, "label": label,
+                "confidence": confidence.clamp(0.0, 1.0),
+                "boundaryConfidence":
+                    if bars.reliable { boundary } else { boundary.min(RASTER_CONFIDENCE) },
+            });
+            if bars.reliable && (index > 0 || bars.starts_on_downbeat) {
+                result["mixAnchor"] = json!(start);
+            }
+            result
+        })
+        .collect();
+    if analyzed < duration {
+        sections.push(unknown(analyzed));
+    }
+    let phrases = if bars.reliable { phrases(&found, &bars.times) } else { Vec::new() };
+    Ok(map(sections, phrases))
+}
+
+/// Takes the bars from what Beat This! hears, not from the saved beatgrid, which can be wrong.
+pub(crate) fn analyze(lib: &Library, path: &Path, track: &Value) -> Result<Value> {
+    analyze_with(lib, path, track, beat_model::detect)
+}
+
+fn analyze_with(
+    lib: &Library,
+    path: &Path,
+    track: &Value,
+    model: impl FnOnce(&Path, Mode, Option<u32>) -> Result<BeatEvents>,
+) -> Result<Value> {
+    let source = Source::of(lib, track)?;
+    let audio = decode(path, DecodePurpose::Sections)?;
+    detect(&audio.samples, audio.rate, audio.duration, || {
+        let events = match source.cached(lib, Mode::Full)? {
+            Some(events) => events,
+            None => match source.cached(lib, Mode::Small)? {
+                Some(events) => events,
+                // Only the part that is analyzed needs beats. They are not those of the whole
+                // track, so they are not stored.
+                None if audio.duration > f64::from(PHRASE_SECONDS) => {
+                    let BeatEvents { beats, downbeats } =
+                        model(path, Mode::Full, Some(PHRASE_SECONDS))?;
+                    return Ok(Beats { beats, downbeats });
+                }
+                None => source.detect(lib, Mode::Full, audio.duration, model)?,
+            },
+        };
+        Ok(Beats {
+            beats: events.beats,
+            downbeats: events.downbeats,
+        })
+    })
+}
+
+/// The power that the track stays below for four fifths of the time.
+fn loud_power(samples: &[f32], rate: f64) -> f32 {
+    let step = (rate * 0.125).round().max(1.0) as usize;
+    let powers = samples
+        .chunks(step)
+        .map(|chunk| chunk.iter().map(|sample| sample * sample).sum::<f32>() / chunk.len() as f32)
+        .collect();
+    quantile(powers, 0.8)
+}
+
 fn db(power: f32) -> f32 {
     10.0 * power.max(1e-10).log10()
-}
-
-fn shape(frame: Frame, reference_power: f32) -> [f32; BANDS] {
-    let sum = frame.bands.iter().sum::<f32>();
-    frame
-        .bands
-        .map(|power| (power / (sum + reference_power * 0.00005 + 1e-10)).sqrt())
-}
-
-fn texture_difference(left: Frame, right: Frame, reference: f32) -> f32 {
-    let a = shape(left, reference);
-    let b = shape(right, reference);
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| (x - y).powi(2))
-        .sum::<f32>()
-        .sqrt()
-        .min(1.0)
-}
-
-fn novelty(left: Frame, right: Frame, reference: f32) -> f32 {
-    let floor = reference * 0.0003 + 1e-10;
-    let loudness = ((db(left.power + floor) - db(right.power + floor)).abs() / 15.0).min(1.0);
-    let presence =
-        ((db(left.power.max(right.power) + floor) - db(reference) + 35.0) / 20.0).clamp(0.0, 1.0);
-    (0.53 * loudness + 0.47 * texture_difference(left, right, reference)) * presence
-}
-
-fn harmonic_novelty(left: Frame, right: Frame, reference: f32) -> f32 {
-    let left_sum = left.chroma.iter().sum::<f32>();
-    let right_sum = right.chroma.iter().sum::<f32>();
-    let tonal_floor = (reference * 0.012).max(1e-9);
-    if left_sum.min(right_sum) < tonal_floor {
-        return 0.0;
-    }
-    // Both sides must have concentrated pitch evidence. Broadband material
-    // already contributes through the energy and timbre detector.
-    let concentration = |frame: Frame, sum: f32| {
-        let strongest = frame.chroma.iter().copied().fold(0.0, f32::max);
-        ((strongest / sum - 0.12) / 0.2).clamp(0.0, 1.0)
-    };
-    let contrast = left
-        .chroma
-        .iter()
-        .zip(right.chroma)
-        .map(|(a, b)| (a / left_sum - b / right_sum).abs())
-        .sum::<f32>()
-        * 0.5;
-    contrast * concentration(left, left_sum).min(concentration(right, right_sum))
 }
 
 fn quantile(mut data: Vec<f32>, fraction: f32) -> f32 {
@@ -248,117 +278,6 @@ fn quantile(mut data: Vec<f32>, fraction: f32) -> f32 {
     }
     let index = ((data.len() - 1) as f32 * fraction) as usize;
     *data.select_nth_unstable_by(index, f32::total_cmp).1
-}
-
-fn boundaries(
-    features: &[Frame],
-    reference: f32,
-    grid: &[GridPoint],
-    hop: f64,
-    drops: Vec<Boundary>,
-) -> Vec<Boundary> {
-    const FLANK: usize = 6;
-    const PERSISTENCE_GAP: usize = 4;
-    const PERSISTENCE_WINDOW: usize = 16;
-    const HARMONIC_CONTEXT: usize = 32;
-    let min_gap = (MIN_SECTION / hop).ceil() as usize;
-    let edge = (MIN_EDGE / hop).ceil() as usize;
-    if features.len() <= edge * 2 || reference < 1e-9 {
-        return drops;
-    }
-    let novelties: Vec<_> = (edge..=features.len() - edge)
-        .map(|i| {
-            let left = mean(&features[i - FLANK..i]);
-            let right = mean(&features[i..i + FLANK]);
-            let local = novelty(left, right, reference);
-            let persistent = novelty(
-                typical_mean(&features[i.saturating_sub(PERSISTENCE_WINDOW)..i - PERSISTENCE_GAP]),
-                typical_mean(
-                    &features[i + PERSISTENCE_GAP..(i + PERSISTENCE_WINDOW).min(features.len())],
-                ),
-                reference,
-            );
-            // A loud kick or fill can dominate the window at the cut, so
-            // also compare audio beyond the immediate transition.
-            let texture = if persistent >= (0.53 * local).clamp(0.13, 0.38) {
-                0.7 * local + 0.3 * persistent
-            } else {
-                0.0
-            };
-            // Test the chord context over several beats. Comparing two
-            // nearby chords alone flags ordinary progressions as sections.
-            let harmonic = harmonic_novelty(left, right, reference);
-            let harmonic_context = harmonic_novelty(
-                typical_mean(&features[i.saturating_sub(HARMONIC_CONTEXT)..i]),
-                typical_mean(&features[i..(i + HARMONIC_CONTEXT).min(features.len())]),
-                reference,
-            );
-            let harmonic = if harmonic_context >= 0.54 {
-                (0.73 * harmonic.min(harmonic_context) + 0.27 * texture).min(0.86)
-            } else {
-                0.0
-            };
-            texture.max(harmonic)
-        })
-        .collect();
-    let median = quantile(novelties.clone(), 0.5);
-    let mad = quantile(
-        novelties
-            .iter()
-            .map(|value| (value - median).abs())
-            .collect(),
-        0.5,
-    );
-    let threshold = (median + 4.0 * mad).max(0.25);
-    let mut candidates: Vec<_> = novelties
-        .iter()
-        .enumerate()
-        .filter_map(|(offset, &score)| {
-            let index = offset + edge;
-            if score < threshold
-                || score
-                    < novelties[offset.saturating_sub(3)..(offset + 4).min(novelties.len())]
-                        .iter()
-                        .copied()
-                        .fold(0.0, f32::max)
-            {
-                return None;
-            }
-            let time = index as f64 * hop;
-            Some((
-                index,
-                Boundary {
-                    time,
-                    acoustic: score,
-                    anchor: nearby_downbeat(grid, time),
-                    drop_confidence: None,
-                },
-            ))
-        })
-        .collect();
-    candidates.extend(drops.into_iter().map(|boundary| {
-        let index = ((boundary.time / hop).round() as usize).min(features.len() - 1);
-        (index, boundary)
-    }));
-    candidates.sort_by(|a, b| {
-        b.1.drop_confidence
-            .is_some()
-            .cmp(&a.1.drop_confidence.is_some())
-            .then_with(|| b.1.acoustic.total_cmp(&a.1.acoustic))
-            .then(a.0.cmp(&b.0))
-    });
-    let mut chosen = Vec::new();
-    let mut occupied = vec![false; features.len()];
-    for (index, boundary) in candidates {
-        if occupied[index] {
-            continue;
-        }
-        chosen.push(boundary);
-        occupied[index.saturating_sub(min_gap - 1)..(index + min_gap).min(features.len())]
-            .fill(true);
-    }
-    chosen.sort_by(|a, b| a.time.total_cmp(&b.time));
-    chosen
 }
 
 #[derive(Clone, Copy)]
@@ -391,12 +310,14 @@ fn drop_envelopes(samples: &[f32], rate: f64, step: usize) -> Vec<DropFrame> {
         .collect()
 }
 
-fn drop_boundaries(
-    samples: &[f32],
-    rate: f64,
-    grid: &[GridPoint],
-    reference: f32,
-) -> Vec<Boundary> {
+/// A lasting entry of kick and bass. `reference` is the power of the loud parts of the track.
+#[derive(Clone, Copy, Debug)]
+struct Drop {
+    time: f64,
+    confidence: f32,
+}
+
+fn drop_boundaries(samples: &[f32], rate: f64, beat: f64, reference: f32) -> Vec<Drop> {
     const MIN_BASS_SHARE: f32 = 0.095;
     let step = (rate * 0.025).round().max(1.0) as usize;
     let seconds = step as f64 / rate;
@@ -431,14 +352,10 @@ fn drop_boundaries(
     let mut result = Vec::new();
     for (pulse_index, &index) in pulses.iter().enumerate() {
         let time = index as f64 * seconds;
-        if time < MIN_EDGE {
+        if time < 1.0 {
             continue;
         }
-        let period = grid
-            .partition_point(|point| point.time <= time)
-            .checked_sub(1)
-            .map_or(0.5, |grid_index| grid[grid_index].period);
-        let half = frames_in((3.5 * period).clamp(1.4, 2.1));
+        let half = frames_in((3.5 * beat).clamp(1.4, 2.1));
         if index + 2 * half > envelopes.len() {
             break;
         }
@@ -505,293 +422,13 @@ fn drop_boundaries(
             }
             onset -= 1;
         }
-        let time = onset as f64 * seconds;
         let strength = ((rise - 1.85) / 5.0).clamp(0.0, 1.0);
-        result.push(Boundary {
-            time,
-            acoustic: 0.72 + 0.13 * strength,
-            anchor: nearby_downbeat(grid, time),
-            drop_confidence: Some(0.73 + 0.13 * strength),
+        result.push(Drop {
+            time: onset as f64 * seconds,
+            confidence: 0.73 + 0.13 * strength,
         });
     }
     result
-}
-
-#[derive(Clone, Copy)]
-struct Segment {
-    start: Boundary,
-    end: f64,
-    mean: Frame,
-    ramp: f32,
-}
-
-fn segment_features(features: &[Frame], starts: &[Boundary], end: f64, hop: f64) -> Vec<Segment> {
-    starts
-        .iter()
-        .enumerate()
-        .map(|(index, &start)| {
-            let end = starts
-                .get(index + 1)
-                .map_or(end, |following| following.time);
-            let from = ((start.time / hop).round() as usize).min(features.len());
-            let to = ((end / hop).round() as usize).clamp(from, features.len());
-            let chunk = &features[from..to];
-            let third = chunk.len() / 3;
-            let ramp = if third == 0 {
-                0.0
-            } else {
-                db(mean(&chunk[chunk.len() - third..]).power) - db(mean(&chunk[..third]).power)
-            };
-            Segment {
-                start,
-                end,
-                mean: mean(chunk),
-                ramp,
-            }
-        })
-        .collect()
-}
-
-fn guess(sections: &[Segment], index: usize, reference: f32) -> (&'static str, f32) {
-    let current = sections[index];
-    let level = db(current.mean.power);
-    if sections.len() == 1 || level < -65.0 {
-        return ("unknown", 0.0);
-    }
-    let previous = index.checked_sub(1).map(|i| sections[i]);
-    let next = sections.get(index + 1);
-    if let Some(confidence) = current.start.drop_confidence {
-        return ("drop", confidence);
-    }
-    if previous.is_none() && next.is_some_and(|section| section.start.drop_confidence.is_some()) {
-        return ("intro", 0.66);
-    }
-    let prev_db = previous.map_or(level, |section| db(section.mean.power));
-    let next_db = next.map_or(level, |section| db(section.mean.power));
-    let ref_db = db(reference);
-    let bass = db(current.mean.bands[0]);
-    let old_bass = previous.map_or(bass, |section| db(section.mean.bands[0]));
-    let next_bass = next.map_or(bass, |section| db(section.mean.bands[0]));
-    // Repeated loud sections increase confidence in a musically meaningful
-    // change, but repetition alone cannot tell a verse from a chorus.
-    let repeat = sections.iter().enumerate().any(|(i, other)| {
-        i.abs_diff(index) >= 2
-            && (db(other.mean.power) - level).abs() < 3.5
-            && texture_difference(current.mean, other.mean, reference) < 0.16
-    });
-    let bump = if repeat { 0.06 } else { 0.0 };
-    if previous.is_none() && next_db - level >= 4.5 {
-        ("intro", 0.57)
-    } else if next.is_none() && prev_db - level >= 5.0 {
-        ("outro", 0.58)
-    } else if current.ramp >= 6.0 && next_db - level >= 2.5 {
-        ("build", 0.56)
-    } else if previous.is_some()
-        && level - prev_db >= 4.0
-        && bass - old_bass >= 5.0
-        && level >= ref_db - 5.0
-    {
-        ("drop", 0.63 + bump)
-    } else if previous.is_some()
-        && next.is_some()
-        && prev_db - level >= 4.0
-        && next_db - level >= 4.0
-        && old_bass - bass >= 4.0
-        && next_bass - bass >= 4.0
-    {
-        ("breakdown", 0.62 + bump)
-    } else {
-        ("unknown", 0.0)
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Phrase {
-    start: f64,
-    end: f64,
-    confidence: f32,
-}
-
-/// Look for recurring accents in the same position of a four- or eight-bar
-/// cycle, then fill gaps with strongly supported pairs of measured changes.
-fn metric_phrases(
-    features: &[Frame],
-    boundaries: &[Boundary],
-    reference: f32,
-    grid: &[GridPoint],
-    hop: f64,
-    analyzed: f64,
-) -> Vec<Phrase> {
-    const FLANK: usize = 6;
-    let mut result = Vec::new();
-    if reference < 1e-9 || features.len() < 2 * FLANK {
-        return result;
-    }
-    for (segment, point) in grid.iter().enumerate() {
-        let Some(mut t) = first_downbeat(point) else {
-            continue;
-        };
-        let end = grid
-            .get(segment + 1)
-            .map_or(analyzed, |next| next.time.min(analyzed));
-        let mut bars = Vec::new();
-        // Ignore uncatalogued phase before the first explicit grid marker.
-        while t < end {
-            let frame = (t / hop).round() as usize;
-            let score = if frame > FLANK && frame + FLANK + 1 < features.len() {
-                (frame - 1..=frame + 1)
-                    .filter(|i| (*i as f64 * hop - t).abs() <= 0.16)
-                    .map(|index| {
-                        novelty(
-                            mean(&features[index - FLANK..index]),
-                            mean(&features[index..index + FLANK]),
-                            reference,
-                        )
-                    })
-                    .fold(0.0, f32::max)
-            } else {
-                0.0
-            };
-            // Evidence is sampled near the downbeat. The metrical layer
-            // keeps the grid time while the section layer keeps the acoustic time.
-            bars.push((t, score));
-            t += point.period * 4.0;
-        }
-        let baseline = quantile(bars.iter().map(|(_, score)| *score).collect(), 0.5);
-        let threshold = (baseline + 0.11).max(0.20);
-        let mut best: Option<(f32, usize, usize)> = None;
-        for len in [4usize, 8] {
-            for phase in 0..len {
-                let votes: Vec<_> = bars
-                    .iter()
-                    .skip(phase)
-                    .step_by(len)
-                    .map(|(_, score)| *score)
-                    .collect();
-                let support = votes.iter().filter(|&&score| score >= threshold).count();
-                if support < 3 || 4 * support < 3 * votes.len() || votes.is_empty() {
-                    continue;
-                }
-                let score = votes.iter().sum::<f32>() / votes.len() as f32;
-                // Identical evidence favors the shorter and more useful cycle.
-                if best.is_none_or(|(old, _, _)| score > old + 0.015) {
-                    best = Some((score, len, phase));
-                }
-            }
-        }
-        if let Some((score, len, phase)) = best {
-            for left in (phase..bars.len().saturating_sub(len)).step_by(len) {
-                let (start, a) = bars[left];
-                let (end, b) = bars[left + len];
-                if a >= threshold && b >= threshold {
-                    result.push(Phrase {
-                        start,
-                        end,
-                        confidence: (0.44 + 0.28 * score + 0.14 * a.min(b)).min(0.82),
-                    });
-                }
-            }
-        }
-    }
-    for pair in boundaries.windows(2) {
-        let [left, right] = [pair[0], pair[1]];
-        let evidence = left.acoustic.min(right.acoustic);
-        if evidence < 0.42 {
-            continue;
-        }
-        let segment = grid.partition_point(|entry| entry.time <= left.time + 0.16);
-        let Some(point) = segment.checked_sub(1).and_then(|index| grid.get(index)) else {
-            continue;
-        };
-        let aligned = left.anchor.zip(right.anchor);
-        let (start, end, phase_bonus) = if let Some((start, end)) = aligned {
-            (start, end, 0.07)
-        } else {
-            // Tempo can support group length without corroborating phase.
-            // Keep measured times for consistent off-grid intervals.
-            (left.time, right.time, 0.0)
-        };
-        let next_grid = grid.get(segment).map_or(analyzed, |next| next.time);
-        let bar = point.period * 4.0;
-        if end > analyzed
-            || end >= next_grid
-            || ![4.0, 8.0]
-                .iter()
-                .any(|length| ((end - start) - length * bar).abs() <= 0.18)
-            || result
-                .iter()
-                .any(|phrase| start < phrase.end && end > phrase.start)
-        {
-            continue;
-        }
-        result.push(Phrase {
-            start,
-            end,
-            confidence: (0.44 + 0.29 * evidence + phase_bonus).min(0.82),
-        });
-    }
-    result.sort_by(|a, b| a.start.total_cmp(&b.start));
-    result
-}
-
-fn detect(samples: &[f32], rate: f64, duration: f64, track: &Value) -> Value {
-    let hop = (rate * HOP).round().max(1.0) / rate;
-    let features = frames(samples, rate);
-    let analyzed = (samples.len() as f64 / rate).min(duration);
-    let analyzed = if duration - analyzed < hop {
-        duration
-    } else {
-        analyzed
-    };
-    let reference = quantile(features.iter().map(|frame| frame.power).collect(), 0.8);
-    let grid = grid_points(track);
-    let mut starts = vec![Boundary {
-        time: 0.0,
-        acoustic: 0.0,
-        anchor: None,
-        drop_confidence: None,
-    }];
-    let drops = drop_boundaries(samples, rate, &grid, reference);
-    starts.extend(boundaries(&features, reference, &grid, hop, drops));
-    starts.retain(|start| start.time < analyzed);
-    let segments = segment_features(&features, &starts, analyzed, hop);
-    let mut sections: Vec<_> = segments
-        .iter()
-        .enumerate()
-        .map(|(index, segment)| {
-            let (label, semantic) = guess(&segments, index, reference);
-            let mut section = json!({
-                "start": segment.start.time, "end": segment.end, "label": label,
-                "confidence": semantic, "boundaryConfidence": segment.start.acoustic,
-            });
-            if let Some(beat) = segment
-                .start
-                .anchor
-                .filter(|beat| *beat >= segment.start.time && *beat + 0.25 < segment.end)
-                .filter(|_| label == "drop" && segment.start.acoustic >= 0.42)
-            {
-                section["mixAnchor"] = json!(beat);
-            }
-            section
-        })
-        .collect();
-    if duration - analyzed > 0.001 {
-        sections
-            .push(json!({"start": analyzed,"end": duration,"label": "unknown","confidence": 0.0}));
-    }
-    // A mono mix lets us find timbral changes, not attribute them to speech.
-    // Instrumental and vocal-like spectra overlap heavily, so this detector
-    // never emits unverified vocals. An independent evidence source can do so.
-    let phrases: Vec<_> = metric_phrases(&features, &starts, reference, &grid, hop, analyzed)
-        .into_iter()
-        .map(|phrase| json!({"start":phrase.start,"end":phrase.end,"confidence":phrase.confidence}))
-        .collect();
-    json!({"duration": duration,"sections": sections,"phrases": phrases,"vocalEvents": [],"algorithm": ALGORITHM})
-}
-
-pub(crate) fn analyze(path: &Path, track: &Value) -> Result<Value> {
-    let audio = decode(path, DecodePurpose::Phrase)?;
-    Ok(detect(&audio.samples, audio.rate, audio.duration, track))
 }
 
 const VOCAL_ALIGNMENT_TOLERANCE: f64 = 0.125;
@@ -893,7 +530,12 @@ fn vocal_activity(samples: &[f32], rate: f64, expected_duration: f64) -> Vec<Val
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{f64::consts::TAU, fs};
+    use crate::library::Library;
+    use std::{cell::Cell, f64::consts::TAU, fs};
+
+    const RATE: usize = 8_000;
+    /// Four beats at 120 BPM.
+    const BAR: f64 = 2.0;
 
     fn signal(seconds: usize, profile: impl Fn(f64) -> (f64, f64)) -> Vec<f32> {
         (0..seconds * 8_000)
@@ -901,21 +543,6 @@ mod tests {
                 let time = i as f64 / 8_000.0;
                 let (level, frequency) = profile(time);
                 (level * (time * TAU * frequency).sin()) as f32
-            })
-            .collect()
-    }
-
-    fn chord_groove(seconds: usize, chord: impl Fn(f64) -> [f64; 3]) -> Vec<f32> {
-        (0..seconds * 8_000)
-            .map(|index| {
-                let time = index as f64 / 8_000.0;
-                let beat = time % 0.5;
-                let kick = 0.22 * (-23.0 * beat).exp() * (TAU * beat * 72.0).sin();
-                let harmony = chord(time)
-                    .into_iter()
-                    .map(|hz| (TAU * time * hz).sin())
-                    .sum::<f64>();
-                (kick + 0.12 * harmony) as f32
             })
             .collect()
     }
@@ -954,105 +581,273 @@ mod tests {
     }
 
     fn write_wave(path: &Path, samples: &[f32]) -> Result<()> {
-        let data_len = (samples.len() * 2) as u32;
-        let mut data = b"RIFF".to_vec();
-        data.extend((data_len + 36).to_le_bytes());
-        data.extend(b"WAVEfmt ");
-        data.extend(16u32.to_le_bytes());
-        data.extend([1, 0, 1, 0]);
-        data.extend(8_000u32.to_le_bytes());
-        data.extend(16_000u32.to_le_bytes());
-        data.extend([2, 0, 16, 0]);
-        data.extend(b"data");
-        data.extend(data_len.to_le_bytes());
-        for sample in samples {
-            data.extend(((sample * f32::from(i16::MAX)).round() as i16).to_le_bytes());
-        }
-        fs::write(path, data)?;
-        Ok(())
+        let samples: Vec<_> =
+            samples.iter().map(|sample| (sample * f32::from(i16::MAX)).round() as i16).collect();
+        crate::audio::write_test_wave(path, RATE as u32, 1, &samples)
     }
 
-    #[test]
-    fn decoder_keeps_an_off_grid_change_and_does_not_infer_vocals() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("off-grid.wav");
-        let samples = signal(16, |t| {
-            if t < 7.23 {
-                (0.10, 680.0)
-            } else {
-                (0.55, 85.0)
-            }
-        });
-        write_wave(&path, &samples)?;
-        let result = analyze(&path, &json!({"grid":[{"time":0,"bpm":120,"beat":1}]}))?;
-        let sections = result_rows(&result, "sections");
-        assert_eq!(sections.len(), 2, "{result}");
-        assert_eq!(sections[0]["label"], "intro");
-        assert_eq!(sections[1]["label"], "drop");
-        assert!(
-            (sections[1]["start"].as_f64().unwrap() - 7.23).abs() <= 0.2,
-            "{result}"
-        );
-        assert!(
-            (sections[1]["start"].as_f64().unwrap() - 7.5).abs() >= 0.18,
-            "{result}"
-        );
-        assert_eq!(sections[0]["end"], sections[1]["start"]);
-        assert_eq!(sections[1]["end"], 16.0);
-        assert!(result_rows(&result, "vocalEvents").is_empty());
-        assert!(result_rows(&result, "phrases").is_empty());
-        Ok(())
+    /// A band that plays `parts`, each with its number of bars, from `offset` on. Verses have
+    /// drums, bass and a melody, choruses are louder and have chords and cymbals as well.
+    fn song(offset: f64, parts: &[(&str, usize)]) -> Vec<f32> {
+        let bars: usize = parts.iter().map(|part| part.1).sum();
+        let kinds: Vec<_> = parts.iter().flat_map(|&(kind, bars)| vec![kind; bars]).collect();
+        let mut noise = 1u32;
+        (0..((offset + bars as f64 * BAR) * RATE as f64) as usize)
+            .map(|index| {
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let hiss = f64::from(noise >> 16) / 32_768.0 - 1.0;
+                let time = index as f64 / RATE as f64 - offset;
+                if time < 0.0 {
+                    return 0.0;
+                }
+                let kind = kinds[((time / BAR) as usize).min(bars - 1)];
+                let (beat, step) = (time % 0.5, time % 0.25);
+                let tone = |hz: f64| (TAU * time * hz).sin();
+                let kick = 0.45 * (-18.0 * beat).exp() * (TAU * 58.0 * beat).sin();
+                let snare = if time % 1.0 >= 0.5 { 0.2 * (-20.0 * beat).exp() * hiss } else { 0.0 };
+                let bass = 0.14 * tone([55.0, 65.4, 49.0, 73.4][(time / BAR) as usize % 4]);
+                let note = [440.0, 523.3, 392.0, 587.3, 493.9, 440.0, 659.3, 523.3];
+                let melody = 0.07 * tone(note[(time / 0.25) as usize % 8]);
+                let chords = 0.09 * (tone(1046.5) + tone(1318.5) + tone(783.99));
+                let cymbals = 0.16 * (-9.0 * step).exp() * hiss;
+                let sound = match kind {
+                    "verse" => kick + snare + bass + melody,
+                    "chorus" => 1.4 * (kick + snare + bass) + chords + cymbals,
+                    _ => 0.25 * chords,
+                };
+                sound as f32
+            })
+            .collect()
     }
 
-    #[test]
-    fn supported_downbeat_is_a_separate_mix_anchor() {
-        let samples = signal(18, |t| if t < 8.0 { (0.10, 680.0) } else { (0.55, 85.0) });
-        let result = detect(
-            &samples,
-            8_000.0,
-            18.0,
-            &json!({"grid":[{"time":0,"bpm":120,"beat":1}]}),
-        );
-        assert_eq!(result["sections"][1]["mixAnchor"], 8.0, "{result}");
-    }
+    const PARTS: [(&str, usize); 6] = [
+        ("intro", 8),
+        ("verse", 16),
+        ("chorus", 8),
+        ("verse", 16),
+        ("chorus", 8),
+        ("outro", 8),
+    ];
 
-    #[test]
-    fn sustained_kick_and_sub_entry_splits_a_same_key_intro_at_an_observed_time() {
-        let entry = 7.23;
-        let samples = drum_entry(20, entry..20.0);
-        let average = |range: std::ops::Range<usize>| {
-            samples[range.clone()]
-                .iter()
-                .map(|sample| sample * sample)
-                .sum::<f32>()
-                / range.len() as f32
+    /// What Beat This! hears in `song` when it makes no mistake.
+    fn beats(offset: f64, duration: f64) -> Beats {
+        let every = |step: f64| -> Vec<f64> {
+            (0..((duration - offset) / step) as usize)
+                .map(|index| offset + index as f64 * step)
+                .collect()
         };
-        assert!((db(average(8_000..48_000)) - db(average(64_000..104_000))).abs() < 0.5);
-        let result = detect(
-            &samples,
-            8_000.0,
-            20.0,
-            &json!({"grid":[{"time":0,"bpm":120,"beat":1}]}),
-        );
-        let sections = result_rows(&result, "sections");
-        assert_eq!(sections.len(), 2, "{result}");
-        assert_eq!(sections[0]["label"], "intro");
-        assert_eq!(sections[1]["label"], "drop");
-        let start = sections[1]["start"].as_f64().unwrap();
-        assert!((start - entry).abs() <= 0.075, "{result}");
-        assert_eq!(sections[0]["end"], sections[1]["start"]);
-        assert!(sections[1]["mixAnchor"].is_null(), "{result}");
+        Beats {
+            beats: every(0.5),
+            downbeats: every(BAR),
+        }
+    }
+
+    fn analyzed(samples: &[f32], found: Beats) -> Value {
+        let duration = samples.len() as f64 / RATE as f64;
+        detect(samples, RATE as f64, duration, || Ok(found)).unwrap()
+    }
+
+    fn starts(rows: &[Value]) -> Vec<f64> {
+        rows.iter().map(|row| row["start"].as_f64().unwrap()).collect()
+    }
+
+    /// Sections and phrases are in order, inside the track, and have proper numbers.
+    fn assert_sound(result: &Value) {
+        let duration = result["duration"].as_f64().unwrap();
+        for key in ["sections", "phrases"] {
+            let mut previous = 0.0;
+            for row in result_rows(result, key) {
+                let (start, end) = (row["start"].as_f64().unwrap(), row["end"].as_f64().unwrap());
+                assert!(start >= previous && end > start && end <= duration, "{result}");
+                assert!((0.0..=1.0).contains(&row["confidence"].as_f64().unwrap()), "{result}");
+                previous = end;
+            }
+        }
+        for row in result_rows(result, "sections") {
+            assert!((0.0..=1.0).contains(&row["boundaryConfidence"].as_f64().unwrap()), "{result}");
+        }
+        assert_eq!(result["sections"][0]["start"], 0.0);
+        assert_eq!(result_rows(result, "sections").last().unwrap()["end"], duration);
     }
 
     #[test]
-    fn a_short_low_end_fill_does_not_count_as_a_sustained_drop() {
-        let samples = drum_entry(20, 7.23..8.4);
-        let result = detect(&samples, 8_000.0, 20.0, &json!({}));
+    fn finds_the_parts_of_a_song_on_their_downbeats() {
+        let samples = song(0.31, &PARTS);
+        let result = analyzed(&samples, beats(0.31, samples.len() as f64 / RATE as f64));
+        assert_sound(&result);
         let sections = result_rows(&result, "sections");
-        assert!(
-            sections.iter().all(|section| section["label"] != "drop"),
-            "{result}"
-        );
+        let found = starts(sections);
+        for bar in [8.0, 24.0, 32.0, 48.0, 56.0] {
+            let start = 0.31 + bar * BAR;
+            assert!(found.iter().any(|time| (time - start).abs() < 0.001), "{start}: {found:?}");
+        }
+        assert_eq!(sections[0]["label"], "intro");
+        assert_eq!(sections.last().unwrap()["label"], "outro");
+        // No downbeat where the file starts, so there is nothing to mix on.
+        assert!(sections[0]["mixAnchor"].is_null());
+        assert!(sections[1..].iter().all(|section| section["mixAnchor"] == section["start"]));
+        for start in starts(result_rows(&result, "phrases")) {
+            let bar = (start - 0.31) / BAR;
+            assert!((bar - bar.round()).abs() < 0.001, "{result}");
+        }
+        assert!(result_rows(&result, "vocalEvents").is_empty());
+    }
+
+    #[test]
+    fn without_a_reliable_beat_there_are_sections_but_no_anchors_or_phrases() {
+        let samples = song(0.0, &PARTS);
+        let duration = samples.len() as f64 / RATE as f64;
+        let uneven = (0..80).scan(0.0, |time, bar| {
+            *time += [1.0, 1.6, 2.3][bar % 3];
+            Some(*time)
+        });
+        let few = Beats { beats: Vec::new(), downbeats: vec![4.0, 6.0, 8.0] };
+        let short = Beats { downbeats: beats(0.0, 40.0).downbeats, beats: Vec::new() };
+        let uneven = Beats { beats: Vec::new(), downbeats: uneven.take_while(|t| *t < duration).collect() };
+        for found in [few, short, uneven] {
+            let result = analyzed(&samples, found);
+            assert_sound(&result);
+            assert!(result_rows(&result, "sections").len() > 1, "{result}");
+            assert!(result_rows(&result, "phrases").is_empty());
+            for section in result_rows(&result, "sections") {
+                assert!(section["mixAnchor"].is_null());
+                assert!(section["boundaryConfidence"].as_f64().unwrap() <= RASTER_CONFIDENCE);
+            }
+        }
+    }
+
+    #[test]
+    fn a_few_missed_downbeats_do_not_make_a_beat_unreliable() {
+        let mut downbeats = beats(0.0, 100.0).downbeats;
+        assert!(steady(&downbeats, 100.0));
+        downbeats.retain(|time| time % 20.0 != 0.0);
+        assert!(steady(&downbeats, 100.0));
+        assert!(!steady(&downbeats, 250.0), "most of the track has no beat");
+        assert!(!steady(&downbeats[..15], 30.0), "too few");
+    }
+
+    #[test]
+    fn downbeats_within_bars_do_not_hide_an_even_beat() {
+        // Bars of 1.7 s, but the detector halves 20 of them, and adds two stray downbeats to
+        // another 25.
+        let bars: Vec<f64> = (0..120).map(|bar| 0.2 + f64::from(bar) * 1.7).collect();
+        let mut heard = bars.clone();
+        heard.extend(bars[20..40].iter().map(|time| time + 0.85));
+        heard.extend(bars[50..100].iter().step_by(2).flat_map(|time| [time + 0.3, time + 0.95]));
+        heard.sort_by(f64::total_cmp);
+        assert!(!steady(&heard, 204.0));
+        assert_eq!(whole_bars(&heard, 204.0), bars);
+        // Downbeats at random stay unusable.
+        let mut noise = 7u32;
+        let random: Vec<f64> = (0..150)
+            .scan(0.0, |time, _| {
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *time += 0.4 + f64::from(noise >> 16) / 65_536.0 * 2.4;
+                Some(*time)
+            })
+            .collect();
+        assert!(whole_bars(&random, random[149]).is_empty());
+        assert!(whole_bars(&[], 100.0).is_empty());
+    }
+
+    #[test]
+    fn of_a_long_recording_the_beat_model_hears_only_the_analyzed_part() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let file = directory.path().canonicalize()?.join("Set.wav");
+        // Over two hours, at a rate that keeps the file small.
+        let samples: Vec<i16> =
+            (0..7_260_000).map(|index| if index / 100 % 5 == 0 { 9_000 } else { 90 }).collect();
+        crate::audio::write_test_wave(&file, 1_000, 1, &samples)?;
+        let lib = Library::open(&directory.path().join("library.sqlite"))?;
+        lib.dispatch("importLibraryData", &json!({"tracks": [{"path": file}]}))?;
+        let track = lib.dispatch("workspaceState", &json!({}))?["tracks"][0].clone();
+        let map = analyze_with(&lib, &file, &track, |_, _, limit| {
+            assert_eq!(limit, Some(900));
+            let Beats { beats, downbeats } = beats(0.0, 900.0);
+            Ok(BeatEvents { beats, downbeats })
+        })?;
+        assert_sound(&map);
+        assert!(result_rows(&map, "sections").len() > 2);
+        let rest = result_rows(&map, "sections").last().unwrap();
+        assert_eq!((&rest["label"], &rest["start"]), (&json!("unknown"), &json!(900.0)));
+        assert!(Source::of(&lib, &track)?.cached(&lib, Mode::Full)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn silence_and_short_files_are_one_unknown_section_and_need_no_beats() {
+        for samples in [vec![0.0; 60 * RATE], song(0.0, &[("chorus", 9)]), vec![0.1; 10]] {
+            let duration = samples.len() as f64 / RATE as f64;
+            let result =
+                detect(&samples, RATE as f64, duration, || panic!("the model is not needed")).unwrap();
+            assert_sound(&result);
+            assert_eq!(result_rows(&result, "sections").len(), 1);
+            assert_eq!(result["sections"][0]["label"], "unknown");
+            assert!(result_rows(&result, "phrases").is_empty());
+        }
+    }
+
+    #[test]
+    fn odd_sounds_and_rates_give_proper_numbers() {
+        let constant = vec![1.0; 30 * RATE];
+        let mut click = vec![0.0; 30 * RATE];
+        click.iter_mut().step_by(37).for_each(|sample| *sample = 1.0);
+        for samples in [constant, click] {
+            assert_sound(&analyzed(&samples, beats(0.0, 30.0)));
+            let odd = Beats { beats: vec![1.0], downbeats: vec![0.0, 0.0, 0.1, 29.9, 30.0, 99.0] };
+            assert_sound(&analyzed(&samples, odd));
+            // The same sound at a rate that has no treble at all.
+            let result = detect(&samples, 1_000.0, 240.0, || Ok(beats(0.0, 240.0))).unwrap();
+            assert_sound(&result);
+        }
+    }
+
+    #[test]
+    fn what_was_not_analyzed_stays_unknown() {
+        let samples = song(0.0, &PARTS);
+        let heard = samples.len() as f64 / RATE as f64;
+        let result = detect(&samples, RATE as f64, 200.0, || Ok(beats(0.0, 200.0))).unwrap();
+        assert_sound(&result);
+        let last = result_rows(&result, "sections").last().unwrap();
+        assert_eq!((&last["label"], &last["start"]), (&json!("unknown"), &json!(heard)));
+        assert!(result_rows(&result, "phrases").iter().all(|phrase| phrase["end"].as_f64() <= Some(heard)));
+    }
+
+    #[test]
+    fn phrases_fill_sections_with_eight_bars_and_never_cross_into_the_next() {
+        let bars: Vec<f64> = (0..=43).map(|bar| f64::from(bar) * BAR).chain([86.5]).collect();
+        let section = |first, end| Section {
+            first,
+            end,
+            label: "verse",
+            label_probability: 0.9,
+            start_score: 0.0,
+        };
+        let sections = [section(0, 3), section(3, 19), section(19, 32), section(32, 44)];
+        let rows = phrases(&sections, &bars);
+        let spans: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (row["start"].as_f64().unwrap() / BAR, row["end"].as_f64().unwrap() / BAR)
+            })
+            .collect();
+        // Three bars are no phrase, five leave one bar over, and the last bar is cut off.
+        let expected = [(3.0, 11.0), (11.0, 19.0), (19.0, 27.0), (27.0, 31.0), (32.0, 40.0)];
+        assert_eq!(spans, expected);
+        let confidence: Vec<_> = rows.iter().map(|row| row["confidence"].as_f64().unwrap()).collect();
+        assert_eq!(confidence, [0.61, 0.6, 0.61, 0.6, 0.61]);
+    }
+
+    #[test]
+    fn a_lasting_kick_and_sub_entry_is_a_drop_and_a_short_fill_is_not() {
+        let found = |samples: &[f32]| {
+            drop_boundaries(samples, RATE as f64, 0.5, loud_power(samples, RATE as f64))
+        };
+        let drops = found(&drum_entry(20, 7.23..20.0));
+        assert_eq!(drops.len(), 1, "{drops:?}");
+        assert!((drops[0].time - 7.23).abs() <= 0.075, "{drops:?}");
+        assert!((0.73..=0.86).contains(&drops[0].confidence));
+        assert!(found(&drum_entry(20, 7.23..8.4)).is_empty());
     }
 
     #[test]
@@ -1082,169 +877,131 @@ mod tests {
                 (chord_level * harmony + sub) as f32
             })
             .collect();
-        let result = detect(&samples, 8_000.0, 20.0, &json!({}));
-        let sections = result_rows(&result, "sections");
-        assert_eq!(sections.len(), 2, "{result}");
-        assert_eq!(sections[1]["label"], "drop", "{result}");
-        assert!(
-            (sections[1]["start"].as_f64().unwrap() - entry).abs() <= 0.075,
-            "{result}"
-        );
+        let drops =
+            drop_boundaries(&samples, RATE as f64, 0.5, loud_power(&samples, RATE as f64));
+        assert_eq!(drops.len(), 1, "{drops:?}");
+        assert!((drops[0].time - entry).abs() <= 0.075, "{drops:?}");
     }
 
     #[test]
-    fn detects_a_short_intro_with_the_same_level_and_beat_as_the_next_section() {
-        let samples = chord_groove(16, |t| {
-            if t < 2.625 {
-                [261.63, 329.63, 391.995]
-            } else {
-                [207.65, 246.94, 311.13]
+    fn only_a_bridge_becomes_a_drop() {
+        let section = |label| Section {
+            first: 4,
+            end: 12,
+            label,
+            label_probability: 0.5,
+            start_score: 0.0,
+        };
+        let drops = [Drop { time: 8.3, confidence: 0.8 }, Drop { time: 8.1, confidence: 0.75 }];
+        assert_eq!(label(&section("bridge"), 8.0, &drops, 0.5), ("drop", 0.8));
+        assert_eq!(label(&section("bridge"), 7.0, &drops, 0.5), ("bridge", 0.5));
+        assert_eq!(label(&section("chorus"), 8.0, &drops, 0.5), ("chorus", 0.5));
+    }
+
+    #[test]
+    fn the_beat_model_runs_once_and_leaves_grid_and_edits_alone() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let file = directory.path().canonicalize()?.join("Song.wav");
+        let samples = song(0.0, &[("intro", 8), ("verse", 8), ("chorus", 8)]);
+        write_wave(&file, &samples)?;
+        let duration = samples.len() as f64 / RATE as f64;
+        let lib = Library::open(&directory.path().join("library.sqlite"))?;
+        // A wrong grid on purpose.
+        let grid = json!([{"time": 0.7, "bpm": 97.0, "beat": 1}]);
+        lib.dispatch("importLibraryData", &json!({"tracks": [
+            {"path": file, "title": "Song", "bpm": 97, "duration": duration, "grid": grid}
+        ]}))?;
+        let id = lib.dispatch("workspaceState", &json!({}))?["tracks"][0]["id"].clone();
+        let before = lib.dispatch("getTrack", &json!({"id": id}))?;
+        let runs = Cell::new(0);
+        let analyze = || {
+            lib.analyze_phrase_map(&json!({"id": id, "force": true}), ALGORITHM, |path, track| {
+                analyze_with(&lib, path, track, |_, mode, limit| {
+                    assert_eq!((mode, limit), (Mode::Full, None));
+                    // The library is free while the model runs.
+                    lib.dispatch("updateTrack", &json!({"id": id, "changes": {"rating": 3}}))?;
+                    runs.set(runs.get() + 1);
+                    let Beats { beats, downbeats } = beats(0.0, duration);
+                    Ok(BeatEvents { beats, downbeats })
+                })
+            })
+        };
+        let first = analyze()?;
+        assert_eq!(first["source"], "generated");
+        let mut edited = first["map"].clone();
+        edited["sections"][0]["label"] = json!("my intro");
+        lib.dispatch("savePhraseMap", &json!({"id": id, "map": edited}))?;
+        let second = analyze()?;
+        assert_eq!(runs.get(), 1);
+        assert_eq!(second["generated"]["sections"], first["map"]["sections"]);
+        assert_eq!(second["source"], "curated");
+        assert_eq!(second["map"]["sections"][0]["label"], "my intro");
+        let after = lib.dispatch("getTrack", &json!({"id": id}))?;
+        assert_eq!((&after["grid"], &after["bpm"]), (&before["grid"], &before["bpm"]));
+
+        // Beats of the small model do as well when they are there already.
+        let source = Source::of(&lib, &after)?;
+        lib.transaction(true, |db| Ok(db.execute("DELETE FROM beat_events", [])?))?;
+        source.detect(&lib, Mode::Small, duration, |_, _, _| {
+            let Beats { beats, downbeats } = beats(0.0, duration);
+            Ok(BeatEvents { beats, downbeats })
+        })?;
+        analyze()?;
+        assert_eq!(runs.get(), 1);
+        Ok(())
+    }
+
+    /// Reads a JSON list of `file` and `path` from OPENLIB_PHRASE_BENCH and writes the sections
+    /// and phrases of each to OPENLIB_PHRASE_OUT. OPENLIB_PHRASE_BEATS can name a folder with
+    /// ready `beats` and `downbeats` in FILE.json, and OPENLIB_PHRASE_CURVES one that gets the
+    /// loudness curves.
+    #[test]
+    #[ignore = "needs songs of your own"]
+    fn analyzes_a_benchmark() -> Result<()> {
+        let variable = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from);
+        let list = variable("OPENLIB_PHRASE_BENCH").expect("OPENLIB_PHRASE_BENCH");
+        let output = variable("OPENLIB_PHRASE_OUT").expect("OPENLIB_PHRASE_OUT");
+        let (ready, curves) = (variable("OPENLIB_PHRASE_BEATS"), variable("OPENLIB_PHRASE_CURVES"));
+        let songs: Vec<Value> = serde_json::from_slice(&fs::read(list)?)?;
+        let analyze = |song: &Value| -> Result<(String, Value)> {
+            let name = song["file"].as_str().expect("a file name");
+            let path = Path::new(song["path"].as_str().expect("a path"));
+            let started = std::time::Instant::now();
+            let audio = decode(path, DecodePurpose::Sections)?;
+            let mut waited = 0.0;
+            let mut result = detect(&audio.samples, audio.rate, audio.duration, || {
+                let asked = std::time::Instant::now();
+                let beats = if let Some(folder) = &ready {
+                    let saved: Value =
+                        serde_json::from_slice(&fs::read(folder.join(format!("{name}.json")))?)?;
+                    Beats {
+                        beats: serde_json::from_value(saved["beats"].clone())?,
+                        downbeats: serde_json::from_value(saved["downbeats"].clone())?,
+                    }
+                } else {
+                    let BeatEvents { beats, downbeats } = beat_model::detect(path, Mode::Full, None)?;
+                    Beats { beats, downbeats }
+                };
+                waited = asked.elapsed().as_secs_f64();
+                Ok(beats)
+            })?;
+            result["seconds"] = json!(started.elapsed().as_secs_f64() - waited);
+            if let Some(folder) = &curves {
+                let curve = section_model::loudness_curve(&audio.samples, audio.rate);
+                fs::write(folder.join(format!("{name}.raw")), curve)?;
             }
-        });
-        let result = detect(&samples, 8_000.0, 16.0, &json!({}));
-        let sections = result_rows(&result, "sections");
-        assert_eq!(sections.len(), 2, "{result}");
-        assert!(
-            (sections[1]["start"].as_f64().unwrap() - 2.625).abs() <= 0.25,
-            "{result}"
-        );
-        assert!(
-            sections[1]["boundaryConfidence"].as_f64().unwrap() >= 0.48,
-            "{result}"
-        );
-        assert_eq!(sections[1]["label"], "unknown");
-    }
-
-    #[test]
-    fn ignores_a_single_beat_fill_and_an_ordinary_repeating_chord_progression() {
-        let fill = signal(18, |t| {
-            if (8.0..8.5).contains(&t) {
-                (0.8, 820.0)
-            } else {
-                (0.32, 215.0)
-            }
-        });
-        let progression = chord_groove(24, |t| {
-            if t % 4.0 < 2.0 {
-                [261.63, 329.63, 391.995]
-            } else {
-                [207.65, 246.94, 311.13]
-            }
-        });
-        for samples in [fill, progression] {
-            let duration = samples.len() as f64 / 8_000.0;
-            let result = detect(
-                &samples,
-                8_000.0,
-                duration,
-                &json!({"grid":[{"time":0,"bpm":120,"beat":1}]}),
-            );
-            assert_eq!(result_rows(&result, "sections").len(), 1, "{result}");
-            assert!(result_rows(&result, "phrases").is_empty(), "{result}");
-        }
-    }
-
-    #[test]
-    fn two_strong_off_grid_changes_can_form_a_phrase_at_measured_times() {
-        let samples = chord_groove(26, |t| {
-            if (8.25..16.25).contains(&t) {
-                [207.65, 246.94, 311.13]
-            } else {
-                [261.63, 329.63, 391.995]
-            }
-        });
-        for marker in [
-            json!({"time":0,"bpm":120,"beat":1,"phaseSource":"estimated"}),
-            json!({"time":0,"bpm":120,"beat":1}),
-        ] {
-            let result = detect(&samples, 8_000.0, 26.0, &json!({"grid":[marker]}));
-            let sections = result_rows(&result, "sections");
-            let phrases = result_rows(&result, "phrases");
-            assert_eq!(sections.len(), 3, "{result}");
-            assert_eq!(phrases.len(), 1, "{result}");
-            assert_eq!(phrases[0]["start"], sections[1]["start"]);
-            assert_eq!(phrases[0]["end"], sections[2]["start"]);
-            assert!(
-                (phrases[0]["start"].as_f64().unwrap() - 8.25).abs() <= 0.15,
-                "{result}"
-            );
-            assert!(
-                (phrases[0]["end"].as_f64().unwrap() - 16.25).abs() <= 0.15,
-                "{result}"
-            );
-            assert!(
-                sections
-                    .iter()
-                    .all(|section| section["mixAnchor"].is_null())
-            );
-        }
-    }
-
-    #[test]
-    fn estimated_or_ordinary_beat_phase_does_not_create_mix_anchor() {
-        let samples = signal(18, |t| if t < 8.0 { (0.10, 680.0) } else { (0.55, 85.0) });
-        for marker in [
-            json!({"time":0,"bpm":120,"beat":2}),
-            json!({"time":0,"bpm":120,"beat":1,"phaseSource":"estimated"}),
-            json!({"time":0,"bpm":120}),
-        ] {
-            let result = detect(&samples, 8_000.0, 18.0, &json!({"grid":[marker]}));
-            let section = &result["sections"][1];
-            assert_eq!(section["label"], "drop", "{result}");
-            assert!(
-                section["boundaryConfidence"].as_f64().unwrap() > 0.42,
-                "{result}"
-            );
-            assert!(section["mixAnchor"].is_null(), "{result}");
-            assert!(result_rows(&result, "phrases").is_empty(), "{result}");
-        }
-    }
-
-    #[test]
-    fn grid_alone_does_not_generate_sections_phrases_or_mix_cues() {
-        let samples = signal(48, |_| (0.32, 215.0));
-        let result = detect(
-            &samples,
-            8_000.0,
-            48.0,
-            &json!({"grid":[{"time":0,"bpm":120,"beat":1}]}),
-        );
-        assert_eq!(result_rows(&result, "sections").len(), 1);
-        assert_eq!(result["sections"][0]["label"], "unknown");
-        assert!(result["sections"][0]["mixAnchor"].is_null());
-        assert!(result_rows(&result, "phrases").is_empty());
-        assert!(result_rows(&result, "vocalEvents").is_empty());
-    }
-
-    #[test]
-    fn recurring_acoustic_accents_support_a_metric_phrase_layer() {
-        let samples = signal(40, |t| {
-            if (t / 8.0).floor() as usize % 2 == 0 {
-                (0.25, 830.0)
-            } else {
-                (0.45, 80.0)
-            }
-        });
-        let result = detect(
-            &samples,
-            8_000.0,
-            40.0,
-            &json!({"grid":[{"time":0.04,"bpm":120,"beat":1}, {"time":1e20,"bpm":120,"beat":1}]}),
-        );
-        let phrases = result_rows(&result, "phrases");
-        assert!(phrases.len() >= 2, "{result}");
-        assert!(phrases[0]["start"].as_f64().unwrap() > 0.0);
-        for phrase in phrases {
-            let start = phrase["start"].as_f64().unwrap();
-            let end = phrase["end"].as_f64().unwrap();
-            let grid_position = (start - 0.04) / 2.0;
-            assert!(
-                (grid_position - grid_position.round()).abs() < 1e-8,
-                "{result}"
-            );
-            assert!((end - start - 8.0).abs() < 1e-8, "{result}");
-            assert!(end < 40.0, "{result}");
-        }
+            Ok((name.to_owned(), result))
+        };
+        let results: serde_json::Map<_, _> = std::thread::scope(|scope| {
+            let parts: Vec<_> = songs
+                .chunks(songs.len().div_ceil(6).max(1))
+                .map(|part| scope.spawn(|| part.iter().map(&analyze).collect::<Result<Vec<_>>>()))
+                .collect();
+            let joined = parts.into_iter().map(|part| part.join().expect("a finished part"));
+            joined.collect::<Result<Vec<_>>>().map(|parts| parts.into_iter().flatten().collect())
+        })?;
+        fs::write(output, serde_json::to_vec(&results)?)?;
+        Ok(())
     }
 
     #[test]

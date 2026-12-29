@@ -28,6 +28,7 @@ cp assets/models/beat-this/beat_this.onnx assets/models/beat-this/beat_this_smal
     assets/models/beat-this/mel_spectrogram.onnx assets/models/beat-this-LICENSE.txt \
     assets/models/beat-this-NOTICE.txt "$bundle/Contents/Resources/beat-this/"
 cp assets/models/drone-v2-LICENSE.txt assets/models/vibe-LICENSE.txt assets/models/vibe-NOTICE.txt \
+    assets/models/sections-LICENSE.txt assets/models/sections-NOTICE.txt \
     "$bundle/Contents/Resources/"
 printf '%s' 'APPL????' > "$bundle/Contents/PkgInfo"
 

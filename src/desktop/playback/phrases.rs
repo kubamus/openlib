@@ -117,9 +117,15 @@ pub(super) fn section_look(section: &Value) -> (String, (u8, u8, u8)) {
         "hook" => ("Hook".into(), (147, 91, 77)),
         "drop" => ("Drop".into(), (147, 91, 77)),
         "build" | "buildup" => ("Build".into(), (128, 99, 60)),
+        "bridge" => ("Bridge".into(), (65, 110, 93)),
         "breakdown" => ("Breakdown".into(), (65, 110, 93)),
         "unknown" | "" => ("Unclassified".into(), (82, 88, 100)),
-        _ => (label.to_owned(), (92, 102, 120)),
+        _ => {
+            // Imported and edited labels are written as they are, but begin like the others.
+            let mut letters = label.chars();
+            let first = letters.next().into_iter().flat_map(char::to_uppercase);
+            (first.chain(letters).collect(), (92, 102, 120))
+        }
     }
 }
 
@@ -213,6 +219,7 @@ impl Playback {
         deck.set_suggested_cues(ModelRc::new(VecModel::from(cues)));
         deck.set_phrase_ready(result.is_some_and(|result| result["map"].is_object()));
         deck.set_phrase_stale(result.is_some_and(|result| result["stale"] == true));
+        deck.set_phrase_grid_mismatch(result.is_some_and(|result| result["gridMismatch"] == true));
         deck.set_phrase_loading(false);
     }
 
@@ -406,6 +413,18 @@ impl Playback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_section_has_a_proper_name_and_its_kind_a_colour() {
+        let look = |label: &str| section_look(&json!({"label": label}));
+        let other = look("something else");
+        assert_eq!(other.0, "Something else");
+        for label in ["intro", "verse", "chorus", "bridge", "outro", "drop", "build", "breakdown", "hook", "unknown"] {
+            let (name, colour) = look(label);
+            assert!(name.starts_with(char::is_uppercase), "{name}");
+            assert_ne!(colour, other.1, "{name}");
+        }
+    }
 
     #[test]
     fn countdown_follows_playhead_pause_and_loop() {

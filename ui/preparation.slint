@@ -5,6 +5,7 @@ import { Waveform } from "waveform.slint";
 import { Focus, FocusEntry, ChoiceKeys } from "focus.slint";
 
 component PhraseControls inherits HorizontalLayout {
+    in property <length> hint-room;
     spacing: 6px;
     alignment: start;
     if !Deck.phrase-ready : ActionButton {
@@ -23,7 +24,20 @@ component PhraseControls inherits HorizontalLayout {
         enabled: !Workspace.busy;
         clicked => { Deck.open-phrases(false); }
     }
-    if Deck.phrase-ready && Deck.suggested-cues.length == 0 : Text {
+    // A message stands in the same place while there is one.
+    if Deck.phrase-ready && Deck.phrase-grid-mismatch && Deck.message == "" : Text {
+        max-width: root.hint-room;
+        text: "The beatgrid does not fit. Check it under Beatgrid.";
+        color: Theme.muted;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: text;
+        accessible-label: self.text;
+    }
+    if Deck.phrase-ready && Deck.suggested-cues.length == 0 && !Deck.phrase-grid-mismatch && Deck.message == "" : Text {
+        max-width: root.hint-room;
+        overflow: elide;
         text: "No cue suggestions for this track";
         color: Theme.muted;
         font-size: 12px;
@@ -482,7 +496,7 @@ export component Preparation inherits Rectangle {
             if Deck.preparation-tab == 2 : HorizontalLayout {
                 padding-top: 5px; padding-bottom: 5px;
                 alignment: start;
-                PhraseControls {}
+                PhraseControls { hint-room: max(0px, controls.width - 280px); }
             }
 
             if Deck.preparation-tab == 3 : HorizontalLayout {

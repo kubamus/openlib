@@ -24,7 +24,7 @@ use std::{
     },
     time::Duration,
 };
-pub(crate) use beat_cache::BeatCacheKey;
+pub(crate) use beat_cache::{BeatCacheKey, CachedBeatEvents};
 pub use sets::MAX_SLOTS;
 pub(crate) use values::fold;
 pub(crate) use values::public_track;
@@ -479,7 +479,7 @@ impl Library {
             "analyzePhraseMap" => self.analyze_phrase_map(
                 payload,
                 crate::audio::phrases::ALGORITHM,
-                crate::audio::phrases::analyze,
+                |path, track| crate::audio::phrases::analyze(self, path, track),
             ),
             action if phrases::ACTIONS.contains(&action) => {
                 phrases::dispatch(self, action, payload, crate::audio::phrases::ALGORITHM)
