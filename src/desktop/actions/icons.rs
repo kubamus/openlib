@@ -14,7 +14,7 @@ pub(super) fn icon(command: &str) -> &'static str {
         "load-deck" | "load" => "record",
         "find-matches" | "find-similar" | "similar" | "matches" | "panel:matches" | "suggest" | "suggest-tracks"
         | "workflow:suggestions" => "mix",
-        "analyze" | "analyze-unanalyzed" | "waveform-look" => "waveform",
+        "analyze" | "analyze-menu" | "analyze-unanalyzed" | "waveform-look" => "waveform",
         "missing-keys" | "workflow:key" => "key",
         "workflow:phrases" => "phrases",
         "spectrogram" => "spectrum",

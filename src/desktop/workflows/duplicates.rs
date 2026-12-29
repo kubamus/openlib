@@ -91,6 +91,14 @@ impl Scan {
         } else {
             status.to_owned()
         };
+        if screen.rows.is_empty() {
+            screen.description.clear();
+            screen.heading =
+                if hidden.is_empty() { "No duplicates found" } else { "No duplicates left to review" };
+            if hidden.is_empty() && status.is_empty() {
+                screen.status = "Every track in this scan is there only once.".into();
+            }
+        }
         if !hidden.is_empty() {
             let scan = self.clone();
             screen

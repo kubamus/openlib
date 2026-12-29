@@ -113,13 +113,10 @@ fn track_menu(menu: TrackMenu<'_>) -> (Vec<MenuOption>, Vec<MenuOption>) {
     if one {
         items.push(section(item("Find matches", "find-matches")));
         items.push(item("Find similar", "find-similar"));
-        items.push(enabled(item("Analyze…", "analyze"), found));
-        items.push(enabled(item("Analyze vibe…", "analyze-vibe"), found));
-        items.push(item("Phrases…", "workflow:phrases"));
+        items.push(MenuOption { opens: true, ..item("Analyze", "analyze-menu") });
         items.push(enabled(item("Spectrogram", "spectrogram"), found));
     } else {
-        items.push(section(enabled(item("Analyze…", "analyze"), found)));
-        items.push(enabled(item("Analyze vibe…", "analyze-vibe"), found));
+        items.push(section(MenuOption { opens: true, ..item("Analyze", "analyze-menu") }));
         items.push(item("New vibe from selection…", "new-vibe-selection"));
     }
     match menu.view {
@@ -162,6 +159,18 @@ fn track_menu(menu: TrackMenu<'_>) -> (Vec<MenuOption>, Vec<MenuOption>) {
     files.push(section(enabled(item("Write tags to file…", "workflow:write-tags"), found)));
     files.push(enabled(item("Rename and move…", "workflow:organize"), found));
     (items, files)
+}
+
+/// Everything that listens to the selected tracks.
+fn analyze_menu(count: usize, missing: bool) -> Vec<MenuOption> {
+    let mut items = vec![
+        enabled(item("BPM, key, and beatgrid…", "analyze"), !missing),
+        enabled(item("Vibe…", "analyze-vibe"), !missing),
+    ];
+    if count == 1 {
+        items.push(item("Phrases…", "workflow:phrases"));
+    }
+    items
 }
 
 /// The next row that can be chosen, wrapping around. Stays put when there is none.
@@ -209,6 +218,12 @@ pub(super) fn bind(workspace: &Workspace<'_>, controller: &Controller) {
     workspace.on_open_sub_menu(move |index| {
         let rows = match this.menu_rows(false).get(index.max(0) as usize) {
             Some(row) if row.action == "energy-menu" => this.energy_menu(),
+            Some(row) if row.action == "analyze-menu" => {
+                let state = this.state().borrow();
+                let ids = state.selected_ids();
+                let mut tracks = ids.iter().filter_map(|id| state.catalog.track(id));
+                analyze_menu(ids.len(), tracks.all(|track| track["missing"] == true))
+            }
             _ => this.state().borrow().menu_files.clone(),
         };
         if let Some(ui) = this.ui() {
@@ -558,11 +573,12 @@ mod tests {
     #[test]
     fn one_track_gets_the_whole_menu() {
         let (items, files) = track_menu(TrackMenu { count: 1, view: "library", ..Default::default() });
-        assert_eq!(items.len(), 17);
+        assert_eq!(items.len(), 15);
         assert_eq!(items[0].label, "Play");
         assert_eq!(items.iter().filter(|item| item.section).count(), 3);
         assert!(items.iter().chain(&files).all(|item| !item.icon.is_empty() && !item.disabled));
-        assert!(find(&items, "energy-menu").opens && find(&items, "file-menu").opens && find(&items, "delete-tracks").danger);
+        assert!(["analyze-menu", "energy-menu", "file-menu"].iter().all(|action| find(&items, action).opens));
+        assert!(find(&items, "delete-tracks").danger);
         assert!(!actions(&files).contains(&"relink"));
         assert!(!actions(&items).contains(&"add-to-set"));
         let (items, _) = track_menu(TrackMenu { count: 1, set_open: true, ..Default::default() });
@@ -575,7 +591,7 @@ mod tests {
     #[test]
     fn several_tracks_leave_out_what_needs_one() {
         let (items, files) = track_menu(TrackMenu { count: 3, manual: true, ..Default::default() });
-        for action in ["play", "inspect", "spectrogram", "workflow:phrases", "find-matches", "find-similar"] {
+        for action in ["play", "inspect", "spectrogram", "find-matches", "find-similar"] {
             assert!(!actions(&items).contains(&action), "{action}");
         }
         for action in ["reveal", "copy-track-path", "load-deck", "relink"] {
@@ -593,11 +609,22 @@ mod tests {
     #[test]
     fn a_missing_file_can_only_be_found_again() {
         let (items, files) = track_menu(TrackMenu { count: 1, missing: true, ..Default::default() });
-        for action in ["play", "play-next", "queue", "analyze", "spectrogram"] {
+        for action in ["play", "play-next", "queue", "spectrogram"] {
             assert!(find(&items, action).disabled, "{action}");
         }
         assert!(!find(&items, "add-to-playlist").disabled);
         assert!(find(&files, "reveal").disabled && !find(&files, "relink").disabled);
+    }
+
+    #[test]
+    fn everything_that_analyzes_is_in_one_submenu() {
+        let one = analyze_menu(1, false);
+        assert_eq!(actions(&one), ["analyze", "analyze-vibe", "workflow:phrases"]);
+        assert!(one.iter().all(|item| !item.icon.is_empty() && !item.disabled));
+        assert_eq!(actions(&analyze_menu(3, false)), ["analyze", "analyze-vibe"]);
+        // Phrases of a missing file can still be read.
+        let missing: Vec<_> = analyze_menu(1, true).iter().map(|item| item.disabled).collect();
+        assert_eq!(missing, [true, true, false]);
     }
 
     #[test]

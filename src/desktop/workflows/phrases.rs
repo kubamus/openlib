@@ -66,9 +66,9 @@ fn screen_for_map(id: &str, track: &Value, analysis: &Value, next: Option<&str>)
         let (id, next) = (own.clone(), next.clone());
         screen.actions.push(Action::run(
             if analysis["generated"].is_null() {
-                "Analyze locally"
+                "Analyze phrases"
             } else {
-                "Re-analyze locally"
+                "Re-analyze phrases"
             },
             analysis["map"].is_null(),
             move |_| {
@@ -108,13 +108,21 @@ fn screen_for_map(id: &str, track: &Value, analysis: &Value, next: Option<&str>)
     }
     let map = &analysis["map"];
     if map.is_null() {
-        screen.status = if local && analysis["stale"] == true {
-            "The saved map is from an older version, or the audio changed since. Analyze again or import a current map.".into()
-        } else if local {
-            "No analysis yet. Run the offline estimator or import a local JSON file.".into()
+        let (heading, status) = if !local {
+            ("Audio file not found", "Relink the file to analyze the track.")
+        } else if analysis["stale"] == true {
+            (
+                "Analyze this track again",
+                "The saved sections are from an older version of OpenLib, or the audio file has changed.",
+            )
         } else {
-            "Audio file is unavailable. Relink it to run local analysis or audition.".into()
+            (
+                "No sections yet",
+                "OpenLib can find the sections, phrases, and mix points of this track on your Mac.",
+            )
         };
+        screen.heading = heading;
+        screen.status = status.into();
         return screen;
     }
 

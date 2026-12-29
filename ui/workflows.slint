@@ -60,6 +60,8 @@ export global Workflows {
     in property <int> checkable-count;
     in property <string> title;
     in property <string> description;
+    // Above the description, on a page with nothing but text and buttons.
+    in property <string> heading;
     in property <string> status;
     in property <string> live-status;
     in property <bool> live-status-error;
@@ -363,6 +365,8 @@ component ColumnChooser inherits VerticalLayout {
 component WorkflowResult inherits Rectangle {
     in property <WorkflowRow> item;
     in property <int> index;
+    // The smaller buttons stand beside the others if that leaves enough for the text.
+    in property <bool> wide;
     border-radius: Theme.radius-card;
     background: Theme.panel;
 
@@ -370,8 +374,10 @@ component WorkflowResult inherits Rectangle {
         padding: 14px;
         spacing: 10px;
         HorizontalLayout {
-            spacing: 8px;
+            spacing: 6px;
             VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
                 spacing: 4px;
                 if root.item.selectable: StyledCheckBox {
                     text: root.item.title;
@@ -393,7 +399,17 @@ component WorkflowResult inherits Rectangle {
                     wrap: word-wrap;
                 }
             }
+            for label[i] in root.wide ? root.item.extra-actions : []: ActionButton {
+                y: (parent.height - self.height) / 2;
+                horizontal-stretch: 0;
+                label: label;
+                quiet: true;
+                enabled: !Workflows.busy;
+                clicked => { Workflows.act-extra(root.index, i); }
+            }
             if root.item.action != "": ActionButton {
+                y: (parent.height - self.height) / 2;
+                horizontal-stretch: 0;
                 label: root.item.audition-id != "" && Deck.track-id == root.item.audition-id && Deck.playing ? "Pause" : root.item.action;
                 enabled: !Workflows.busy;
                 clicked => { Workflows.act-row(root.index); }
@@ -417,7 +433,7 @@ component WorkflowResult inherits Rectangle {
             enabled: !Workflows.busy;
             chosen(index, value) => { Workflows.choose-row(root.index, index); }
         }
-        if root.item.extra-actions.length > 0: HorizontalLayout {
+        if !root.wide && root.item.extra-actions.length > 0: HorizontalLayout {
             spacing: 6px;
             Rectangle { horizontal-stretch: 1; }
             for label[i] in root.item.extra-actions: ActionButton {
@@ -436,6 +452,8 @@ export component WorkflowPanel inherits Rectangle {
     vertical-stretch: 1;
     horizontal-stretch: 1;
     private property <int> revision: Workflows.revision;
+    // Nothing to fill in or look through: the text and the buttons stand in the middle.
+    private property <bool> bare: Workflows.fields.length == 0 && Workflows.rows.length == 0 && Workflows.columns.length == 0 && Workflows.phrase-timeline.length == 0 && !Workflows.marker-editor && !Workflows.can-go-back;
     changed revision => { scroll.content-y = 0px; }
     // Scrolls so that a row of 28px at this height of the window is in view.
     function reveal(at: length) {
@@ -449,7 +467,16 @@ export component WorkflowPanel inherits Rectangle {
         padding-right: max(24px, (root.width - 760px) / 2);
         padding-top: 20px;
         padding-bottom: 20px;
-        spacing: 16px;
+        spacing: root.bare ? 4px : 16px;
+        alignment: root.bare ? center : start;
+        if root.bare && Workflows.heading != "" : Text {
+            text: Workflows.heading;
+            color: Theme.fg;
+            font-size: 18px;
+            font-weight: 650;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
         // The header already names this tool; here we only say what it does.
         if Workflows.description != "" || Workflows.can-go-back : HorizontalLayout {
             spacing: 12px;
@@ -460,6 +487,7 @@ export component WorkflowPanel inherits Rectangle {
                 color: Theme.muted;
                 font-size: 14px;
                 wrap: word-wrap;
+                horizontal-alignment: root.bare ? center : start;
                 vertical-alignment: center;
             }
             if Workflows.can-go-back: ActionButton {
@@ -486,26 +514,30 @@ export component WorkflowPanel inherits Rectangle {
             }
         }
         // The scroll bar sits in the margin, so fields line up with the buttons below.
+        // As high as its content, so that the buttons come right after it. In a page that is too
+        // long for the window only this part gets lower, and the buttons stay in view.
         Rectangle {
-        vertical-stretch: 1;
+            preferred-height: content.preferred-height;
+            min-height: min(content.preferred-height, 80px);
+            vertical-stretch: 0;
             scroll := ScrollView {
                 x: 0px; width: parent.width + 14px; height: 100%;
                 content-width: self.width - 14px;
                 horizontal-scrollbar-policy: always-off;
-                VerticalLayout {
+                content := VerticalLayout {
                     width: scroll.content-width;
                     alignment: start;
                     spacing: 12px;
                     if Workflows.phrase-timeline.length > 0: PhraseTimeline { marks: Workflows.phrase-timeline; duration-label: Workflows.phrase-duration; }
                     for field in Workflows.fields: WorkflowInput { field: field; index: field.index; }
                     if Workflows.marker-editor: CueTemplateEditor {}
-                    for row[i] in Workflows.rows: WorkflowResult { item: row; index: i; }
+                    for row[i] in Workflows.rows: WorkflowResult { item: row; index: i; wide: root.width >= 648px; }
                     // Below the playlists, so that choosing a format moves nothing above.
                     if Workflows.columns.length > 0: ColumnChooser { reveal(at) => { root.reveal(at); } }
                 }
+            }
         }
-        }
-        if Workflows.status != "" || Workflows.actions.length > 0: Rectangle { height: 4px; }
+        if !root.bare && (Workflows.status != "" || Workflows.actions.length > 0) : Rectangle { height: 4px; }
         if Workflows.review-effect != "": Text {
             text: Workflows.review-effect;
             color: Theme.fg;
@@ -516,6 +548,7 @@ export component WorkflowPanel inherits Rectangle {
             text: Workflows.live-status;
             color: Workflows.live-status-error ? Theme.danger : Theme.muted;
             font-size: 13px;
+            horizontal-alignment: root.bare ? center : start;
             wrap: word-wrap;
             accessible-live-region: Workflows.live-status-error ? assertive : polite;
         }
@@ -523,12 +556,14 @@ export component WorkflowPanel inherits Rectangle {
             text: Workflows.status;
             color: Workflows.failed ? Theme.danger : Theme.muted;
             font-size: 13px;
+            horizontal-alignment: root.bare ? center : start;
             wrap: word-wrap;
             accessible-live-region: Workflows.failed ? assertive : polite;
         }
         if Workflows.actions.length > 0 || Workflows.page-count > 1: FlexboxLayout {
+            padding-top: root.bare ? 14px : 0px;
             spacing: 8px;
-            alignment: end;
+            alignment: root.bare ? center : end;
             cross-axis-alignment: center;
             if Workflows.page-count > 1: HorizontalLayout {
                 spacing: 8px;

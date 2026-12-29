@@ -287,6 +287,8 @@ impl Page {
 struct Screen {
     title: String,
     description: String,
+    /// Shown while the screen has nothing but text and buttons.
+    heading: &'static str,
     status: String,
     fields: Vec<Field>,
     rows: Vec<Row>,
@@ -969,6 +971,7 @@ impl Session {
         let global = ui.global::<Workflows>();
         global.set_title(self.screen.title.as_str().into());
         global.set_description(self.screen.description.as_str().into());
+        global.set_heading(self.screen.heading.into());
         global.set_status(self.screen.status.as_str().into());
         global.set_live_status("".into());
         global.set_live_status_error(false);
