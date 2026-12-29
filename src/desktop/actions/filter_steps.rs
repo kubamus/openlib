@@ -65,6 +65,12 @@ fn shown(stage: &Stage) -> Vec<String> {
     pins.iter().filter(|pin| pin.shown).map(|pin| pin.id.into()).collect()
 }
 
+/// The stars of the first row in the table. The stage above it has some too.
+fn table_stars(stage: &Stage) -> Option<[f32; 4]> {
+    let mut controls = controls(&stage.ui()).into_iter();
+    controls.find(|control| control.role == "slider" && control.label == "Rating").map(|control| control.area)
+}
+
 /// The middle of a step of a row with this many.
 fn at_step(stage: &Stage, name: &str, step: usize, count: usize) -> Result<LogicalPosition> {
     stage.at(name, ((step as f32 - 0.5) / count as f32, 0.5))
@@ -378,7 +384,7 @@ pub(super) fn steps() -> Vec<Step> {
             },
             |stage| {
                 let width = stage.ui().window().size().to_logical(stage.ui().window().scale_factor()).width;
-                find(&stage.ui(), "Rating").is_some_and(|(_, [x, ..])| x + 90.0 < width)
+                table_stars(stage).is_some_and(|[x, ..]| x + 90.0 < width)
             },
         ),
         step(
@@ -386,7 +392,7 @@ pub(super) fn steps() -> Vec<Step> {
             |stage| {
                 let row = view(stage, |view| view.get_tracks()).row_data(3).context("Too few rows.")?;
                 let cell = stage.at(&format!("{}, {}", row.title, row.artist), (0.0, 0.0))?;
-                let (_, [x, _, _, height]) = find(&stage.ui(), "Rating").context("No stars.")?;
+                let [x, _, _, height] = table_stars(stage).context("No stars.")?;
                 stage.point(LogicalPosition::new(x + 10.0 + 3.0 * 14.0 + 6.0, cell.y + height / 2.0))
             },
             |stage| {
@@ -401,7 +407,7 @@ pub(super) fn steps() -> Vec<Step> {
                 stage.picture("OPENLIB_SMOKE_FILTER_TIP_SCREENSHOT")?;
                 let row = view(stage, |view| view.get_tracks()).row_data(3).context("Too few rows.")?;
                 let cell = stage.at(&format!("{}, {}", row.title, row.artist), (0.0, 0.0))?;
-                let (_, [x, _, _, height]) = find(&stage.ui(), "Rating").context("No stars.")?;
+                let [x, _, _, height] = table_stars(stage).context("No stars.")?;
                 stage.point(LogicalPosition::new(x + 10.0 + 4.0 * 14.0 + 6.0, cell.y + height / 2.0))?;
                 let ui = stage.ui();
                 let tip = ui.global::<StepTip>();

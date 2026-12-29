@@ -103,7 +103,7 @@ component Pole inherits Text {
     in property <bool> clear;
     width: 84px; height: 100%;
     color: root.clear ? Theme.fg : Theme.faint;
-    font-size: 12.5px; font-weight: root.clear ? 600 : 450;
+    font-size: Theme.text-control; font-weight: root.clear ? 600 : 450;
     vertical-alignment: center;
     accessible-role: none;
 }
@@ -138,7 +138,7 @@ component Line inherits Rectangle {
 
 component Small inherits Text {
     height: 20px;
-    color: Theme.faint; font-size: 12px; font-weight: 550;
+    color: Theme.faint; font-size: Theme.text-small; font-weight: 600;
     vertical-alignment: center;
     accessible-role: none;
 }
@@ -148,15 +148,15 @@ export component VibeDetails inherits VerticalLayout {
     spacing: 4px;
     HorizontalLayout {
         height: 20px;
-        Text { accessible-role: none; text: "Vibe"; color: Theme.muted; font-size: 12px; font-weight: 500; vertical-alignment: center; }
+        Text { accessible-role: none; text: "Vibe"; color: Theme.muted; font-size: Theme.text-small; font-weight: 500; vertical-alignment: center; }
         Rectangle { horizontal-stretch: 1; }
-        if Vibes.known : Text { accessible-role: none; text: "estimated"; color: Theme.faint; font-size: 12px; vertical-alignment: center; }
+        if Vibes.known : Text { accessible-role: none; text: "estimated"; color: Theme.faint; font-size: Theme.text-small; vertical-alignment: center; }
     }
     if !Vibes.known : HorizontalLayout {
         height: 30px;
-        Text { horizontal-stretch: 1; min-width: 0px; text: "Not analyzed yet"; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
+        Text { horizontal-stretch: 1; min-width: 0px; text: "Not analyzed yet"; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; overflow: elide; }
         TextButton {
-            label: "Analyze vibe…"; text-size: 12px;
+            label: "Analyze vibe…"; text-size: Theme.text-small;
             enabled: !Workspace.inspector-missing && !Workspace.busy;
             clicked => { Workspace.command("analyze-vibe"); Focus.settle(); }
         }
@@ -200,7 +200,7 @@ export component VibeDetails inherits VerticalLayout {
         own := Text {
             visible: Vibes.own != "";
             x: 60px; y: group.own-top; width: parent.width - 60px;
-            text: Vibes.own; color: Theme.fg; font-size: 12.5px; font-weight: 600;
+            text: Vibes.own; color: Theme.fg; font-size: Theme.text-control; font-weight: 600;
             horizontal-alignment: right; wrap: word-wrap;
             accessible-role: none;
         }
@@ -220,7 +220,7 @@ export component VibeDetails inherits VerticalLayout {
         height: 30px;
         Rectangle { horizontal-stretch: 1; }
         TextButton {
-            label: "Find similar"; text-size: 12.5px; text-weight: 550;
+            label: "Find similar"; text-size: Theme.text-control; text-weight: 600;
             tooltip: "Tracks that sound close to this one";
             clicked => { Workspace.command("find-similar"); }
         }
@@ -256,7 +256,7 @@ export component VibeFilter inherits Rectangle {
         caption := Text {
             horizontal-stretch: 1; min-width: 0px;
             text: root.active ? Vibes.chosen : "Vibe";
-            color: root.ink; font-size: 12.5px; font-weight: 600;
+            color: root.ink; font-size: Theme.text-control; font-weight: 600;
             vertical-alignment: center; overflow: elide;
             accessible-role: none;
         }
@@ -306,7 +306,7 @@ export component VibeMenu inherits Rectangle {
             visible: !Vibes.any-known;
             x: 14px; y: 14px; width: parent.width - 28px;
             text: "No track is analyzed yet. OpenLib listens to a few parts of a track to describe its vibe.";
-            color: Theme.muted; font-size: 13px; wrap: word-wrap;
+            color: Theme.muted; font-size: Theme.text-body; wrap: word-wrap;
         }
         if !Vibes.any-known : ActionButton {
             x: 14px; y: hint.preferred-height + 26px; width: self.preferred-width;
@@ -358,7 +358,7 @@ export component VibeDownload inherits VerticalLayout {
     spacing: 6px;
     HorizontalLayout {
         spacing: 8px;
-        Text { horizontal-stretch: 1; min-width: 0px; text: "Vibe model · " + Vibes.progress; color: Theme.fg; font-size: 12px; vertical-alignment: center; overflow: elide; }
+        Text { horizontal-stretch: 1; min-width: 0px; text: "Vibe model · " + Vibes.progress; color: Theme.fg; font-size: Theme.text-small; vertical-alignment: center; overflow: elide; }
         ActionButton {
             label: "Cancel"; description: "Cancel the download"; quiet: true;
             min-height: 26px; preferred-height: 26px; max-height: 26px;
@@ -369,7 +369,7 @@ export component VibeDownload inherits VerticalLayout {
 }
 
 component Heading inherits Text {
-    color: Theme.fg; font-size: 16px; font-weight: 650;
+    color: Theme.fg; font-size: Theme.text-heading; font-weight: 650;
     accessible-role: none;
 }
 
@@ -387,21 +387,21 @@ component ModelSheet inherits Rectangle {
                 Heading { text: "Vibe model"; }
                 Text {
                     text: "OpenLib can listen to your tracks and describe how they sound, such as dark or bright, chilled or driving. It needs a model for that.";
-                    color: Theme.muted; font-size: 13px; wrap: word-wrap;
+                    color: Theme.muted; font-size: Theme.text-body; wrap: word-wrap;
                 }
                 Text {
                     text: "282 MB, once, from Hugging Face. After that everything stays on this Mac.";
-                    color: Theme.fg; font-size: 13px; wrap: word-wrap;
+                    color: Theme.fg; font-size: Theme.text-body; wrap: word-wrap;
                 }
-                if Vibes.purpose != "" : Text { text: Vibes.purpose; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+                if Vibes.purpose != "" : Text { text: Vibes.purpose; color: Theme.muted; font-size: Theme.text-body; wrap: word-wrap; }
                 if Vibes.downloading : VerticalLayout {
                     spacing: 8px;
                     Bar {}
-                    Text { text: Vibes.progress; color: Theme.muted; font-size: 12.5px; accessible-live-region: polite; }
-                    Text { text: "You can close this. Library activity shows the download."; color: Theme.faint; font-size: 12.5px; wrap: word-wrap; }
+                    Text { text: Vibes.progress; color: Theme.muted; font-size: Theme.text-control; accessible-live-region: polite; }
+                    Text { text: "You can close this. Library activity shows the download."; color: Theme.faint; font-size: Theme.text-control; wrap: word-wrap; }
                 }
                 if Vibes.model-error != "" : Text {
-                    text: Vibes.model-error; color: Theme.danger; font-size: 13px; wrap: word-wrap;
+                    text: Vibes.model-error; color: Theme.danger; font-size: Theme.text-body; wrap: word-wrap;
                     accessible-live-region: assertive;
                 }
                 HorizontalLayout {
@@ -475,24 +475,24 @@ component Row inherits Rectangle {
     Text {
         x: root.text-x; y: parent.height / 2 - 18px; height: 18px;
         width: max(0px, root.title-end - self.x - root.buttons);
-        text: root.track.title; color: Theme.fg; font-size: 13px; font-weight: 600;
+        text: root.track.title; color: Theme.fg; font-size: Theme.text-body; font-weight: 600;
         vertical-alignment: center; overflow: elide; accessible-role: none;
     }
     Text {
         x: root.text-x; y: parent.height / 2; height: 18px;
         width: max(0px, root.title-end - self.x - root.buttons);
-        text: root.track.detail; color: root.track.warn ? Theme.fg : Theme.muted; font-size: 12.5px;
+        text: root.track.detail; color: root.track.warn ? Theme.fg : Theme.muted; font-size: Theme.text-control;
         font-weight: root.track.warn ? 600 : 450;
         vertical-alignment: center; overflow: elide; accessible-role: none;
     }
     if root.ticks : Text {
         x: root.title-end + 12px; width: root.free * 0.24; height: 100%;
-        text: root.track.genre; color: Theme.fg; font-size: 13px; font-weight: 600;
+        text: root.track.genre; color: Theme.fg; font-size: Theme.text-body; font-weight: 600;
         vertical-alignment: center; overflow: elide; accessible-role: none;
     }
     if root.ticks : Text {
         x: root.width - 10px - self.width; width: root.free * 0.38; height: 100%;
-        text: root.track.note; color: Theme.muted; font-size: 12.5px;
+        text: root.track.note; color: Theme.muted; font-size: Theme.text-control;
         vertical-alignment: center; wrap: word-wrap; overflow: elide; accessible-role: none;
     }
     play := IconButton {
@@ -584,7 +584,7 @@ component TrackList inherits FocusScope {
 
 component Caption inherits Text {
     height: 20px; min-width: 0px;
-    color: Theme.muted; font-size: 12.5px; font-weight: 600;
+    color: Theme.muted; font-size: Theme.text-control; font-weight: 600;
     vertical-alignment: center; overflow: elide;
 }
 
@@ -602,7 +602,7 @@ component MakerSheet inherits Rectangle {
                 Heading { text: "New vibe"; }
                 Text {
                     text: "Choose at least 3 tracks that share a sound you know. OpenLib finds your other tracks that sound like them.";
-                    color: Theme.muted; font-size: 13px; wrap: word-wrap;
+                    color: Theme.muted; font-size: Theme.text-body; wrap: word-wrap;
                 }
                 TextField {
                     accessible-label: "Name of the vibe";
@@ -634,7 +634,7 @@ component MakerSheet inherits Rectangle {
                             }
                             if Vibes.search != "" && Vibes.found.length == 0 : Text {
                                 x: 10px; y: 10px; width: parent.width - 20px;
-                                text: "No track found"; color: Theme.faint; font-size: 13px;
+                                text: "No track found"; color: Theme.faint; font-size: Theme.text-body;
                             }
                             if Vibes.search == "" : TrackList {
                                 rows: Vibes.examples; label: Vibes.examples-title; help: "Space plays a track, Delete takes it out"; removes: true;
@@ -651,7 +651,7 @@ component MakerSheet inherits Rectangle {
                             if Vibes.having-hint != "" : Text {
                                 y: 6px;
                                 width: parent.width;
-                                text: Vibes.having-hint; color: Theme.faint; font-size: 13px; wrap: word-wrap;
+                                text: Vibes.having-hint; color: Theme.faint; font-size: Theme.text-body; wrap: word-wrap;
                             }
                         }
                     }
@@ -662,7 +662,7 @@ component MakerSheet inherits Rectangle {
                         horizontal-stretch: 1; min-width: 0px;
                         text: Vibes.maker-error != "" ? Vibes.maker-error : Vibes.maker-note;
                         color: Vibes.maker-error != "" ? Theme.danger : Theme.muted;
-                        font-size: 12.5px; vertical-alignment: center; wrap: word-wrap; overflow: elide;
+                        font-size: Theme.text-control; vertical-alignment: center; wrap: word-wrap; overflow: elide;
                         accessible-live-region: Vibes.maker-error != "" ? assertive : polite;
                     }
                     if Vibes.maker-offers : VerticalLayout {
@@ -699,7 +699,7 @@ component GenreSheet inherits Rectangle {
                 padding: 20px; spacing: 12px;
                 Heading { text: "Suggest genres"; height: 22px; }
                 Text {
-                    text: Vibes.genres-line; color: Theme.muted; font-size: 13px; wrap: word-wrap;
+                    text: Vibes.genres-line; color: Theme.muted; font-size: Theme.text-body; wrap: word-wrap;
                     accessible-live-region: polite;
                 }
                 Rectangle {
@@ -718,7 +718,7 @@ component GenreSheet inherits Rectangle {
                         horizontal-stretch: 1; min-width: 0px;
                         text: Vibes.genres-error != "" ? Vibes.genres-error : Vibes.genres-note;
                         color: Vibes.genres-error != "" ? Theme.danger : Theme.muted;
-                        font-size: 12.5px; vertical-alignment: center; wrap: word-wrap; overflow: elide;
+                        font-size: Theme.text-control; vertical-alignment: center; wrap: word-wrap; overflow: elide;
                         accessible-live-region: Vibes.genres-error != "" ? assertive : polite;
                     }
                     if Vibes.genres-offer : ActionButton { y: 1px; label: "Analyze vibe…"; quiet: Vibes.genres-submit != ""; clicked => { Vibes.close(); Workspace.command("analyze-vibe-all"); } }

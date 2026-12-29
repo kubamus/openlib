@@ -393,11 +393,10 @@ impl Controller {
         offers(&facts.collect::<Vec<_>>())
     }
 
-    /// The Energy submenu for the selection.
-    pub(super) fn energy_menu(&self) -> Vec<MenuOption> {
+    /// The Energy submenu for these tracks.
+    pub(super) fn energy_menu(&self, ids: &[String]) -> Vec<MenuOption> {
         let state = self.state().borrow();
         let edits = self.energy().edits.borrow();
-        let ids = state.selected_ids();
         let tracks: Vec<_> = ids
             .iter()
             .filter_map(|id| Some((state.catalog.track(id)?, edits.get(id))))

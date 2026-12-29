@@ -39,6 +39,7 @@ pub(super) fn icon(command: &str) -> &'static str {
         "filter:energy" => "energy",
         "filter:rating" => "star-outline",
         "workflow:scale-words" => "star-outline",
+        "rating-menu" => "star-outline",
         "energy-menu" | "energy-estimate" | "energy-copy" | "workflow:energy" => "energy",
         "energy:clear" => "close",
         "energy:estimates" => "undo",

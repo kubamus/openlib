@@ -104,7 +104,7 @@ export component ScaleFilter inherits Rectangle {
         Text {
             horizontal-stretch: 1; min-width: 0px;
             text: root.pin.label;
-            color: root.ink; font-size: 12.5px; font-weight: 600;
+            color: root.ink; font-size: Theme.text-control; font-weight: 600;
             vertical-alignment: center; overflow: elide;
             accessible-role: none;
         }
@@ -208,7 +208,7 @@ component StepRow inherits Rectangle {
             width: 100%; height: 100%;
             text: parent.step;
             color: parent.end ? Theme.key-text : root.pointed == parent.step || parent.filled ? Theme.fg : Theme.muted;
-            font-size: 12.5px; font-weight: parent.end ? 700 : 500;
+            font-size: Theme.text-control; font-weight: parent.end ? 650 : 500;
             horizontal-alignment: center; vertical-alignment: center;
             accessible-role: none;
         }
@@ -314,14 +314,14 @@ export component ScaleMenu inherits Rectangle {
                     (root.about-to == root.count ? root.about + (root.energy ? " and up" : root.about == 1 ? " star and up" : " stars and up") :
                         root.about + "–" + root.about-to + (root.energy ? "" : " stars")) + " · " + root.names[root.about - 1] +
                         (root.names[root.about - 1] == root.names[root.about-to - 1] ? "" : " to " + root.names[root.about-to - 1]);
-                color: Theme.fg; font-size: 12.5px; font-weight: 600; overflow: elide;
+                color: Theme.fg; font-size: Theme.text-control; font-weight: 600; overflow: elide;
                 accessible-role: none;
             }
             Text {
                 text: FilterRow.waiting ? "Now choose the other end." :
                     root.about == 0 ? "Click one, or drag across several." :
                     root.sentences[root.about - 1];
-                color: Theme.muted; font-size: 12px; wrap: word-wrap;
+                color: Theme.muted; font-size: Theme.text-small; wrap: word-wrap;
                 accessible-live-region: FilterRow.waiting ? polite : off;
             }
         }
@@ -379,12 +379,12 @@ export component FilterRowEditor inherits Rectangle {
             content := VerticalLayout {
                 padding: 20px;
                 spacing: 12px;
-                Text { text: "Filter row"; color: Theme.fg; font-size: 16px; font-weight: 650; }
+                Text { text: "Filter row"; color: Theme.fg; font-size: Theme.text-heading; font-weight: 650; }
                 Text {
                     text: "Drag a filter by its handle to move it. In a narrow window the last ones go behind “More filters” first.";
                     wrap: word-wrap;
                     color: Theme.muted;
-                    font-size: 13px;
+                    font-size: Theme.text-body;
                 }
                 VerticalLayout {
                     for option[index] in FilterRow.options : Rectangle {
@@ -459,7 +459,7 @@ export component FilterRowEditor inherits Rectangle {
                 }
                 VerticalLayout {
                     spacing: 5px;
-                    Text { accessible-role: none; text: "BPM ranges"; color: Theme.muted; font-size: 12px; font-weight: 500; }
+                    Text { accessible-role: none; text: "BPM ranges"; color: Theme.muted; font-size: Theme.text-small; font-weight: 500; }
                     TextField {
                         height: 30px;
                         accessible-label: "BPM ranges";
@@ -469,17 +469,17 @@ export component FilterRowEditor inherits Rectangle {
                     }
                     if FilterRow.error == "" : Subtle {
                         text: "Commas between them. “-100” is everything under 100, “160-” everything over 160. Empty brings back the standard ones.";
-                        font-size: 12px; wrap: word-wrap;
+                        font-size: Theme.text-small; wrap: word-wrap;
                     }
                     if FilterRow.error != "" : Text {
                         text: FilterRow.error;
-                        color: Theme.danger; font-size: 12px; wrap: word-wrap;
+                        color: Theme.danger; font-size: Theme.text-small; wrap: word-wrap;
                         accessible-live-region: assertive;
                     }
                 }
                 HorizontalLayout {
                     spacing: 8px;
-                    ActionButton { label: "Reset defaults"; quiet: true; clicked => { FilterRow.reset-editor(); } }
+                    TextButton { label: "Reset defaults"; text-size: Theme.text-control; text-weight: 600; clicked => { FilterRow.reset-editor(); } }
                     Rectangle { horizontal-stretch: 1; }
                     ActionButton { label: "Cancel"; clicked => { FilterRow.cancel-editor(); } }
                     ActionButton { label: "Apply"; primary: true; clicked => { FilterRow.apply-editor(); } }

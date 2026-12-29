@@ -1,4 +1,4 @@
-import { Theme, Sheet, ActionButton, IconButton, Subtle, VectorIcon, TextField, Select, KeyBadge } from "theme.slint";
+import { Theme, Sheet, ActionButton, TextButton, IconButton, Subtle, VectorIcon, TextField, Select, KeyBadge } from "theme.slint";
 import { Workspace } from "workspace-data.slint";
 import { TableLayout } from "table-layout.slint";
 import { Deck } from "deck.slint";
@@ -220,8 +220,8 @@ component Readout inherits Rectangle {
         x: clamp(Curves.mark-x - self.width / 2, 0px, parent.width - self.width);
         width: min(self.preferred-width, parent.width);
         spacing: 8px;
-        Text { text: Curves.words; color: Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 0; accessible-role: none; }
-        if Curves.words-more != "" : Text { text: Curves.words-more; color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; min-width: 0px; accessible-role: none; }
+        Text { text: Curves.words; color: Theme.fg; font-size: Theme.text-body; font-weight: 600; vertical-alignment: center; horizontal-stretch: 0; accessible-role: none; }
+        if Curves.words-more != "" : Text { text: Curves.words-more; color: Theme.muted; font-size: Theme.text-body; vertical-alignment: center; overflow: elide; min-width: 0px; accessible-role: none; }
     }
 }
 
@@ -279,10 +279,10 @@ export component CurveStrip inherits Rectangle {
         }
     }
     Text {
-        x: 18px; y: 41px; width: parent.width - 36px; height: 16px;
+        x: Theme.inset; y: 41px; width: parent.width - 2 * Theme.inset; height: 16px;
         accessible-role: none;
         text: root.index < 0 ? Curves.strip-headline : "Slot \{root.index + 1}: " + root.plan;
-        color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
+        color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; overflow: elide;
     }
 }
 
@@ -299,7 +299,7 @@ component LegendEntry inherits HorizontalLayout {
             border-width: root.hollow ? 1.25px : 0px; border-color: Theme.muted;
         }
     }
-    Text { text: root.label; color: Theme.muted; font-size: 12px; vertical-alignment: center; accessible-role: none; }
+    Text { text: root.label; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; accessible-role: none; }
     Rectangle { width: 8px; }
 }
 
@@ -313,7 +313,7 @@ component Legend inherits HorizontalLayout {
             width: 16px;
             Rectangle { height: 12px; border-radius: 3px; background: Theme.surface-hi; Rectangle { height: 2px; background: Theme.stage-text; } }
         }
-        Text { text: "Fits the plan"; color: Theme.muted; font-size: 12px; vertical-alignment: center; accessible-role: none; }
+        Text { text: "Fits the plan"; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; accessible-role: none; }
         Rectangle { width: 8px; }
     }
     if Curves.dots-set != "" : LegendEntry { label: "Set by you"; fill: Theme.fg; }
@@ -333,12 +333,12 @@ component Levels inherits Rectangle {
         background: Theme.line;
         Text {
             x: -root.gutter; y: -8px; width: root.gutter - root.away; height: 16px;
-            accessible-role: none; text: level; color: Theme.faint; font-size: 12px;
+            accessible-role: none; text: level; color: Theme.faint; font-size: Theme.text-small;
             horizontal-alignment: right; vertical-alignment: center;
         }
         if root.named && (level == 10 || level == 1) : Text {
             x: -root.gutter; y: level == 10 ? 7px : -21px; width: root.gutter - root.away; height: 14px;
-            accessible-role: none; text: level == 10 ? "peak" : "calm"; color: Theme.faint; font-size: 11px;
+            accessible-role: none; text: level == 10 ? "peak" : "calm"; color: Theme.faint; font-size: Theme.text-mark;
             horizontal-alignment: right; vertical-alignment: center;
         }
     }
@@ -367,7 +367,7 @@ component ShapeTile inherits Rectangle {
     Text {
         x: 4px; y: 31px; width: parent.width - 8px; height: 16px;
         text: root.shape.name; color: root.active || hit.has-hover ? Theme.fg : Theme.muted;
-        font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+        font-size: Theme.text-small; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; overflow: elide;
         accessible-role: none;
     }
     hit := TouchArea { enabled: !Curves.saving; clicked => { root.chosen(); } }
@@ -403,7 +403,7 @@ component Ticks inherits Rectangle {
     height: 18px;
     for tick in Curves.ticks : Text {
         x: tick.x - (tick.x < 1px ? 0px : self.width / 2); width: self.preferred-width; height: 100%;
-        accessible-role: none; text: tick.label; color: Theme.faint; font-size: 12px; vertical-alignment: center;
+        accessible-role: none; text: tick.label; color: Theme.faint; font-size: Theme.text-small; vertical-alignment: center;
     }
 }
 
@@ -451,7 +451,7 @@ component Editor inherits Rectangle {
             }
             if Curves.past >= 0px && self.width - Curves.past > 142px : Text {
                 x: Curves.past + 8px; y: 4px; width: parent.width - self.x; height: 16px;
-                accessible-role: none; text: "Past the target length"; color: Theme.faint; font-size: 12px;
+                accessible-role: none; text: "Past the target length"; color: Theme.faint; font-size: Theme.text-small;
             }
             hit := TouchArea {
                 // Wider than the plot, for the points at its edges.
@@ -502,8 +502,8 @@ component Editor inherits Rectangle {
 component PointRow inherits HorizontalLayout {
     spacing: 8px;
     height: 30px;
-    Text { text: Curves.has-curve ? "Point \{Curves.chosen + 1} of \{Curves.points.length}" : "No points"; min-width: 88px; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; accessible-role: none; }
-    Text { text: Curves.time-unit; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; accessible-role: none; }
+    Text { text: Curves.has-curve ? "Point \{Curves.chosen + 1} of \{Curves.points.length}" : "No points"; min-width: 88px; color: Theme.muted; font-size: Theme.text-control; vertical-alignment: center; accessible-role: none; }
+    Text { text: Curves.time-unit; color: Theme.muted; font-size: Theme.text-control; vertical-alignment: center; accessible-role: none; }
     TextField {
         width: 66px; horizontal-stretch: 0;
         accessible-label: "Time of the point, " + Curves.time-unit;
@@ -512,7 +512,7 @@ component PointRow inherits HorizontalLayout {
         accepted => { Curves.commit(); }
         changed has-focus => { if (!self.has-focus) { Curves.commit(); } }
     }
-    Text { text: "Energy"; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; accessible-role: none; }
+    Text { text: "Energy"; color: Theme.muted; font-size: Theme.text-control; vertical-alignment: center; accessible-role: none; }
     TextField {
         width: 60px; horizontal-stretch: 0;
         accessible-label: "Energy of the point, 1 to 10";
@@ -537,7 +537,7 @@ component FromTracks inherits Rectangle {
         alignment: start;
         HorizontalLayout {
             height: 24px;
-            Text { horizontal-stretch: 1; text: "From my tracks"; color: Theme.fg; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+            Text { horizontal-stretch: 1; text: "From my tracks"; color: Theme.fg; font-size: Theme.text-row; font-weight: 600; vertical-alignment: center; }
             IconButton {
                 icon: "close"; icon-size: 11px; width: 24px; horizontal-padding: 0px; quiet: true;
                 min-height: 24px; max-height: 24px;
@@ -547,7 +547,7 @@ component FromTracks inherits Rectangle {
         }
         for anchor[index] in Curves.anchors : HorizontalLayout {
             height: 30px; spacing: 6px;
-            Text { width: 46px; text: anchor.label; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; accessible-role: none; }
+            Text { width: 46px; text: anchor.label; color: Theme.muted; font-size: Theme.text-control; vertical-alignment: center; accessible-role: none; }
             Select {
                 accessible-label: anchor.label; enabled: !Curves.saving;
                 model: anchor.options; current-index: anchor.index;
@@ -560,7 +560,7 @@ component FromTracks inherits Rectangle {
                     x: 6px; width: parent.width - 6px; height: 100%;
                     text: anchor.level;
                     accessible-label: anchor.spoken;
-                    color: Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center;
+                    color: Theme.fg; font-size: Theme.text-body; font-weight: 600; vertical-alignment: center;
                 }
                 if anchor.asks : Select {
                     width: 100%; min-width: 0px;
@@ -574,14 +574,14 @@ component FromTracks inherits Rectangle {
         ActionButton { label: "Preview"; description: "Preview the curve from these tracks"; enabled: !Workspace.busy; clicked => { Curves.preview(); } }
         Text {
             text: "An energy you give here is only used for this curve.";
-            color: Theme.faint; font-size: 12px; wrap: word-wrap;
+            color: Theme.faint; font-size: Theme.text-small; wrap: word-wrap;
         }
     }
 }
 
 component LaneName inherits Text {
     x: 0px; width: 60px; height: 16px;
-    color: Theme.muted; font-size: 12.5px; font-weight: 600; vertical-alignment: center;
+    color: Theme.muted; font-size: Theme.text-control; font-weight: 600; vertical-alignment: center;
     accessible-role: none;
 }
 
@@ -622,7 +622,7 @@ component Timeline inherits Rectangle {
         for label[index] in [Curves.bpm-high, Curves.bpm-low] : Text {
             x: 0px; y: root.top + root.bpm-top - 8px + (index == 0 ? 0px : root.bpm-height); width: 76px; height: 16px;
             visible: label != "";
-            accessible-role: none; text: label; color: Theme.faint; font-size: 12px;
+            accessible-role: none; text: label; color: Theme.faint; font-size: Theme.text-small;
             horizontal-alignment: right; vertical-alignment: center;
         }
         plot := Rectangle {
@@ -664,7 +664,7 @@ component Timeline inherits Rectangle {
                 key: mark.key; tint: TableLayout.key-color(mark.key);
                 if mark.more != "" : Text {
                     y: 23px; width: 100%; height: 14px;
-                    accessible-role: none; text: mark.more; color: Theme.faint; font-size: 11px;
+                    accessible-role: none; text: mark.more; color: Theme.faint; font-size: Theme.text-mark;
                     horizontal-alignment: center; vertical-alignment: center;
                 }
             }
@@ -708,7 +708,7 @@ export component CurveSheet inherits Rectangle {
                         horizontal-stretch: 1; min-width: 0px;
                         accessible-role: none;
                         text: (Curves.timeline ? "Energy, BPM and key · " : "Energy curve · ") + Curves.name;
-                        color: Theme.fg; font-size: 16px; font-weight: 650; vertical-alignment: center; overflow: elide;
+                        color: Theme.fg; font-size: Theme.text-heading; font-weight: 650; vertical-alignment: center; overflow: elide;
                     }
                     Legend {}
                 }
@@ -716,10 +716,10 @@ export component CurveSheet inherits Rectangle {
                     spacing: 8px;
                     VerticalLayout {
                         horizontal-stretch: 1; spacing: 2px; alignment: center;
-                        Text { text: Curves.headline; color: Theme.fg; font-size: 14px; font-weight: 600; wrap: word-wrap; }
+                        Text { text: Curves.headline; color: Theme.fg; font-size: Theme.text-row; font-weight: 600; wrap: word-wrap; }
                         Text {
                             text: Curves.timeline ? Curves.basis + (Curves.missing == "" ? "" : " " + Curves.missing) : Curves.detail;
-                            color: Theme.muted; font-size: 12.5px; wrap: word-wrap;
+                            color: Theme.muted; font-size: Theme.text-control; wrap: word-wrap;
                         }
                     }
                     if !Curves.timeline : VerticalLayout {
@@ -760,8 +760,8 @@ export component CurveSheet inherits Rectangle {
                 if !Curves.timeline : PointRow {}
                 HorizontalLayout {
                     height: 30px; spacing: 8px;
-                    if !Curves.timeline : ActionButton {
-                        label: "Clear curve"; quiet: true; enabled: Curves.has-curve && !Workspace.busy;
+                    if !Curves.timeline : TextButton {
+                        label: "Clear curve"; text-size: Theme.text-control; text-weight: 600; enabled: Curves.has-curve && !Workspace.busy;
                         clicked => { Curves.key("clear"); }
                     }
                     if Curves.note != "" : Announcer { text: Curves.note; }
@@ -769,7 +769,7 @@ export component CurveSheet inherits Rectangle {
                         horizontal-stretch: 1; min-width: 0px;
                         text: Curves.error;
                         accessible-live-region: assertive;
-                        color: Theme.danger; font-size: 12.5px; vertical-alignment: center; wrap: word-wrap; overflow: elide;
+                        color: Theme.danger; font-size: Theme.text-control; vertical-alignment: center; wrap: word-wrap; overflow: elide;
                     }
                     ActionButton { label: Curves.timeline ? "Done" : "Cancel"; enabled: !Workspace.busy; clicked => { Curves.cancel(); } }
                     if !Curves.timeline : ActionButton {

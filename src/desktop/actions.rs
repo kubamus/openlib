@@ -1,3 +1,5 @@
+#[cfg(debug_assertions)]
+mod action_steps;
 mod analyze;
 mod bulk;
 mod commands;
@@ -19,6 +21,7 @@ mod markers;
 #[cfg(debug_assertions)]
 mod playback;
 mod playlists;
+mod rating;
 #[cfg(debug_assertions)]
 mod scale;
 #[cfg(debug_assertions)]
@@ -429,6 +432,8 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
                                 | "workflow:phrases"
                                 | "find-matches"
                                 | "find-similar"
+                                | "edit-rating"
+                                | "edit-energy"
                         ) && state.cursor.as_ref() != Some(*id)
                 })
                 .cloned()
@@ -489,6 +494,7 @@ pub(super) fn bind(ui: &MainWindow, controller: &Controller) {
     workspace.on_quick_rate(move |index, stars| this.apply_quick_rate(index, stars));
     menus::bind(&workspace, controller);
     energy::bind(ui, controller);
+    rating::bind(ui, controller);
     vibes::bind(ui, controller);
     let this = controller.clone();
     workspace.on_close_quick_rate(move || {
@@ -628,10 +634,21 @@ impl Controller {
         ui.invoke_reveal_cursor();
     }
 
+    /// Shows a track in the library, with its details beside it.
+    fn inspect_track(&self, id: &str) {
+        let Some(ui) = self.ui() else { return };
+        self.reveal_track(id);
+        self.show_panel("details");
+        ui.global::<Workspace>().set_inspector_preparation(false);
+        self.render_inspector(true);
+        ui.invoke_reveal_cursor();
+    }
+
     fn close_inspector(&self) {
         self.save_metadata();
         if let Some(ui) = self.ui() {
             let view = ui.global::<Workspace>();
+            view.set_inspector_wants("".into());
             view.set_inspector_open(false);
         }
     }
@@ -707,13 +724,14 @@ impl Controller {
         // These act on the track table, so bring it back if a tool page covers it.
         if matches!(
             command,
-            "inspect" | "inspect-playing" | "filters" | "select-all" | "clear-filters"
+            "inspect" | "edit-rating" | "edit-energy" | "inspect-playing" | "filters" | "select-all" | "clear-filters"
                 | "toggle-mix-filter"
         ) && let Some(ui) = self.ui()
         {
             ui.global::<Workspace>().set_shelf("".into());
         }
         if self.set_builder_command(command, &ids, playlist.as_ref())?
+            || self.rate_command(command, &ids)?
             || self.energy_command(command, &ids, cursor.as_deref())?
             || self.vibe_command(command, &ids, cursor.as_deref())?
         {
@@ -751,11 +769,7 @@ impl Controller {
                 if let Some(ui) = self.ui() {
                     let id = ui.global::<Deck>().get_track_id();
                     ensure!(!id.is_empty(), "Load a track first.");
-                    self.reveal_track(&id);
-                    self.show_panel("details");
-                    ui.global::<Workspace>().set_inspector_preparation(false);
-                    self.render_inspector(true);
-                    ui.invoke_reveal_cursor();
+                    self.inspect_track(&id);
                 }
             }
             "rate-track" => {
@@ -782,6 +796,19 @@ impl Controller {
                     }
                 }
                 self.render_inspector(true);
+            }
+            // Track details with the keyboard on one of its scales.
+            "edit-rating" | "edit-energy" => {
+                self.show_panel("details");
+                if let Some(ui) = self.ui() {
+                    let view = ui.global::<Workspace>();
+                    // A tool page that is still at work stays in front.
+                    let shown = view.get_inspector_open() && !ui.global::<Workflows>().get_open();
+                    if shown && !view.get_inspector_id().is_empty() {
+                        view.set_inspector_preparation(false);
+                        view.set_inspector_wants(command["edit-".len()..].into());
+                    }
+                }
             }
             "close-inspector" => {
                 self.close_inspector();
@@ -1321,7 +1348,7 @@ impl Controller {
         let mut form = Form::new(
             FormKind::Filters,
             "Filter tracks",
-            "Filters apply to the current collection and combine with search.",
+            "",
             "Apply filters",
         );
         form.fields = vec![
@@ -1381,6 +1408,11 @@ impl Controller {
                 "Tags",
             ]),
         ));
+        // What belongs together shares a row, so that the whole form is in view.
+        for left in [0, 2, 5, 7, 9] {
+            form.fields[left].half = 1;
+            form.fields[left + 1].half = 2;
+        }
         form.actions = options(&["Clear filters", "Save as smart playlist…", "Customize filters…"]);
         self.show_form(form);
     }

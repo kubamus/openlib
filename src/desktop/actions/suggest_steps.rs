@@ -1603,17 +1603,20 @@ fn learning() -> Vec<Step> {
                     .invoke_open_shelf("settings".into());
                 Ok(())
             },
+            |stage| find(&stage.ui(), "Track columns").is_some(),
+        ),
+        step(
+            "further down, as the groups above can fill the window",
+            |stage| {
+                stage.picture("OPENLIB_SMOKE_SUGGEST_SETTINGS_SCREENSHOT")?;
+                let position = stage.at("Track columns", (0.5, 0.5))?;
+                stage.event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -200.0 })
+            },
             |stage| find(&stage.ui(), "Matches").is_some(),
         ),
         step(
             "their page",
-            |stage| {
-                stage.picture("OPENLIB_SMOKE_SUGGEST_SETTINGS_SCREENSHOT")?;
-                // The groups above it can fill the window.
-                let position = stage.at("Track columns", (0.5, 0.5))?;
-                stage.event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -200.0 })?;
-                stage.click("Matches")
-            },
+            |stage| stage.click("Matches"),
             |stage| {
                 page(stage, "Matches")
                     && find(&stage.ui(), "Learn from my sets").is_some()

@@ -139,18 +139,18 @@ component SlotRow inherits Rectangle {
         }
         if root.slot.rating == 3 : VectorIcon { x: 66px; y: 4px; size: 12px; name: "alert"; tint: Theme.fg; }
         Text {
-            x: 84px; width: parent.width - self.x - 14px; height: 100%;
+            x: 84px; width: parent.width - self.x - Theme.inset; height: 100%;
             accessible-role: none;
             text: root.slot.join;
             color: root.slot.rating == 3 ? Theme.fg : root.slot.rating == 2 ? Theme.muted : Theme.faint;
-            font-size: 12px; font-weight: root.slot.rating == 3 ? 650 : 450;
+            font-size: Theme.text-small; font-weight: root.slot.rating == 3 ? 650 : 450;
             vertical-alignment: center; overflow: elide;
         }
     }
     body := Rectangle {
         y: 20px; height: 46px;
         Rectangle {
-            x: 6px; width: parent.width - 12px;
+            x: 4px; width: parent.width - 8px;
             border-radius: Theme.radius;
             background: target.has-drag && root.zone == 1 ? Theme.key-fill : root.slot.target ? Theme.selection : root.pointed ? Theme.hover : transparent;
             border-width: root.current ? 2px : root.slot.target ? 1px : 0px;
@@ -175,7 +175,7 @@ component SlotRow inherits Rectangle {
             x: 8px; width: 30px; height: 100%;
             accessible-role: none; text: root.index + 1;
             color: root.slot.target ? Theme.fg : Theme.faint;
-            font-size: 12px; font-weight: root.slot.target ? 650 : 450;
+            font-size: Theme.text-small; font-weight: root.slot.target ? 650 : 450;
             horizontal-alignment: center; vertical-alignment: center;
         }
         // Under the number, where nothing else goes.
@@ -191,19 +191,19 @@ component SlotRow inherits Rectangle {
             x: 84px; y: root.slot.detail == "" ? 14px : 6px; width: parent.width - self.x - (root.slot.kind == 1 ? 150px : 74px); height: 18px;
             accessible-role: none; text: root.slot.title;
             color: root.slot.kind == 0 ? Theme.fg : Theme.muted;
-            font-size: 13.5px; font-weight: root.slot.kind == 1 ? 500 : 600; vertical-alignment: center; overflow: elide;
+            font-size: Theme.text-row; font-weight: root.slot.kind == 1 ? 500 : 600; vertical-alignment: center; overflow: elide;
         }
         Text {
             x: 84px; y: 24px; width: parent.width - self.x - 74px; height: 16px;
-            accessible-role: none; text: root.slot.detail; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
+            accessible-role: none; text: root.slot.detail; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; overflow: elide;
         }
         if !root.active && root.slot.kind == 0 : Text {
-            x: parent.width - 70px; y: 3px; width: 56px; height: 18px;
-            accessible-role: none; text: root.slot.bpm; color: Theme.fg; font-size: 13px; font-weight: 600;
+            x: parent.width - Theme.inset - 56px; y: 3px; width: 56px; height: 18px;
+            accessible-role: none; text: root.slot.bpm; color: Theme.fg; font-size: Theme.text-body; font-weight: 600;
             horizontal-alignment: right; vertical-alignment: center;
         }
         if !root.active && root.slot.key != "" && root.slot.key != "—" : KeyBadge {
-            x: parent.width - self.width - 14px; y: 24px; width: 34px; height: 18px;
+            x: parent.width - Theme.inset - self.width; y: 24px; width: 34px; height: 18px;
             key: root.slot.key; tint: TableLayout.key-color(root.slot.key);
         }
         // Transparent instead of hidden, so assistive technology always finds them.
@@ -276,13 +276,13 @@ component SlotList inherits Rectangle {
         background: Theme.accent;
     }
     if Sets.slots.length == 0 : VerticalLayout {
-        padding: 18px; padding-top: 20px;
+        padding: Theme.inset; padding-top: 20px;
         spacing: 4px;
         alignment: start;
-        Text { text: "Nothing in this set yet"; color: Theme.fg; font-size: 13.5px; font-weight: 600; }
+        Text { text: "Nothing in this set yet"; color: Theme.fg; font-size: Theme.text-row; font-weight: 600; }
         Text {
             text: "Drag tracks here, or point at a track in the table and choose its plus. An empty slot keeps a place for something you have yet to find.";
-            color: Theme.muted; font-size: 12.5px; wrap: word-wrap;
+            color: Theme.muted; font-size: Theme.text-control; wrap: word-wrap;
         }
         HorizontalLayout {
             padding-top: 10px; alignment: start;
@@ -379,7 +379,7 @@ component MaybeRow inherits Rectangle {
         Workspace.open-context-menu("maybe", root.slot.track-id, root.index, x, y);
     }
     Rectangle {
-        x: 6px; width: parent.width - 12px;
+        x: 4px; width: parent.width - 8px;
         border-radius: Theme.radius;
         background: root.pointed ? Theme.hover : transparent;
         border-width: root.current ? 2px : 0px; border-color: Theme.focus;
@@ -407,19 +407,19 @@ component MaybeRow inherits Rectangle {
     Text {
         x: 84px; y: root.slot.detail == "" ? 14px : 6px; width: parent.width - self.x - 74px; height: 18px;
         accessible-role: none; text: root.slot.title; color: root.slot.kind == 0 ? Theme.fg : Theme.muted;
-        font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
+        font-size: Theme.text-row; font-weight: 600; vertical-alignment: center; overflow: elide;
     }
     Text {
         x: 84px; y: 24px; width: parent.width - self.x - 74px; height: 16px;
-        accessible-role: none; text: root.slot.detail; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
+        accessible-role: none; text: root.slot.detail; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; overflow: elide;
     }
     if !root.active && root.slot.kind == 0 : Text {
-        x: parent.width - 70px; y: 3px; width: 56px; height: 18px;
-        accessible-role: none; text: root.slot.bpm; color: Theme.fg; font-size: 13px; font-weight: 600;
+        x: parent.width - Theme.inset - 56px; y: 3px; width: 56px; height: 18px;
+        accessible-role: none; text: root.slot.bpm; color: Theme.fg; font-size: Theme.text-body; font-weight: 600;
         horizontal-alignment: right; vertical-alignment: center;
     }
     if !root.active && root.slot.key != "" && root.slot.key != "—" : KeyBadge {
-        x: parent.width - self.width - 14px; y: 24px; width: 34px; height: 18px;
+        x: parent.width - Theme.inset - self.width; y: 24px; width: 34px; height: 18px;
         key: root.slot.key; tint: TableLayout.key-color(root.slot.key);
     }
     back := IconButton {
@@ -465,7 +465,7 @@ component MaybeShelf inherits Rectangle {
         accessible-action-expand => { self.flip(); }
         function flip() { if (root.count > 0) { Sets.maybe-open = !Sets.maybe-open; } }
         if head-focus.has-focus && Focus.by-keys : Rectangle {
-            x: 6px; y: 4px; width: parent.width - 12px; height: parent.height - 8px;
+            x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
             border-radius: Theme.radius; border-width: 2px; border-color: Theme.focus;
         }
         head-focus := FocusScope {
@@ -477,14 +477,14 @@ component MaybeShelf inherits Rectangle {
         }
         head-hit := TouchArea { enabled: root.count > 0; clicked => { head.flip(); } }
         Text {
-            x: 18px; height: 100%; width: root.count == 0 ? 50px : parent.width - 60px;
+            x: Theme.inset; height: 100%; width: root.count == 0 ? 50px : parent.width - 60px;
             accessible-role: none; text: root.label;
-            color: root.count == 0 ? Theme.muted : Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center;
+            color: root.count == 0 ? Theme.muted : Theme.fg; font-size: Theme.text-body; font-weight: 600; vertical-alignment: center;
         }
         if root.count == 0 : Text {
             x: 70px; height: 100%; width: parent.width - 84px;
             accessible-role: none; text: "Drop tracks you are not sure about";
-            color: Theme.faint; font-size: 12px; vertical-alignment: center; overflow: elide;
+            color: Theme.faint; font-size: Theme.text-small; vertical-alignment: center; overflow: elide;
         }
         if root.count > 0 : VectorIcon { x: parent.width - 30px; y: 13px; size: 12px; name: root.open ? "chevron-down" : "chevron-right"; tint: Theme.muted; }
     }
@@ -537,8 +537,8 @@ component MaybeShelf inherits Rectangle {
 // The open set, in the side panel.
 export component SetPanel inherits Rectangle {
     Text {
-        x: 18px; y: 4px; width: parent.width - 18px - 112px; height: 28px;
-        text: Sets.name; color: Theme.fg; font-size: 15px; font-weight: 650;
+        x: Theme.inset; y: 4px; width: parent.width - Theme.inset - 112px; height: 28px;
+        text: Sets.name; color: Theme.fg; font-size: Theme.text-heading; font-weight: 650;
         vertical-alignment: center; overflow: elide;
         accessible-role: text; accessible-label: "Set, " + Sets.name;
     }
@@ -566,17 +566,17 @@ export component SetPanel inherits Rectangle {
         }
     }
     Text {
-        x: 18px; y: 32px; width: parent.width - 36px; height: 20px;
+        x: Theme.inset; y: 32px; width: parent.width - 2 * Theme.inset; height: 20px;
         text: Sets.length + (Sets.unknown-length == "" ? "" : " · " + Sets.unknown-length);
-        color: Theme.muted; font-size: 12.5px; vertical-alignment: center; overflow: elide;
+        color: Theme.muted; font-size: Theme.text-control; vertical-alignment: center; overflow: elide;
     }
     // The line keeps its place when the last weak transition is gone.
     if Sets.weak == 0 && Sets.slots.length > 1 : Text {
-        x: 18px; y: 54px; width: parent.width - 36px; height: 26px;
-        text: "No weak transitions"; color: Theme.faint; font-size: 12.5px; vertical-alignment: center;
+        x: Theme.inset; y: 54px; width: parent.width - 2 * Theme.inset; height: 26px;
+        text: "No weak transitions"; color: Theme.faint; font-size: Theme.text-control; vertical-alignment: center;
     }
     if Sets.weak > 0 : ActionButton {
-        x: 10px; y: 54px; width: self.preferred-width; height: 26px;
+        x: Theme.inset - 8px; y: 54px; width: self.preferred-width; height: 26px;
         min-height: 26px; max-height: 26px;
         icon: "alert"; icon-size: 13px; quiet: true; horizontal-padding: 8px;
         icon-tint: Theme.fg;
@@ -633,22 +633,23 @@ component PageRow inherits Rectangle {
             }
         }
     }
-    VectorIcon { x: 14px; y: 19px; name: "setlist"; size: 18px; tint: Theme.muted; }
+    VectorIcon { x: Theme.inset; y: 19px; name: "setlist"; size: 18px; tint: Theme.muted; }
     Text {
         x: 46px; y: 10px; width: parent.width - self.x - length-text.width - 66px; height: 18px;
-        accessible-role: none; text: root.set.name; color: Theme.fg; font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
+        accessible-role: none; text: root.set.name; color: Theme.fg; font-size: Theme.text-row; font-weight: 600; vertical-alignment: center; overflow: elide;
     }
     Text {
         x: 46px; y: 29px; width: parent.width - self.x - length-text.width - 66px; height: 16px;
-        accessible-role: none; text: root.set.detail; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; overflow: elide;
+        accessible-role: none; text: root.set.detail; color: Theme.muted; font-size: Theme.text-control; vertical-alignment: center; overflow: elide;
     }
     length-text := Text {
         x: parent.width - self.width - 50px; width: self.preferred-width; height: 100%;
-        accessible-role: none; text: root.set.length; color: Theme.muted; font-size: 12.5px; vertical-alignment: center;
+        accessible-role: none; text: root.set.length; color: Theme.muted; font-size: Theme.text-control; vertical-alignment: center;
     }
     more := IconButton {
         x: parent.width - 42px; y: 13px; width: 30px; height: 30px; horizontal-padding: 0px;
-        opacity: root.pointed || root.current ? 1 : 0;
+        // At rest it is only a hint, as there is room for it.
+        opacity: root.pointed || root.current ? 1 : 0.45;
         icon: "more"; icon-size: 15px; quiet: true; tab-stop: false;
         description: "Actions for " + root.set.name; tooltip: "More";
         clicked => { root.menu(self.absolute-position.x, self.absolute-position.y + self.height + 2px); }
@@ -658,11 +659,11 @@ component PageRow inherits Rectangle {
 
 export component SetsPage inherits Rectangle {
     background: Theme.base;
-    private property <length> gutter: max(24px, (root.width - 760px) / 2);
+    private property <length> gutter: Theme.page-margin(root.width);
     private property <length> column: root.width - 2 * root.gutter;
 
     if Sets.total > 0 : Rectangle {
-        x: root.gutter; y: 20px; width: root.column; height: 30px;
+        x: root.gutter; y: 16px; width: root.column; height: 30px;
         find := TextField {
             x: 0px; width: min(280px, parent.width - buttons.width - 12px);
             icon: "search"; clearable: true;
@@ -680,7 +681,7 @@ export component SetsPage inherits Rectangle {
         }
     }
     if Sets.rows.length > 0 : keys := FocusScope {
-        x: root.gutter; y: 66px; width: root.column; height: max(0px, root.height - 66px - 16px);
+        x: root.gutter; y: 62px; width: root.column; height: max(0px, root.height - 62px - 16px);
         private property <int> cursor;
         private property <int> last: Sets.rows.length - 1;
         changed last => { self.cursor = clamp(self.cursor, 0, max(0, self.last)); }
@@ -729,12 +730,12 @@ export component SetsPage inherits Rectangle {
         spacing: 8px;
         Text {
             text: Sets.total > 0 ? "No set with that name" : "Plan a set before you play it";
-            color: Theme.fg; font-size: 18px; font-weight: 650; horizontal-alignment: center;
+            color: Theme.fg; font-size: Theme.text-title; font-weight: 650; horizontal-alignment: center;
         }
         Text {
             text: Sets.total > 0 ? "Try another word, or clear the search." :
                 "A set is a list of slots to fill from your library. It shows how each track goes into the next and how long it all runs, and you can save it as a playlist when it is ready.";
-            color: Theme.muted; font-size: 13px; horizontal-alignment: center; wrap: word-wrap;
+            color: Theme.muted; font-size: Theme.text-body; horizontal-alignment: center; wrap: word-wrap;
         }
         if Sets.total == 0 : HorizontalLayout {
             alignment: center; spacing: 8px; padding-top: 14px;

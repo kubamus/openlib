@@ -1,4 +1,4 @@
-import { Theme, ActionButton, StyledCheckBox } from "theme.slint";
+import { Theme, TextButton, StyledCheckBox } from "theme.slint";
 import { Workspace } from "workspace-data.slint";
 import { Focus } from "focus.slint";
 import { Scales, StepTip } from "scales.slint";
@@ -71,8 +71,8 @@ component EnergySteps inherits Rectangle {
             width: 100%; height: 100%;
             text: index + 1;
             color: parent.filled ? Theme.key-text : hit.has-hover || parent.outlined ? Theme.fg : Theme.faint;
-            font-size: 11.5px;
-            font-weight: index + 1 == root.shown ? 700 : 500;
+            font-size: Theme.text-small;
+            font-weight: index + 1 == root.shown ? 650 : 500;
             horizontal-alignment: center; vertical-alignment: center;
             accessible-role: none;
         }
@@ -92,41 +92,39 @@ component EnergySteps inherits Rectangle {
 }
 
 export component EnergyControl inherits VerticalLayout {
+    forward-focus: steps;
     spacing: 5px;
     HorizontalLayout {
         height: 20px;
         spacing: 6px;
-        Text { accessible-role: none; text: "Energy"; color: Theme.muted; font-size: 12px; font-weight: 500; vertical-alignment: center; }
+        Text { accessible-role: none; text: "Energy"; color: Theme.muted; font-size: Theme.text-small; font-weight: 500; vertical-alignment: center; }
         Rectangle { horizontal-stretch: 1; }
         Text {
             text: Energy.level > 0 ? Energy.level + " / 10" : Energy.estimate > 0 ? "~" + Energy.estimate + " / 10" : "";
-            color: Theme.faint; font-size: 12px; vertical-alignment: center;
+            color: Theme.faint; font-size: Theme.text-small; vertical-alignment: center;
             accessible-role: none;
         }
-        if Energy.level > 0 || Energy.estimate > 0 : ActionButton {
-            label: "Clear"; quiet: true;
+        if Energy.level > 0 || Energy.estimate > 0 : TextButton {
+            label: "Clear"; line: 20px; text-size: Theme.text-small;
             description: "Clear energy";
-            min-height: 20px; preferred-height: 20px; max-height: 20px;
-            horizontal-padding: 6px; text-size: 12px;
             clicked => { Energy.set(0); Focus.settle(); }
         }
     }
-    EnergySteps {}
+    steps := EnergySteps {}
     // As high as its button or two lines of text, so what follows stays put.
     HorizontalLayout {
         height: 32px;
-        spacing: 2px;
+        spacing: 8px;
         Text {
             horizontal-stretch: 1; min-width: 0px;
             text: Energy.origin;
-            color: Theme.muted; font-size: 12px; wrap: word-wrap; vertical-alignment: center;
+            color: Theme.muted; font-size: Theme.text-small; wrap: word-wrap; vertical-alignment: center;
         }
-        if Energy.offer != "" : ActionButton {
-            y: 1px;
-            label: Energy.offer; quiet: true;
+        if Energy.offer != "" : TextButton {
+            line: 32px;
+            label: Energy.offer; text-size: Theme.text-small;
             description: Energy.offer == "Estimate" ? "Estimate energy…" : "Use estimated energy " + Energy.estimate;
             enabled: Energy.offer != "Estimate" || (!Workspace.inspector-missing && !Workspace.busy);
-            horizontal-padding: 4px; text-size: 12px;
             clicked => { Energy.offered(); Focus.settle(); }
         }
     }
@@ -143,7 +141,7 @@ export component EnergyControl inherits VerticalLayout {
         }
         Text {
             text: Energy.level > 0 ? "Settings → Energy can fit the other estimates to the value you set here." : "Set the energy yourself first. Then it can guide the other estimates.";
-            color: Theme.faint; font-size: 12px; wrap: word-wrap;
+            color: Theme.faint; font-size: Theme.text-small; wrap: word-wrap;
             // Measured before it has a width otherwise, and Track details cannot scroll to its end.
             width: root.width;
         }

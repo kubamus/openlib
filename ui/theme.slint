@@ -15,7 +15,7 @@ export component TipBody inherits Rectangle {
     border-radius: Theme.radius-nav;
     HorizontalLayout {
         padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
-        Text { max-width: root.limit; text: root.text; color: Theme.fg; font-size: 12px; vertical-alignment: center; wrap: word-wrap; accessible-role: none; }
+        Text { max-width: root.limit; text: root.text; color: Theme.fg; font-size: Theme.text-small; vertical-alignment: center; wrap: word-wrap; accessible-role: none; }
     }
 }
 
@@ -85,7 +85,7 @@ export component ActionButton inherits Rectangle {
     in property <bool> keyed;
     in property <brush> icon-tint: root.ink;
     in property <length> horizontal-padding: root.label == "" ? 7px : 12px;
-    in property <length> text-size: 12.5px;
+    in property <length> text-size: Theme.text-control;
     in property <int> text-weight: 600;
     // The text of a quiet button at rest.
     in property <brush> quiet-ink: Theme.muted;
@@ -188,19 +188,21 @@ export component TextButton inherits Rectangle {
     in property <bool> checked;
     in property <bool> elides;
     in property <brush> ink: Theme.muted;
-    in property <length> text-size: 13px;
+    in property <length> text-size: Theme.text-body;
     in property <int> text-weight: 500;
+    // The height of the line it stands in.
+    in property <length> line: 30px;
     callback clicked;
     out property <bool> keyboard-focus: button.keyboard-focus;
     min-width: root.elides ? 0px : self.preferred-width;
     preferred-width: button.wanted - 16px;
     max-width: self.preferred-width;
-    height: 30px;
+    height: root.line;
     horizontal-stretch: 0;
     forward-focus: button;
     button := ActionButton {
         out property <length> wanted: self.min-width;
-        x: -8px; y: 2px; width: parent.width + 16px; height: 26px;
+        x: -8px; height: min(26px, root.line); y: (root.line - self.height) / 2; width: parent.width + 16px;
         horizontal-padding: 8px; quiet: true; quiet-ink: root.ink;
         text-size: root.text-size; text-weight: root.text-weight;
         label: root.label; description: root.description; tooltip: root.tooltip;
@@ -301,7 +303,7 @@ export component Segments inherits Rectangle {
                 width: 100%; height: 100%;
                 text: label;
                 color: index == root.current || hit.has-hover ? Theme.fg : Theme.muted;
-                font-size: 12.5px;
+                font-size: Theme.text-control;
                 font-weight: 600;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -481,7 +483,7 @@ export component StyledCheckBox inherits Rectangle {
             min-width: 0px;
             text: root.text;
             color: hit.has-hover ? Theme.fg : Theme.fg.transparentize(0.08);
-            font-size: 13px;
+            font-size: Theme.text-body;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
@@ -504,7 +506,7 @@ export component StyledCheckBox inherits Rectangle {
 
 export component Subtle inherits Text {
     color: Theme.muted;
-    font-size: 12px;
+    font-size: Theme.text-small;
     vertical-alignment: center;
     overflow: elide;
 }
@@ -525,7 +527,7 @@ export component KeyBadge inherits Rectangle {
         width: 100%; height: 100%;
         text: root.key;
         color: root.known ? root.tint : Theme.muted;
-        font-size: 12.5px;
+        font-size: Theme.text-control;
         font-weight: 650;
         horizontal-alignment: root.quiet ? right : center;
         vertical-alignment: center;
@@ -550,7 +552,7 @@ export component UnderlineTab inherits Rectangle {
     in property <string> label;
     in property <bool> active;
     in property <int> index;
-    in property <length> text-size: 13px;
+    in property <length> text-size: Theme.text-body;
     in property <string> description: root.label;
     in property <bool> ring;
     callback chosen();

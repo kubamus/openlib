@@ -110,7 +110,7 @@ component Row inherits Rectangle {
             x: 136px; width: parent.width - self.x - 14px; height: 100%;
             accessible-role: none; text: root.slot.join;
             color: root.slot.rating == 3 ? Theme.fg : root.slot.rating == 2 ? Theme.muted : Theme.faint;
-            font-size: 12px; font-weight: root.slot.rating == 3 ? 650 : 450;
+            font-size: Theme.text-small; font-weight: root.slot.rating == 3 ? 650 : 450;
             vertical-alignment: center; overflow: elide;
         }
     }
@@ -129,13 +129,13 @@ component Row inherits Rectangle {
             x: 6px; width: 32px; height: 100%;
             accessible-role: none; text: root.index + 1;
             color: root.slot.quiet ? Theme.faint : Theme.fg;
-            font-size: 12px; font-weight: root.slot.quiet ? 450 : 650;
+            font-size: Theme.text-small; font-weight: root.slot.quiet ? 450 : 650;
             horizontal-alignment: center; vertical-alignment: center;
         }
         if root.slot.pinned : VectorIcon { x: 17px; y: 32px; size: 10px; name: "pin"; tint: Theme.muted; }
         if root.slot.moved != "" : Text {
             x: 38px; width: 54px; height: 100%;
-            accessible-role: none; text: root.slot.moved; color: Theme.muted; font-size: 12px;
+            accessible-role: none; text: root.slot.moved; color: Theme.muted; font-size: Theme.text-small;
             vertical-alignment: center; overflow: elide;
         }
         box := Rectangle {
@@ -169,22 +169,22 @@ component Row inherits Rectangle {
             x: 136px; y: root.slot.detail == "" ? 14px : 6px; width: root.title-width; height: 18px;
             accessible-role: none; text: root.slot.title;
             color: root.slot.quiet || root.slot.kind != 0 ? Theme.muted : Theme.fg;
-            font-size: 13.5px; font-weight: root.slot.quiet || root.slot.kind != 0 ? 500 : 600; vertical-alignment: center; overflow: elide;
+            font-size: Theme.text-row; font-weight: root.slot.quiet || root.slot.kind != 0 ? 500 : 600; vertical-alignment: center; overflow: elide;
         }
         Text {
             x: 136px; y: 24px; width: root.title-width; height: 16px;
             accessible-role: none; text: root.slot.detail; color: root.slot.quiet ? Theme.faint : Theme.muted;
-            font-size: 12px; vertical-alignment: center; overflow: elide;
+            font-size: Theme.text-small; vertical-alignment: center; overflow: elide;
         }
         if root.beside : Text {
             x: 136px + root.title-width + 12px; width: root.room - root.title-width - 24px; height: 100%;
             accessible-role: none; text: root.slot.note; color: Theme.muted;
-            font-size: 12px; vertical-alignment: center; wrap: word-wrap; overflow: elide;
+            font-size: Theme.text-small; vertical-alignment: center; wrap: word-wrap; overflow: elide;
         }
         if root.slot.kind == 0 : Text {
             x: parent.width - root.facts; width: 46px; height: 100%;
             accessible-role: none; text: root.slot.bpm; color: root.slot.quiet ? Theme.muted : Theme.fg;
-            font-size: 13px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center;
+            font-size: Theme.text-body; font-weight: 600; horizontal-alignment: right; vertical-alignment: center;
         }
         if root.slot.kind == 0 && root.slot.key != "" && root.slot.key != "—" : KeyBadge {
             x: parent.width - 86px; y: 14px; width: 34px; height: 18px;
@@ -195,7 +195,7 @@ component Row inherits Rectangle {
             x: parent.width - 48px; width: 34px; height: 100%;
             accessible-role: none; text: root.slot.energy == "" ? "—" : root.slot.energy;
             color: root.slot.quiet || root.slot.energy == "" ? Theme.faint : Theme.muted;
-            font-size: 13px; horizontal-alignment: right; vertical-alignment: center;
+            font-size: Theme.text-body; horizontal-alignment: right; vertical-alignment: center;
         }
         play := IconButton {
             visible: root.slot.kind == 0;
@@ -231,13 +231,13 @@ export component SetPlanSheet inherits Rectangle {
                 Text {
                     height: 22px;
                     accessible-role: none; text: SetPlan.title + " · " + SetPlan.name;
-                    color: Theme.fg; font-size: 16px; font-weight: 650; vertical-alignment: center; overflow: elide;
+                    color: Theme.fg; font-size: Theme.text-heading; font-weight: 650; vertical-alignment: center; overflow: elide;
                 }
                 if !SetPlan.reorder : HorizontalLayout {
                     height: 30px; spacing: 12px;
                     Text {
                         horizontal-stretch: 1; min-width: 0px;
-                        text: SetPlan.rules; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; wrap: word-wrap; overflow: elide;
+                        text: SetPlan.rules; color: Theme.muted; font-size: Theme.text-control; vertical-alignment: center; wrap: word-wrap; overflow: elide;
                     }
                     if SetPlan.presets.length > 1 : Select {
                         width: 200px; horizontal-stretch: 0;
@@ -261,12 +261,12 @@ export component SetPlanSheet inherits Rectangle {
                         Text {
                             height: 19px; min-width: 0px;
                             text: SetPlan.headline; accessible-label: SetPlan.headline-spoken; accessible-live-region: polite;
-                            color: Theme.fg; font-size: 14px; font-weight: 600; vertical-alignment: center; overflow: elide;
+                            color: Theme.fg; font-size: Theme.text-row; font-weight: 600; vertical-alignment: center; overflow: elide;
                         }
                         Text {
                             height: 17px; min-width: 0px;
                             text: SetPlan.detail;
-                            color: Theme.muted; font-size: 12.5px; vertical-alignment: center; overflow: elide;
+                            color: Theme.muted; font-size: Theme.text-control; vertical-alignment: center; overflow: elide;
                         }
                     }
                     if SetPlan.reorder && SetPlan.better : VerticalLayout {
@@ -338,7 +338,7 @@ export component SetPlanSheet inherits Rectangle {
                         text: SetPlan.error != "" ? SetPlan.error : SetPlan.slow ? (SetPlan.reorder ? "Looking for a better order…" : "Looking for tracks…") : SetPlan.note;
                         accessible-live-region: SetPlan.error != "" ? assertive : polite;
                         color: SetPlan.error != "" ? Theme.danger : Theme.muted;
-                        font-size: 12.5px; vertical-alignment: center; wrap: word-wrap; overflow: elide;
+                        font-size: Theme.text-control; vertical-alignment: center; wrap: word-wrap; overflow: elide;
                     }
                     ActionButton {
                         label: SetPlan.submit == "" ? "Close" : "Cancel"; enabled: !Workspace.busy;

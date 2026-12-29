@@ -10,18 +10,19 @@
 4. **Quiet until needed.** Checkboxes and play buttons appear on the row you point at. Preparation opens under the stage on request.
 5. **Nothing moves under the pointer.** Switching something changes how it looks, not where it or its neighbours are, so hands can learn the place.
 6. **Plain words.** Name the job ("Find duplicates"), not the mechanism.
-7. **One filled button in a view.** Settings are rows, the name on the left and the value on the right, without boxes. A control stands beside what it acts on: a track's on its side, what concerns both between them. A warning shows only when there is one, on a line that always keeps its height.
+7. **One filled button in a view.** It is what the view is for: adding the chosen match, marking as reviewed, a new set. **Add music** is quiet, because it is not what a DJ does all day. Settings are rows, the name on the left and the value on the right, without boxes. A control stands beside what it acts on: a track's on its side, what concerns both between them. A warning shows only when there is one, on a line that always keeps its height.
 
 ## Layout
 
 | Area | Size | Rules |
 |---|---|---|
 | Sidebar | Resizable, at least 180 px | Words, not a menu of icons. Library views are headings, playlists are a list, tools are small text at the bottom. The current place is brighter, with its count beside it. It has no background of its own. Hidden with ⌃⌘S; a 36 px strip then holds the window buttons. |
-| Stage | Full, short or a single line | The remaining height decides. **Add to playlist** stays in every size, except in a narrow window with the cue editor closed. The table keeps at least five rows in a normal window. |
+| Stage | Full, short or a single line | The remaining height decides. Full, it also has the stars of the loaded track. **Add to playlist** and the stars give way in a narrow window, and are then still in **⋯**, which stays in every size. The title, the cover and **⋯** open one menu, which is about the loaded track whatever the table shows. The table keeps at least five rows in a normal window. |
 | Preparation | Under the stage | Cues, Beatgrid, Phrases and Timeline. Opening it hides nothing: the side panel stays beside it, search and filters stay above the table, and its waveform gets shorter before the stage does. |
-| Filter row | 30 px controls | Search, then filters, then the count, then adding music on the right. The user says which filters and in which order. `src/desktop/filter_row.rs` alone works out what fits and where it stands; a button never gets wider with its value, so choosing moves nothing. In Incoming the filled button is the one that marks as reviewed, and **Add music** is quiet. |
-| Table | Rows 48 px, compact 29 px | Runs from edge to edge and fades at the right edge when more columns follow. Spare width goes to the waveform and the title. |
-| Side panel | Resizable | A raised card, 8 px from the window edge. Matches, Details, Queue and, while a set is open, Set. At least 290 px wide, 330 px with a set. Docked when it fits, beside the table and the cue editor; over the table when it does not. The button beside **Add music** opens and closes it, and never moves. |
+| Filter row | 30 px controls | Search, then filters, then the count, then adding music on the right. The user says which filters and in which order. `src/desktop/filter_row.rs` alone works out what fits and where it stands; a button never gets wider with its value, so choosing moves nothing. **Add music** is quiet and always there. |
+| Table | Rows 48 px, compact 29 px | Runs from edge to edge and fades at the right edge when more columns follow. Spare width goes to the waveform, up to 300 px, and the title. On the row under the pointer, **Add to queue** (or to the open set) and **⋯** lie over the last column, at the same place in every row. |
+| Side panel | Resizable | A raised card, 8 px from the window edge. In every tab the words start and end on `Theme.inset` (16 px), and what lights up under a row stands 4 px from the edge. Matches, Details, Queue and, while a set is open, Set. At least 290 px wide, 330 px with a set. Docked when it fits, beside the table and the cue editor; over the table when it does not. The button beside **Add music** opens and closes it, and never moves. |
+| Tool pages, Sets page | One column of at most 760 px, in the middle | The title (22 px) stands over the left edge of the column with one line below it, and the way back hangs beside it. In a narrow window it stands before the title. `Theme.page-margin` works out what is beside the column. |
 | Sets page | In place of the table | Opened from the "Sets" heading in the sidebar. Search, **From a tracklist…**, **New set**, then one row per set: name, date and tracks, and its length against the target. Opening a set goes back to the library with the set in the side panel. |
 
 Everything in the content column starts and ends on `Theme.gutter` (24 px). The window works down to 820 × 620: labels shorten first, then secondary actions move into a menu. A control never disappears without another way to reach it.
@@ -45,7 +46,9 @@ They live in [`ui/tokens.slint`](ui/tokens.slint). Do not write a new colour in 
 
 Keys sit on a colour wheel in harmonic order, so keys that mix have neighbouring colours. The key is always written out as well; colour is never the only signal.
 
-- **Type:** DM Sans, with Menlo only for times that change constantly. Use weight and tone before size.
+- **Type:** DM Sans, with Menlo only for times that change constantly. Use weight and tone before size. Sizes are `text-mark` 11, `text-small` 12, `text-control` 12.5, `text-body` 13, `text-row` 13.5, `text-heading` 16, `text-title` 18 and `text-page` 22, and weights 450, 500, 600 and 650. Only the stage has larger ones. `tests/design.rs` fails for any other.
+- **Space:** 24 around the content (`gutter`), 16 within a card (`inset`), 24 between groups, 8 between controls in a form, 6 between buttons in a row, 4 between two lines that belong together. Something that lights up under the pointer reaches 8 past its words, so that the words line up with what is above them: use `TextButton`.
+- **Forms:** two fields that belong together, such as the lowest and the highest BPM, share a row (`half` in `EditorField`).
 - **Corners:** art 5, navigation 6, controls 7, cards 10, dialogs 14.
 - **Controls:** 30 px high.
 
@@ -66,6 +69,7 @@ Keys sit on a colour wheel in harmonic order, so keys that mix have neighbouring
 | `EnergyControl` | `ui/energy.slint` | Ten steps under Rating in Track details. The logic is in `src/desktop/actions/energy.rs`, the page that tunes the scale in `src/desktop/workflows/energy.rs` |
 | `VibeGrid` | `ui/vibe-grid.slint` | Seven pairs of opposites and the user's own vibes, always in the same place. One stop, with arrows inside |
 | `ScaleFilter`, `ScaleMenu`, `FilterRowEditor` | `ui/filters.slint` | The Energy and Rating buttons, their one chooser, and the sheet of the filter row. The chooser is one row of steps: a click is one level, **Add range** or a drag makes it a range, and it stays open while choices are tried |
+| `Stars` | `ui/scales.slint` | A rating as five stars, in the table and on the stage. A click on the last lit one clears it |
 | `StepTips` | `ui/scales.slint` | The one tip above a star or an energy level, which changes its words without going away. The words are from `src/desktop/scale_words.rs`, also for the chooser and VoiceOver |
 | `VibeDetails`, `VibeFilter`, `VibeMenu`, `VibeSheets` | `ui/vibes.slint` | The lines in Track details, the filter, and the sheets for the model, a new vibe and genres. The logic is in `src/desktop/actions/vibes.rs`, `vibe_maker.rs` and `genres.rs`, the words in `vibe_words.rs`, the page in Settings in `src/desktop/workflows/vibes.rs` |
 | `Preparation` | `ui/preparation.slint` | |

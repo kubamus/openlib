@@ -12,7 +12,7 @@ mod waveform_render;
 use std::{
     borrow::Borrow,
     cell::{Cell, RefCell},
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::Path,
     rc::Rc,
     sync::{
@@ -287,6 +287,8 @@ struct Inner {
     metronome: RefCell<metronome::Metronome>,
     /// The transition preview has the sound. No track is loaded or started meanwhile.
     away: Cell<bool>,
+    /// Tracks whose new rating is on its way to the library, once for each edit.
+    rating_edits: RefCell<HashMap<String, usize>>,
     timer: Timer,
     media_keys: MediaKeys,
     refresh_catalog: Box<dyn Fn()>,
@@ -465,6 +467,7 @@ impl Playback {
             detail_renderer,
             wave_loader,
             elapsed_second: Cell::new(0),
+            rating_edits: RefCell::default(),
             precise_millis: Cell::new(0),
             phrase_request,
             metronome: RefCell::default(),
@@ -1499,6 +1502,44 @@ impl Playback {
         }
     }
 
+    pub(super) fn rating_started(&self, ids: &[String], stars: i32) {
+        let mut edits = self.0.rating_edits.borrow_mut();
+        for id in ids {
+            *edits.entry(id.clone()).or_default() += 1;
+        }
+        drop(edits);
+        if let Some(ui) = self.0.ui.upgrade() {
+            let deck = ui.global::<Deck>();
+            if ids.iter().any(|id| deck.get_track_id() == id.as_str()) {
+                deck.set_rating(stars);
+            }
+        }
+    }
+
+    /// `saved` is the new rating, or nothing when it could not be written.
+    pub(super) fn rating_finished(&self, ids: &[String], saved: Option<Value>) {
+        let mut edits = self.0.rating_edits.borrow_mut();
+        for id in ids {
+            if let Some(count) = edits.get_mut(id) {
+                *count -= 1;
+                if *count == 0 {
+                    edits.remove(id);
+                }
+            }
+        }
+        drop(edits);
+        match saved {
+            // The library is read again only after this, and something else can show the track first.
+            Some(rating) => {
+                let mut state = self.0.state.borrow_mut();
+                if ids.iter().any(|id| id == state.track_id()) {
+                    state.track["rating"] = rating;
+                }
+            }
+            None => self.publish_track(),
+        }
+    }
+
     fn publish_track(&self) {
         let Some(ui) = self.0.ui.upgrade() else {
             return;
@@ -1506,6 +1547,13 @@ impl Playback {
         let deck = ui.global::<Deck>();
         let mut state = self.0.state.borrow_mut();
         if let Some(track) = TrackSummary::parse(&state.track) {
+            // What is shown is newer than the library until the last edit is through.
+            let edited = deck.get_track_id() == track.id
+                && self.0.rating_edits.borrow().contains_key(&track.id);
+            if !edited {
+                let rating = state.track["rating"].as_f64().unwrap_or_default();
+                deck.set_rating(rating.round() as i32);
+            }
             deck.set_track_id(track.id.into());
             deck.set_title(track.title.into());
             deck.set_artist(if track.artist.is_empty() {
@@ -1542,6 +1590,7 @@ impl Playback {
             );
         } else {
             deck.set_track_id("".into());
+            deck.set_rating(0);
             deck.set_title("".into());
             deck.set_artist("".into());
             deck.set_bpm_label("".into());

@@ -27,7 +27,7 @@ component Cell inherits Rectangle {
         x: 10px; width: parent.width - 20px; height: 100%;
         text: root.vibe.label;
         color: root.vibe.on ? Theme.ink : root.vibe.partial || hit.has-hover ? Theme.fg : Theme.muted;
-        font-size: 13px; font-weight: root.vibe.on ? 650 : 450;
+        font-size: Theme.text-body; font-weight: root.vibe.on ? 650 : 450;
         vertical-alignment: center; overflow: elide;
         accessible-role: none;
     }
@@ -91,7 +91,7 @@ export component VibeGrid inherits Rectangle {
     if root.yours.length > 0 : Text {
         y: root.poles-height + 12px; height: 18px;
         x: 0px;
-        text: "Yours"; color: Theme.faint; font-size: 12px; font-weight: 550;
+        text: "Yours"; color: Theme.faint; font-size: Theme.text-small; font-weight: 600;
         vertical-alignment: center;
         accessible-role: none;
     }

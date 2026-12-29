@@ -128,7 +128,7 @@ impl Stage {
             .invoke_command(command.into());
     }
 
-    fn row(&self, index: usize) -> super::super::TrackRow {
+    pub(super) fn row(&self, index: usize) -> super::super::TrackRow {
         self.ui()
             .global::<Workspace>()
             .get_tracks()
@@ -137,7 +137,7 @@ impl Stage {
     }
 
     /// What a row of the table is called, from the start.
-    fn track(&self, index: usize) -> String {
+    pub(super) fn track(&self, index: usize) -> String {
         let row = self.row(index);
         let loaded = self.ui().global::<super::Deck>().get_track_id() == row.id;
         // The stage above the table has the same names.
@@ -380,6 +380,7 @@ fn all_steps(parts: &Parts) -> (Vec<Step>, Vec<(&'static str, usize)>) {
         ("transitions", super::transition_steps::steps()),
         ("vibes", super::vibe_steps::steps()),
         ("filters", super::filter_steps::steps()),
+        ("actions", super::action_steps::steps()),
     ] {
         if parts.has(part) {
             steps.extend(inside);

@@ -70,8 +70,26 @@ const COLUMNS: &[Column] = &[
     column("audioSpecs", "Audio specs", 230),
 ];
 
-// The selection column (40px) and the trailing gutter (14px).
-const ROW_CHROME: f32 = 54.0;
+const SELECT_WIDTH: f32 = 40.0;
+/// What is left free after the last column.
+const TAIL: f32 = 14.0;
+/// What the two buttons on the row under the pointer take of its end.
+const ROW_BUTTONS: f32 = 72.0;
+
+/// What is left free after these columns, so that the buttons cover none that takes clicks.
+fn tail<'a>(columns: impl DoubleEndedIterator<Item = (&'a str, f32)>) -> f32 {
+    let mut after = 0.0;
+    for (id, width) in columns.rev() {
+        match id {
+            "rating" | "tags" => return (ROW_BUTTONS - after).max(TAIL),
+            // It may be left out.
+            "genre" => {}
+            _ => after += width,
+        }
+    }
+    TAIL
+}
+
 const BATCH_SIZE: usize = 16;
 const COVER_BATCH_SIZE: usize = 12;
 /// Beyond this many tracks (about 40 MB), covers outside the view are forgotten.
@@ -205,7 +223,9 @@ impl Table {
                 elastic: shares(column),
             })
             .collect::<Vec<_>>();
-        view.set_total_width(ROW_CHROME + columns.iter().map(|column| column.width).sum::<f32>());
+        let tail = tail(columns.iter().map(|column| (column.id.as_str(), column.width)));
+        view.set_tail(tail);
+        view.set_total_width(SELECT_WIDTH + tail + columns.iter().map(|column| column.width).sum::<f32>());
         view.set_columns(refill(view.get_columns(), columns));
         view.set_artist_inline(!layout.visible.contains("artist"));
         view.set_row_height(if layout.density == "compact" {
@@ -862,6 +882,16 @@ pub(super) fn smoke_layout(ui: &MainWindow) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_buttons_of_a_row_cover_no_column_to_click() {
+        let tail = |columns: &[(&'static str, f32)]| tail(columns.iter().copied());
+        assert_eq!(tail(&[("rating", 90.0), ("duration", 62.0)]), TAIL);
+        assert_eq!(tail(&[("duration", 62.0), ("rating", 90.0)]), ROW_BUTTONS);
+        assert_eq!(tail(&[("rating", 90.0), ("genre", 120.0)]), ROW_BUTTONS);
+        assert_eq!(tail(&[("tags", 76.0), ("key", 42.0)]), ROW_BUTTONS - 42.0);
+        assert_eq!(tail(&[("title", 200.0)]), TAIL);
+    }
 
     #[test]
     fn catalog_retains_widths_density_and_new_columns() -> Result<()> {

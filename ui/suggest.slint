@@ -164,18 +164,18 @@ export global Suggest {
 
 component Heading inherits Text {
     height: 24px;
-    color: Theme.fg; font-size: 13px; font-weight: 650;
+    color: Theme.fg; font-size: Theme.text-body; font-weight: 650;
     vertical-alignment: center;
 }
 
 component Quiet inherits Text {
-    color: Theme.muted; font-size: 12px;
+    color: Theme.muted; font-size: Theme.text-small;
     wrap: word-wrap;
 }
 
 component Caption inherits Text {
     width: 48px;
-    color: Theme.muted; font-size: 12.5px;
+    color: Theme.muted; font-size: Theme.text-control;
     vertical-alignment: center;
     accessible-role: none;
 }
@@ -201,12 +201,12 @@ component Disclosure inherits Rectangle {
         spacing: 8px; padding-right: 6px;
         padding-left: 2px;
         Text {
-            text: root.label; color: Theme.muted; font-size: 12.5px;
+            text: root.label; color: Theme.muted; font-size: Theme.text-control;
             vertical-alignment: center; accessible-role: none;
         }
         Text {
             horizontal-stretch: 1; min-width: 0px;
-            text: root.value; color: Theme.fg; font-size: 12.5px;
+            text: root.value; color: Theme.fg; font-size: Theme.text-control;
             horizontal-alignment: right; vertical-alignment: center; overflow: elide; accessible-role: none;
         }
         VectorIcon { y: (parent.height - self.height) / 2; size: 12px; name: root.open ? "chevron-down" : "chevron-right"; tint: Theme.muted; }
@@ -266,15 +266,7 @@ component Head inherits VerticalLayout {
             horizontal-stretch: 1; min-width: 0px;
             text: Suggest.heading; accessible-live-region: polite;
             accessible-label: Suggest.in-slot ? Suggest.title : (Suggest.like ? "Sounds like " : "Matches for ") + Suggest.around;
-            color: Theme.fg; font-size: 16px; font-weight: 650; vertical-alignment: center; overflow: elide;
-        }
-        if !Suggest.in-slot : Rectangle { width: 12px; }
-        if !Suggest.in-slot : TextButton {
-            y: -2px;
-            text-size: 12.5px;
-            label: Suggest.like ? "Back to mixes" : "Find similar";
-            description: Suggest.like ? "Back to mixes" : "Find similar, tracks that sound like this one";
-            clicked => { Suggest.command(Suggest.like ? "mixes" : "find-similar"); }
+            color: Theme.fg; font-size: Theme.text-heading; font-weight: 650; vertical-alignment: center; overflow: elide;
         }
         if Suggest.in-slot : IconButton {
             icon: "chevron-left"; width: 28px; min-height: 26px; max-height: 26px; horizontal-padding: 0px; quiet: true; enabled: Suggest.has-before && !Suggest.saving;
@@ -291,15 +283,26 @@ component Head inherits VerticalLayout {
             }
         }
     }
-    if Suggest.facts != "" : Rectangle {
-        height: 20px;
-        facts := Text {
-            width: 100%; height: 100%;
-            text: Suggest.facts; accessible-label: Suggest.around;
-            color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide;
+    // The title has its line to itself. What else can be asked about the track is below it.
+    if Suggest.facts != "" || !Suggest.in-slot : HorizontalLayout {
+        height: 20px; spacing: 12px;
+        Rectangle {
+            horizontal-stretch: 1; min-width: 0px;
+            facts := Text {
+                width: 100%; height: 100%;
+                text: Suggest.facts; accessible-label: Suggest.facts == "" ? "" : Suggest.around;
+                color: Theme.muted; font-size: Theme.text-body; vertical-alignment: center; overflow: elide;
+            }
+            if facts.preferred-width > facts.width || Suggest.now != "" : Tooltip {
+                TipBody { text: Suggest.facts + (Suggest.now == "" ? "" : ". Now: " + Suggest.now); }
+            }
         }
-        if facts.preferred-width > facts.width || Suggest.now != "" : Tooltip {
-            TipBody { text: Suggest.facts + (Suggest.now == "" ? "" : ". Now: " + Suggest.now); }
+        if !Suggest.in-slot : TextButton {
+            line: 20px;
+            text-size: Theme.text-control;
+            label: Suggest.like ? "Back to mixes" : "Find similar";
+            description: Suggest.like ? "Back to mixes" : "Find similar, tracks that sound like this one";
+            clicked => { Suggest.command(Suggest.like ? "mixes" : "find-similar"); }
         }
     }
 }
@@ -339,7 +342,7 @@ component VibeMenu inherits Rectangle {
         caption := Text {
             horizontal-stretch: 1; min-width: 0px;
             text: root.words; color: root.ink;
-            font-size: 12.5px; font-weight: Suggest.steering ? 650 : 500;
+            font-size: Theme.text-control; font-weight: Suggest.steering ? 650 : 500;
             vertical-alignment: center; overflow: elide; accessible-role: none;
         }
         VectorIcon { name: "chevron-down"; size: 10px; tint: root.ink; y: (parent.height - self.size) / 2; }
@@ -356,7 +359,7 @@ component VibeMenu inherits Rectangle {
     hit := TouchArea { clicked => { root.expand(); } }
 }
 
-component Measure inherits Text { visible: false; font-size: 12.5px; font-weight: 500; accessible-role: none; }
+component Measure inherits Text { visible: false; font-size: Theme.text-control; font-weight: 500; accessible-role: none; }
 
 // How well a track must fit.
 component Rules inherits VerticalLayout {
@@ -398,25 +401,25 @@ component Rules inherits VerticalLayout {
                 brief: row.cut > 2 ? root.key-brief[Suggest.key-mode] : "";
                 chosen(index, _) => { Suggest.choose("key", index); }
             }
-            VibeMenu { panel-x: root.absolute-position.x - 14px; words: row.cut > 1 ? Suggest.vibe-brief : Suggest.vibe-words; }
+            VibeMenu { panel-x: root.absolute-position.x - Theme.inset; words: row.cut > 1 ? Suggest.vibe-brief : Suggest.vibe-words; }
         }
     }
     if Suggest.bpm-mode == 2 : HorizontalLayout {
         height: 30px; spacing: 8px;
-        Text { text: "Up to"; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; accessible-role: none; }
+        Text { text: "Up to"; color: Theme.muted; font-size: Theme.text-control; vertical-alignment: center; accessible-role: none; }
         TextField {
             width: 54px;
             accessible-label: "Largest difference in BPM";
             text <=> Suggest.bpm-text;
             edited => { Suggest.typed(false); } accepted => { Suggest.typed(true); }
         }
-        Text { horizontal-stretch: 1; text: "BPM apart"; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; accessible-role: none; }
+        Text { horizontal-stretch: 1; text: "BPM apart"; color: Theme.muted; font-size: Theme.text-control; vertical-alignment: center; accessible-role: none; }
     }
 }
 
 component PopoverHeading inherits Text {
     height: 18px;
-    color: Theme.faint; font-size: 12px; font-weight: 550;
+    color: Theme.faint; font-size: Theme.text-small; font-weight: 600;
     vertical-alignment: center;
 }
 
@@ -461,7 +464,7 @@ export component VibePopover inherits Rectangle {
                         height: 30px; spacing: 12px;
                         Text {
                             horizontal-stretch: 1; min-width: 0px;
-                            text: "No track is analyzed yet"; color: Theme.muted; font-size: 13px;
+                            text: "No track is analyzed yet"; color: Theme.muted; font-size: Theme.text-body;
                             vertical-alignment: center; overflow: elide;
                         }
                         TextButton { ink: Theme.fg; label: "Analyze vibe…"; clicked => { Suggest.command("analyze-vibe"); } }
@@ -506,7 +509,7 @@ export component VibePopover inherits Rectangle {
 component Note inherits Text {
     text: Suggest.note; color: Suggest.note-is-error ? Theme.danger : Theme.muted;
     accessible-live-region: Suggest.note-is-error ? assertive : polite;
-    font-size: 12px; wrap: word-wrap;
+    font-size: Theme.text-small; wrap: word-wrap;
 }
 
 // A track that fits, on two lines: its title and why, with BPM and key at the end.
@@ -521,18 +524,18 @@ export component TrackLine inherits Rectangle {
     Text {
         x: root.inset + 46px; y: 5px; width: max(0px, root.end - self.x); height: 18px;
         accessible-role: none; text: root.track.title; color: Theme.fg;
-        font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
+        font-size: Theme.text-row; font-weight: 600; vertical-alignment: center; overflow: elide;
     }
     if root.track.weak : VectorIcon { x: root.inset + 46px; y: 29px; size: 12px; name: "alert"; tint: Theme.fg; }
     Text {
         x: root.inset + 46px + (root.track.weak ? 17px : 0px); y: 26px; width: max(0px, root.end - self.x); height: 18px;
         accessible-role: none; text: root.track.reason; color: Theme.muted;
-        font-size: 13px; vertical-alignment: center; overflow: elide;
+        font-size: Theme.text-body; vertical-alignment: center; overflow: elide;
     }
     bpm := Text {
         visible: root.covered == 0px;
         x: parent.width - root.inset - 34px - self.width; height: 100%;
-        accessible-role: none; text: root.track.bpm; color: Theme.muted; font-size: 13px; vertical-alignment: center;
+        accessible-role: none; text: root.track.bpm; color: Theme.muted; font-size: Theme.text-body; vertical-alignment: center;
     }
     if root.keyed && root.covered == 0px : KeyBadge {
         x: parent.width - root.inset - self.width; y: 13px;
@@ -588,10 +591,10 @@ component MatchRow inherits Rectangle {
             double-clicked => { Suggest.play(root.index); }
         }
     }
-    TrackLine { inset: 14px; track: root.track; covered: !root.pointed ? 0px : root.sets-too ? 60px : 30px; }
+    TrackLine { inset: Theme.inset; track: root.track; covered: !root.pointed ? 0px : root.sets-too ? 60px : 30px; }
     Tooltip { TipBody { text: root.track.tip; } }
     play := IconButton {
-        x: 16px; y: 9px; width: 30px; height: 30px; horizontal-padding: 0px;
+        x: Theme.inset + 2px; y: 9px; width: 30px; height: 30px; horizontal-padding: 0px;
         opacity: root.pointed || root.playing || root.ring ? 1 : 0;
         icon: root.playing ? "pause" : "play"; icon-size: 14px;
         background: Theme.art-scrim;
@@ -601,7 +604,7 @@ component MatchRow inherits Rectangle {
         right-clicked(x, y) => { root.menu(x, y); }
     }
     put := IconButton {
-        x: parent.width - 44px; y: 9px; width: 30px; height: 30px; horizontal-padding: 0px;
+        x: parent.width - Theme.inset - 30px; y: 9px; width: 30px; height: 30px; horizontal-padding: 0px;
         opacity: root.pointed ? 1 : 0;
         icon: Suggest.in-slot ? "plus" : "queue"; icon-size: 14px;
         enabled: !Suggest.saving;
@@ -612,7 +615,7 @@ component MatchRow inherits Rectangle {
     }
     add-to-set := IconButton {
         visible: root.sets-too;
-        x: parent.width - 74px; y: 9px; width: 30px; height: 30px; horizontal-padding: 0px;
+        x: parent.width - Theme.inset - 60px; y: 9px; width: 30px; height: 30px; horizontal-padding: 0px;
         opacity: root.pointed ? 1 : 0;
         icon: "plus"; icon-size: 14px;
         tab-stop: false;
@@ -645,12 +648,12 @@ component LoosenRow inherits Rectangle {
         name := Text {
             horizontal-stretch: 1; min-width: 0px;
             text: root.change.label; accessible-role: none; color: hit.has-hover ? Theme.fg : Theme.muted;
-            font-size: 13px; vertical-alignment: center; overflow: elide;
+            font-size: Theme.text-body; vertical-alignment: center; overflow: elide;
         }
         Text {
             horizontal-stretch: 0;
             text: root.change.adds; accessible-role: none; color: hit.has-hover ? Theme.fg : Theme.muted;
-            font-size: 13px; font-weight: 500; vertical-alignment: center;
+            font-size: Theme.text-body; font-weight: 500; vertical-alignment: center;
         }
     }
     focus := FocusScope {
@@ -721,7 +724,7 @@ component Results inherits Rectangle {
             if (Suggest.rows.length == 0) { return reject; }
             if (Focus.asks-menu(event.text, event.modifiers.shift, event.modifiers.meta)) {
                 self.show();
-                Workspace.open-context-menu("mix", Suggest.rows[Suggest.cursor].id, 0, self.absolute-position.x + 57px,
+                Workspace.open-context-menu("mix", Suggest.rows[Suggest.cursor].id, 0, self.absolute-position.x + Theme.inset + 46px,
                     self.absolute-position.y + rows.content-y + (Suggest.cursor + 1) * root.pitch - 4px);
                 return accept;
             }
@@ -758,7 +761,7 @@ component Results inherits Rectangle {
         }
     }
     if Suggest.rows.length == 0 && Suggest.slow : Text {
-        x: 14px; y: 12px; text: "Looking through your library…"; color: Theme.muted; font-size: 12.5px;
+        x: Theme.inset; y: 12px; text: "Looking through your library…"; color: Theme.muted; font-size: Theme.text-control;
     }
     if !Suggest.slow && (Suggest.loosen.length > 0 || Suggest.message != "") : offers := Rectangle {
         private property <length> top: Suggest.rows.length == 0 ? 0px : keys.height + 14px;
@@ -771,13 +774,13 @@ component Results inherits Rectangle {
             content-width: self.visible-width;
             VerticalLayout {
                 width: more.visible-width;
-                padding-left: 14px; padding-right: 14px;
+                padding-left: Theme.inset; padding-right: Theme.inset;
                 alignment: start;
                 if !offers.tight : Text {
                     min-height: 22px;
                     text: Suggest.message != "" ? Suggest.message : "Loosen a rule";
                     color: Suggest.message != "" ? Theme.muted : Theme.faint;
-                    font-size: Suggest.message != "" ? 12.5px : 12px; font-weight: Suggest.message != "" ? 400 : 500;
+                    font-size: Suggest.message != "" ? Theme.text-control : Theme.text-small; font-weight: Suggest.message != "" ? 400 : 500;
                     vertical-alignment: center; wrap: word-wrap;
                     accessible-live-region: polite;
                 }
@@ -811,14 +814,14 @@ component MatchLoaded inherits ActionButton {
 component Options inherits VerticalLayout {
     // `Done` is where the keyboard goes: the button that opened this is gone.
     init => { done.focus(); }
-    padding-left: 14px; padding-right: 2px;
+    padding-left: Theme.inset; padding-right: 4px;
     spacing: 4px;
     HorizontalLayout {
         height: 30px; spacing: 6px; padding-right: 12px;
         Text {
             horizontal-stretch: 1; min-width: 0px;
             text: Suggest.count; accessible-live-region: polite;
-            color: Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide;
+            color: Theme.fg; font-size: Theme.text-body; font-weight: 600; vertical-alignment: center; overflow: elide;
         }
         if Suggest.can-reset : ActionButton {
             label: "Reset"; quiet: true; horizontal-padding: 8px; description: "Reset all rules and preferences";
@@ -848,7 +851,7 @@ component Options inherits VerticalLayout {
             }
             VerticalLayout {
                 x: 0px; width: scroll.visible-width - 12px;
-                padding-bottom: 14px;
+                padding-bottom: Theme.inset;
                 alignment: start;
                 spacing: 6px;
                 StyledCheckBox {
@@ -962,7 +965,7 @@ export component MatchesPanel inherits VerticalLayout {
     spacing: 8px;
     alignment: stretch;
     VerticalLayout {
-        padding-left: 14px; padding-right: 14px;
+        padding-left: Theme.inset; padding-right: Theme.inset;
         spacing: 8px;
         vertical-stretch: 0;
         if Sets.open-id != "" : Segments {
@@ -974,24 +977,24 @@ export component MatchesPanel inherits VerticalLayout {
         if root.asks && !Suggest.like : Rules {}
     }
     if Suggest.no-track : VerticalLayout {
-        padding-left: 14px; padding-right: 14px; padding-top: 10px;
+        padding-left: Theme.inset; padding-right: Theme.inset; padding-top: 10px;
         spacing: 6px;
         alignment: start;
         vertical-stretch: 1;
-        Text { text: "Find tracks that mix well"; color: Theme.fg; font-size: 13.5px; font-weight: 600; }
+        Text { text: "Find tracks that mix well"; color: Theme.fg; font-size: Theme.text-row; font-weight: 600; }
         for line[index] in ["Select a track in the table.", "Listen to its matches here.", "Add the one you like to the queue or your set."] : HorizontalLayout {
             spacing: 10px;
-            Text { width: 10px; text: index + 1; color: Theme.fg; font-size: 12.5px; font-weight: 600; }
-            Text { horizontal-stretch: 1; text: line; color: Theme.muted; font-size: 12.5px; wrap: word-wrap; }
+            Text { width: 10px; text: index + 1; color: Theme.fg; font-size: Theme.text-control; font-weight: 600; }
+            Text { horizontal-stretch: 1; text: line; color: Theme.muted; font-size: Theme.text-control; wrap: word-wrap; }
         }
     }
     if Suggest.bare : VerticalLayout {
-        padding-left: 14px; padding-right: 14px; padding-top: 10px;
+        padding-left: Theme.inset; padding-right: Theme.inset; padding-top: 10px;
         spacing: 4px;
         alignment: start;
         vertical-stretch: 1;
-        Text { text: "Analyze this track first"; color: Theme.fg; font-size: 13.5px; font-weight: 600; }
-        Text { text: "OpenLib matches by BPM and key, and it has neither yet."; color: Theme.muted; font-size: 12.5px; wrap: word-wrap; }
+        Text { text: "Analyze this track first"; color: Theme.fg; font-size: Theme.text-row; font-weight: 600; }
+        Text { text: "OpenLib matches by BPM and key, and it has neither yet."; color: Theme.muted; font-size: Theme.text-control; wrap: word-wrap; }
         HorizontalLayout {
             padding-top: 8px; alignment: start;
             spacing: 6px;
@@ -1000,14 +1003,14 @@ export component MatchesPanel inherits VerticalLayout {
         }
     }
     if Suggest.gap != "" : VerticalLayout {
-        padding-left: 14px; padding-right: 14px; padding-top: 10px;
+        padding-left: Theme.inset; padding-right: Theme.inset; padding-top: 10px;
         spacing: 4px;
         alignment: start;
         vertical-stretch: 1;
-        Text { text: Suggest.gap == "track" ? "Analyze this track’s vibe first" : "Nothing to compare it with yet"; color: Theme.fg; font-size: 13.5px; font-weight: 600; accessible-live-region: polite; }
+        Text { text: Suggest.gap == "track" ? "Analyze this track’s vibe first" : "Nothing to compare it with yet"; color: Theme.fg; font-size: Theme.text-row; font-weight: 600; accessible-live-region: polite; }
         Text {
             text: Suggest.gap == "track" ? "OpenLib has not listened to it, so it cannot say what sounds like it." : "No other track is analyzed for its vibe. Select more tracks and analyze them.";
-            color: Theme.muted; font-size: 12.5px; wrap: word-wrap;
+            color: Theme.muted; font-size: Theme.text-control; wrap: word-wrap;
         }
         if Suggest.gap == "track" : HorizontalLayout {
             padding-top: 8px; alignment: start;
@@ -1019,7 +1022,7 @@ export component MatchesPanel inherits VerticalLayout {
         vertical-stretch: 1;
         spacing: 4px;
         VerticalLayout {
-            padding-left: 14px; padding-right: 14px;
+            padding-left: Theme.inset; padding-right: Theme.inset;
             if !Suggest.like : HorizontalLayout {
                 height: 26px; spacing: 12px;
                 Rectangle {
@@ -1027,13 +1030,13 @@ export component MatchesPanel inherits VerticalLayout {
                     count := Text {
                         width: 100%; height: 100%;
                         text: Suggest.count; accessible-live-region: polite;
-                        color: Theme.faint; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide;
+                        color: Theme.faint; font-size: Theme.text-control; font-weight: 500; vertical-alignment: center; overflow: elide;
                     }
                     if count.preferred-width > count.width : Tooltip { TipBody { text: count.text; } }
                 }
                 TextButton {
                     y: -2px;
-                    text-size: 12.5px;
+                    text-size: Theme.text-control;
                     label: Suggest.option-count == 0 ? "More" : "More · \{Suggest.option-count}";
                     description: Suggest.option-count == 0 ? "More options" : "More options, \{Suggest.option-count} set";
                     clicked => { Suggest.options-open = true; }
@@ -1043,10 +1046,10 @@ export component MatchesPanel inherits VerticalLayout {
         }
         Results { vertical-stretch: 1; min-height: 0px; }
         if Suggest.rows.length > 0 : HorizontalLayout {
-            padding-left: 14px; padding-right: 14px; padding-top: 8px; padding-bottom: 14px;
+            padding-left: Theme.inset; padding-right: Theme.inset; padding-top: 8px; padding-bottom: Theme.inset;
             ActionButton {
                 horizontal-stretch: 1; min-width: 0px; elides: true;
-                min-height: 34px; max-height: 34px; text-size: 13px;
+                min-height: 34px; max-height: 34px; text-size: Theme.text-body;
                 label: Suggest.put-label; primary: true; enabled: !Suggest.saving;
                 clicked => { Suggest.put(Suggest.cursor); }
             }

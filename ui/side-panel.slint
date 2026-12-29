@@ -20,10 +20,11 @@ component QueueRow inherits Rectangle {
     accessible-item-index: root.index;
     accessible-action-default => { Deck.play-queued(root.index); }
     height: 46px;
-    background: target.has-drag ? Theme.selection : root.active ? Theme.hover : transparent;
-    if root.current : Rectangle {
-        x: 8px; width: parent.width - 16px;
-        border-radius: Theme.radius; border-width: 2px; border-color: Theme.focus;
+    Rectangle {
+        x: 4px; width: parent.width - 8px;
+        border-radius: Theme.radius;
+        background: target.has-drag ? Theme.selection : root.active ? Theme.hover : transparent;
+        border-width: root.current ? 2px : 0px; border-color: Theme.focus;
     }
     // VoiceOver puts the keyboard on a row; it belongs to the list.
     FocusScope {
@@ -56,17 +57,17 @@ component QueueRow inherits Rectangle {
             Text {
                 visible: !root.active;
                 width: 100%; height: 100%;
-                accessible-role: none; text: root.index + 1; color: Theme.faint; font-size: 12px;
+                accessible-role: none; text: root.index + 1; color: Theme.faint; font-size: Theme.text-small;
                 horizontal-alignment: center; vertical-alignment: center;
             }
         }
         Text {
-            x: 42px; y: root.track.artist == "" ? 14px : 6px; width: parent.width - 42px - (root.active ? 118px : 18px); height: 18px;
-            accessible-role: none; text: root.track.title; color: Theme.fg; font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
+            x: 42px; y: root.track.artist == "" ? 14px : 6px; width: parent.width - 42px - (root.active ? 118px : Theme.inset); height: 18px;
+            accessible-role: none; text: root.track.title; color: Theme.fg; font-size: Theme.text-row; font-weight: 600; vertical-alignment: center; overflow: elide;
         }
         Text {
-            x: 42px; y: 24px; width: parent.width - 42px - (root.active ? 118px : 18px); height: 16px;
-            accessible-role: none; text: root.track.artist; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
+            x: 42px; y: 24px; width: parent.width - 42px - (root.active ? 118px : Theme.inset); height: 16px;
+            accessible-role: none; text: root.track.artist; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; overflow: elide;
         }
         // Transparent instead of hidden, so assistive technology always finds them.
         HorizontalLayout {
@@ -91,18 +92,18 @@ component QueuePanel inherits Rectangle {
     background: target.has-drag ? Theme.key-fill : transparent;
     target := TrackDropZone { queue: true; }
     if Deck.queue.length == 0 : VerticalLayout {
-        padding: 18px; padding-top: 24px;
+        padding: Theme.inset; padding-top: 18px;
         spacing: 4px;
         alignment: start;
-        Text { text: "The queue is empty"; color: Theme.fg; font-size: 13.5px; font-weight: 600; }
+        Text { text: "The queue is empty"; color: Theme.fg; font-size: Theme.text-row; font-weight: 600; }
         Text {
             text: "Drag tracks here, or choose Add to queue from a track’s menu." +
                 (Deck.queue-source != "" ? " Playback continues from " + Deck.queue-source + "." : "");
-            color: Theme.muted; font-size: 12.5px; wrap: word-wrap;
+            color: Theme.muted; font-size: Theme.text-control; wrap: word-wrap;
         }
     }
     if Deck.queue.length > 0 : Rectangle {
-        Text { x: 18px; y: 10px; height: 30px; text: "Up next"; color: Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+        Text { x: Theme.inset; y: 10px; height: 30px; text: "Up next"; color: Theme.fg; font-size: Theme.text-body; font-weight: 600; vertical-alignment: center; }
         ActionButton {
             x: parent.width - self.width - 8px; y: 10px; width: self.preferred-width; height: 30px;
             label: "Clear"; description: "Clear queue";
@@ -168,9 +169,9 @@ component QueuePanel inherits Rectangle {
         if Deck.queue-source != "" : Rectangle {
             y: parent.height - 34px; height: 34px;
             Text {
-                x: 18px; width: parent.width - 36px; height: parent.height;
+                x: Theme.inset; width: parent.width - 2 * Theme.inset; height: parent.height;
                 text: "Continues from " + Deck.queue-source;
-                color: Theme.faint; font-size: 12px; vertical-alignment: center; overflow: elide;
+                color: Theme.faint; font-size: Theme.text-small; vertical-alignment: center; overflow: elide;
             }
         }
     }
@@ -192,19 +193,19 @@ export component SidePanel inherits Rectangle {
         accessible-label: "Side panel";
         accessible-delegate-focus: root.tab;
         HorizontalLayout {
-            x: 14px; width: self.preferred-width;
+            x: Theme.inset; width: self.preferred-width;
             spacing: 14px;
-            UnderlineTab { index: 0; text-size: 12.5px; label: "Matches"; active: root.tab == 0; ring: tabs.ring; chosen => { root.show("matches"); } }
-            UnderlineTab { index: 1; text-size: 12.5px; label: "Details"; description: "Track details"; active: root.tab == 1; ring: tabs.ring; chosen => { root.show("details"); } }
+            UnderlineTab { index: 0; text-size: Theme.text-control; label: "Matches"; active: root.tab == 0; ring: tabs.ring; chosen => { root.show("matches"); } }
+            UnderlineTab { index: 1; text-size: Theme.text-control; label: "Details"; description: "Track details"; active: root.tab == 1; ring: tabs.ring; chosen => { root.show("details"); } }
             queue-tab := UnderlineTab {
-                index: 2; text-size: 12.5px;
+                index: 2; text-size: Theme.text-control;
                 label: Deck.queue.length > 0 ? "Queue \{Deck.queue.length}" : "Queue";
                 description: Deck.queue.length > 0 ? "Queue, \{Deck.queue.length} " + (Deck.queue.length == 1 ? "track" : "tracks") : "Queue";
                 active: root.tab == 2; ring: tabs.ring;
                 chosen => { root.show("queue"); }
             }
             if Sets.open-id != "" : UnderlineTab {
-                index: 3; text-size: 12.5px; label: "Set"; description: "Set, " + Sets.name;
+                index: 3; text-size: Theme.text-control; label: "Set"; description: "Set, " + Sets.name;
                 active: root.tab == 3; ring: tabs.ring;
                 chosen => { root.show("set"); }
                 Rectangle {
@@ -223,7 +224,7 @@ export component SidePanel inherits Rectangle {
             }
         }
         Rectangle {
-            x: 14px + queue-tab.x - 8px; width: queue-tab.width + 16px;
+            x: Theme.inset + queue-tab.x - 8px; width: queue-tab.width + 16px;
             background: drop.has-drag ? Theme.key-fill : transparent;
             drop := TrackDropZone { queue: true; }
         }

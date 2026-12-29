@@ -37,7 +37,7 @@ component PhraseStrip inherits Rectangle {
             text: section.label;
             accessible-role: none;
             color: Theme.fg;
-            font-size: 11px;
+            font-size: Theme.text-mark;
             overflow: elide;
             vertical-alignment: center;
         }
@@ -71,7 +71,7 @@ component PhraseStrip inherits Rectangle {
             accessible-role: none;
             text: parent.width >= 54px ? "Phrase " + (i + 1) : "" + (i + 1);
             color: Theme.fg;
-            font-size: 10px;
+            font-size: Theme.text-mark;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -299,7 +299,7 @@ export component Waveform inherits Rectangle {
             text: tick.label;
             accessible-role: none;
             color: tick.downbeat ? Theme.mark-text : Theme.mark-soft;
-            font-size: 11.5px;
+            font-size: Theme.text-small;
             font-weight: 500;
             vertical-alignment: center;
         }
@@ -320,7 +320,7 @@ export component Waveform inherits Rectangle {
                 text: tick.label;
                 accessible-role: none;
                 color: Theme.mark-text;
-                font-size: 11px;
+                font-size: Theme.text-mark;
                 vertical-alignment: center;
             }
         }
@@ -358,8 +358,8 @@ export component Waveform inherits Rectangle {
                 text: cue.tag;
                 accessible-role: none;
                 color: Theme.mark-ink;
-                font-size: 11px;
-                font-weight: 700;
+                font-size: Theme.text-mark;
+                font-weight: 650;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -373,7 +373,7 @@ export component Waveform inherits Rectangle {
             text: cue.label;
             accessible-role: none;
             color: Theme.mark-text;
-            font-size: 11.5px;
+            font-size: Theme.text-small;
             font-weight: 500;
             vertical-alignment: center;
             overflow: elide;
@@ -427,7 +427,7 @@ export component Waveform inherits Rectangle {
             accessible-role: none;
             text: root.format-millis(clamp(root.window-start + clamp(pointer.mouse-x / root.plot-width, 0, 1) * root.window-duration, 0, Deck.duration));
             color: Theme.fg;
-            font-size: 11px;
+            font-size: Theme.text-mark;
             horizontal-alignment: center;
         }
     }

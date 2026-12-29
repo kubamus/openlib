@@ -87,7 +87,7 @@ component BarButton inherits ActionButton {
 // Only there to be measured, in the type of a button.
 component BarWords inherits Text {
     visible: false;
-    font-size: 12.5px;
+    font-size: Theme.text-control;
     font-weight: 600;
     accessible-role: none;
 }
@@ -121,7 +121,7 @@ component ActivityPopover inherits Sheet {
 
             HorizontalLayout {
                 spacing: 8px;
-                Text { text: "Background analysis"; color: Theme.fg; font-size: 15px; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; }
+                Text { text: "Background analysis"; color: Theme.fg; font-size: Theme.text-heading; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; }
                 IconButton {
                     icon: "close"; icon-size: 12px;
                     description: "Close library activity"; quiet: true;
@@ -137,7 +137,7 @@ component ActivityPopover inherits Sheet {
                     Workspace.activity-pending > 0 ? "\{Workspace.activity-pending} tracks queued for background analysis" :
                     "Background analysis is idle.";
                 color: Workspace.activity-running ? Theme.fg : Theme.muted;
-                font-size: 12px;
+                font-size: Theme.text-small;
                 accessible-live-region: polite;
             }
 
@@ -189,8 +189,8 @@ component ActivityPopover inherits Sheet {
 
             if Workspace.activity-failures.length > 0 : Subtle {
                 text: "Recent issues (\{Workspace.activity-failures.length})";
-                font-size: 12px;
-                font-weight: 700;
+                font-size: Theme.text-small;
+                font-weight: 650;
             }
             if Workspace.activity-failures.length > 0 : ScrollView {
                 preferred-height: min(Workspace.activity-failures.length * 36px, 210px);
@@ -208,7 +208,7 @@ component ActivityPopover inherits Sheet {
                                 horizontal-stretch: 1; min-width: 0px;
                                 text: issue;
                                 color: Theme.danger;
-                                font-size: 12px;
+                                font-size: Theme.text-small;
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
@@ -247,7 +247,7 @@ export component MainWindow inherits Window {
     min-height: 620px;
     background: Theme.base;
     default-font-family: Theme.font-sans;
-    default-font-size: 13px;
+    default-font-size: Theme.text-body;
     forward-focus: app-focus;
     init => { Palette.color-scheme = ColorScheme.dark; }
 
@@ -702,10 +702,16 @@ export component MainWindow inherits Window {
                         focus-on-tab-navigation: false;
                         accessible-role: region;
                         accessible-label: Workflows.open ? Workflows.title : shelf-text.heading;
+                        // The title stands over its column, and the way back hangs beside it where
+                        // there is room.
+                        private property <length> margin: Theme.page-margin(self.width);
+                        private property <bool> hangs: self.margin >= 56px;
+                        private property <string> caption: Workflows.open ? "" : shelf-text.caption;
+                        private property <length> head: self.caption == "" ? 46px : 72px;
                         if root.tools-open : Rectangle {
-                            y: 0px; height: 50px;
+                            y: 0px; height: page-focus.head;
                             IconButton {
-                                x: 17px; y: 10px; width: 30px; height: 30px; horizontal-padding: 0px;
+                                x: page-focus.hangs ? page-focus.margin - 40px : Theme.gutter - 8px; y: 16px; width: 30px; height: 30px; horizontal-padding: 0px;
                                 icon: "chevron-left"; icon-size: 15px;
                                 quiet: true;
                                 description: "Back";
@@ -714,28 +720,33 @@ export component MainWindow inherits Window {
                                 clicked => { root.leave(); }
                             }
                             HorizontalLayout {
-                                x: 54px; width: parent.width - 54px - Theme.gutter; height: 49px;
-                                spacing: 10px;
-                                alignment: start;
-                                Text { accessible-role: none; text: Workflows.open ? Workflows.title : shelf-text.heading; color: Theme.fg; font-size: 15px; font-weight: 650; vertical-alignment: center; }
-                                Text { min-width: 0px; text: Workflows.open ? (Workflows.busy ? "Working…" : "") : shelf-text.caption; color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                                x: page-focus.hangs ? page-focus.margin : 54px; y: 16px;
+                                width: parent.width - self.x - (page-focus.hangs ? page-focus.margin : Theme.gutter); height: 30px;
+                                spacing: 12px;
+                                Text { horizontal-stretch: 1; min-width: 0px; accessible-role: none; text: Workflows.open ? Workflows.title : shelf-text.heading; color: Theme.fg; font-size: Theme.text-page; font-weight: 650; letter-spacing: -0.4px; vertical-alignment: center; overflow: elide; }
+                                if Workflows.open && Workflows.busy : Text { horizontal-stretch: 0; text: "Working…"; color: Theme.muted; font-size: Theme.text-body; vertical-alignment: center; }
+                            }
+                            if page-focus.caption != "" : Text {
+                                x: page-focus.hangs ? page-focus.margin : 54px; y: 47px; height: 18px;
+                                width: parent.width - self.x - Theme.gutter;
+                                text: page-focus.caption; color: Theme.muted; font-size: Theme.text-body; vertical-alignment: center; overflow: elide;
                             }
                         }
                         shelf-text := Shelf {
                             visible: Workspace.shelf != "" && Workspace.shelf != "sets" && !Workflows.open;
-                            x: 0px; y: 50px;
+                            x: 0px; y: page-focus.head;
                             width: parent.width;
-                            height: parent.height - 50px;
+                            height: parent.height - self.y;
                         }
                         if Workspace.shelf == "sets" && !Workflows.open : SetsPage {
-                            x: 0px; y: 50px;
+                            x: 0px; y: page-focus.head;
                             width: parent.width;
-                            height: parent.height - 50px;
+                            height: parent.height - self.y;
                         }
                         if Workflows.open : WorkflowPanel {
-                            x: 0px; y: 50px;
+                            x: 0px; y: page-focus.head;
                             width: parent.width;
-                            height: parent.height - 50px;
+                            height: parent.height - self.y;
                         }
                     }
 
@@ -788,7 +799,7 @@ export component MainWindow inherits Window {
                                         horizontal-stretch: 1; min-width: 0px;
                                         text: (FilterRow.mix-brief ? "" : "Mixes with ") + (mix-chip.on ? Workspace.mix-filter-label : Workspace.mix-label);
                                         color: mix-chip.on ? Theme.key-text : chip-hit.has-hover ? Theme.fg : Theme.muted;
-                                        font-size: 12.5px; font-weight: 600;
+                                        font-size: Theme.text-control; font-weight: 600;
                                         vertical-alignment: center;
                                         accessible-role: none;
                                     }
@@ -937,7 +948,7 @@ export component MainWindow inherits Window {
                                         Workspace.selection-count > 1 ? "\{Workspace.selection-count} selected" :
                                         Workspace.footer-count;
                                     color: Theme.faint;
-                                    font-size: 12.5px;
+                                    font-size: Theme.text-control;
                                     horizontal-alignment: right;
                                     vertical-alignment: center;
                                     overflow: elide;
@@ -987,8 +998,8 @@ export component MainWindow inherits Window {
                                 icon: "plus"; icon-size: 14px;
                                 label: FilterRow.names-add ? "Add music" : "";
                                 width: FilterRow.names-add ? 108px : 30px; horizontal-padding: 0px;
-                                // In Incoming the filled button is the one that marks as reviewed.
-                                primary: !root.reviewing;
+                                // Never the filled one: that is what the view is for, such as adding the
+                                // chosen match or marking as reviewed.
                                 description: "Add music";
                                 tooltip: "Add music or a DJ library  ⌘O";
                                 enabled: Workspace.ready && !Workspace.busy;
@@ -1008,8 +1019,8 @@ export component MainWindow inherits Window {
                         HorizontalLayout {
                             x: Theme.gutter; width: parent.width - 2 * Theme.gutter; y: 6px; height: 30px;
                             spacing: 6px;
-                            Text { min-width: min(self.preferred-width, 160px); max-width: 320px; text: Workspace.heading; color: Theme.fg; font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide; }
-                            Text { horizontal-stretch: 1; min-width: 0px; text: "  " + Workspace.summary; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; overflow: elide; }
+                            Text { min-width: min(self.preferred-width, 160px); max-width: 320px; text: Workspace.heading; color: Theme.fg; font-size: Theme.text-heading; font-weight: 650; vertical-alignment: center; overflow: elide; }
+                            Text { horizontal-stretch: 1; min-width: 0px; text: "  " + Workspace.summary; color: Theme.muted; font-size: Theme.text-control; vertical-alignment: center; overflow: elide; }
                                 if Workspace.view == "missing" : ActionButton {
                                     label: "Relink files"; enabled: Workspace.tracks.length > 0;
                                     clicked => { Workspace.command("workflow:relink"); }
@@ -1099,7 +1110,7 @@ export component MainWindow inherits Window {
                             Text {
                                 text: workspace.empty-title;
                                 color: Theme.fg;
-                                font-size: 18px; font-weight: 650;
+                                font-size: Theme.text-title; font-weight: 650;
                                 horizontal-alignment: center;
                             }
                             Text {
@@ -1113,7 +1124,7 @@ export component MainWindow inherits Window {
                                     "Drag tracks here from All tracks or drop audio files directly onto this playlist.";
                                 color: Theme.muted;
                                 wrap: word-wrap;
-                                horizontal-alignment: center; font-size: 13px;
+                                horizontal-alignment: center; font-size: Theme.text-body;
                             }
                             HorizontalLayout {
                                 alignment: center; spacing: 8px;
@@ -1228,7 +1239,7 @@ export component MainWindow inherits Window {
                     overflow: elide;
                     text: Workspace.selection-count + " selected" + (Workspace.hidden-selection-count > 0 ? " · " + Workspace.hidden-selection-count + " hidden" : "");
                     color: Theme.fg;
-                    font-size: 13px;
+                    font-size: Theme.text-body;
                     font-weight: 600;
                     vertical-alignment: center;
                     accessible-live-region: polite;
@@ -1328,7 +1339,7 @@ export component MainWindow inherits Window {
                     min-width: 0px;
                     text: Workspace.notice;
                     color: Workspace.notice-error ? #ffd9d5 : Theme.fg;
-                    font-size: 13px; font-weight: 500;
+                    font-size: Theme.text-body; font-weight: 500;
                     vertical-alignment: center;
                     overflow: elide;
                     accessible-live-region: Workspace.notice-error ? assertive : polite;
@@ -1391,12 +1402,12 @@ export component MainWindow inherits Window {
                 Text {
                     text: Workspace.drop-target-label;
                     horizontal-alignment: center;
-                    font-size: 18px; font-weight: 650; color: Theme.fg;
+                    font-size: Theme.text-title; font-weight: 650; color: Theme.fg;
                 }
                 Subtle {
                     text: "MP3, FLAC, WAV, AIFF, M4A, AAC, ALAC, OGG, Opus";
                     horizontal-alignment: center;
-                    font-size: 13px;
+                    font-size: Theme.text-body;
                 }
             }
         }
@@ -1423,7 +1434,7 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         padding: 24px; spacing: 16px;
                         HorizontalLayout { alignment: start; BrandMark {} }
-                        Text { text: "OpenLib"; color: Theme.fg; font-size: 20px; font-weight: 650; }
+                        Text { text: "OpenLib"; color: Theme.fg; font-size: Theme.text-page; font-weight: 650; }
                         Subtle { text: "Your DJ library, on your Mac."; }
                         AboutSlint {}
                         Rectangle { vertical-stretch: 1; }

@@ -27,7 +27,7 @@ component StyleTile inherits Rectangle {
         x: 10px; y: 51px; width: parent.width - 20px; height: 18px;
         text: root.name;
         color: root.active || hit.has-hover ? Theme.fg : Theme.muted;
-        font-size: 12.5px; font-weight: 600;
+        font-size: Theme.text-control; font-weight: 600;
         vertical-alignment: center;
         accessible-role: none;
     }
@@ -62,7 +62,7 @@ component PaletteSwatch inherits Rectangle {
 
 component Caption inherits Text {
     color: Theme.muted;
-    font-size: 12.5px;
+    font-size: Theme.text-control;
     vertical-alignment: center;
 }
 
@@ -85,7 +85,7 @@ export component WaveLook inherits Sheet {
             spacing: 14px;
             HorizontalLayout {
                 height: 26px;
-                Text { text: "Waveform look"; color: Theme.fg; font-size: 15px; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; }
+                Text { text: "Waveform look"; color: Theme.fg; font-size: Theme.text-heading; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; }
                 IconButton {
                     icon: "close"; icon-size: 12px;
                     description: "Close waveform look"; tooltip: "Close  Esc"; quiet: true;

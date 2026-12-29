@@ -229,13 +229,13 @@ component Stepper inherits Rectangle {
     Text {
         x: 18px; width: root.value-width; height: 100%;
         accessible-role: none; text: root.value; color: Theme.fg;
-        font-size: 13px; font-weight: 500; horizontal-alignment: center; vertical-alignment: center;
+        font-size: Theme.text-body; font-weight: 500; horizontal-alignment: center; vertical-alignment: center;
     }
 }
 
 component Quiet inherits Text {
     accessible-role: none;
-    color: Theme.muted; font-size: 13px; vertical-alignment: center;
+    color: Theme.muted; font-size: Theme.text-body; vertical-alignment: center;
 }
 
 // What it is on the left, its value on the right.
@@ -266,7 +266,7 @@ component MixTrack inherits Rectangle {
             Text {
                 height: 20px; min-width: 0px;
                 accessible-role: none; text: root.side.title; color: Theme.fg;
-                font-size: 15px; font-weight: 600; vertical-alignment: center; overflow: elide;
+                font-size: Theme.text-heading; font-weight: 600; vertical-alignment: center; overflow: elide;
             }
             Quiet { height: 20px; min-width: 0px; text: root.side.artist; overflow: elide; }
         }
@@ -359,7 +359,7 @@ component MixLane inherits Rectangle {
                     x: 0px; y: 0px; width: 14px; height: 14px; border-radius: 3px; background: mark.tint;
                     Text {
                         width: 100%; height: 100%;
-                        accessible-role: none; text: mark.label; color: Theme.mark-ink; font-size: 10px; font-weight: 700;
+                        accessible-role: none; text: mark.label; color: Theme.mark-ink; font-size: Theme.text-mark; font-weight: 650;
                         horizontal-alignment: center; vertical-alignment: center;
                     }
                 }
@@ -401,7 +401,7 @@ component MixLane inherits Rectangle {
             Rectangle { x: -4px; y: parent.height - 8px; width: 10px; height: 8px; border-radius: 2px; background: Theme.mark; }
         }
         if root.side.no-wave : Quiet {
-            width: 100%; height: 100%; text: "No waveform"; font-size: 12px; horizontal-alignment: center;
+            width: 100%; height: 100%; text: "No waveform"; font-size: Theme.text-small; horizontal-alignment: center;
         }
         Grip {
             began => { keys.focus(); }
@@ -419,12 +419,12 @@ component MixLane inherits Rectangle {
             // Moved by hand, the words may come to lie on others.
             visible: self.x >= 0px && self.end <= root.note-from && (self.end <= root.mix-from || self.x >= root.mix-to);
             accessible-role: none; text: label.text; color: Theme.faint;
-            font-size: 12px; font-weight: 600; vertical-alignment: center;
+            font-size: Theme.text-small; font-weight: 600; vertical-alignment: center;
         }
         unknown := Text {
             x: parent.width - self.width; height: 100%;
             accessible-role: none; text: root.side.note; color: Theme.faint;
-            font-size: 12px; font-weight: 500; vertical-alignment: center;
+            font-size: Theme.text-small; font-weight: 500; vertical-alignment: center;
         }
         point := Rectangle {
             x: Transition.lead * root.second; width: 8px + words.preferred-width;
@@ -457,7 +457,7 @@ component MixLane inherits Rectangle {
             words := Text {
                 x: 8px; height: 100%;
                 accessible-role: none; text: (root.incoming ? "Mix in " : "Mix out ") + root.side.point; color: Theme.fg;
-                font-size: 12px; font-weight: 600; vertical-alignment: center;
+                font-size: Theme.text-small; font-weight: 600; vertical-alignment: center;
             }
             handle := Grip {
                 x: -6px; y: -2px; width: parent.width + 12px; height: 24px;
@@ -547,7 +547,7 @@ component TryList inherits Rectangle {
             x: 10px; width: parent.width - 20px;
             text: Transition.searching ? "Looking for tracks…" : Transition.list-note;
             accessible-live-region: polite;
-            color: Theme.muted; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
+            color: Theme.muted; font-size: Theme.text-body; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
         }
         if Transition.rows.length == 0 && keys.has-focus && Focus.by-keys : Rectangle {
             border-radius: Theme.radius; border-width: 2px; border-color: Theme.focus;
@@ -589,7 +589,7 @@ component SideSettings inherits VerticalLayout {
     Text {
         height: 22px;
         accessible-role: none; text: (root.incoming ? "B, " : "A, ") + root.side.title; color: Theme.faint;
-        font-size: 12px; font-weight: 500; vertical-alignment: center; overflow: elide;
+        font-size: Theme.text-small; font-weight: 500; vertical-alignment: center; overflow: elide;
     }
     loop := SettingRow {
         label: "Loop";
@@ -651,7 +651,7 @@ component SideSettings inherits VerticalLayout {
 
 // Gives the crossfader back to the fade.
 component Automatic inherits TextButton {
-    label: "Automatic"; text-size: 12px; checkable: true; checked: !Transition.by-hand;
+    label: "Automatic"; text-size: Theme.text-small; checkable: true; checked: !Transition.by-hand;
     ink: Transition.by-hand ? Theme.faint : Theme.fg;
     description: "Automatic crossfade"; tooltip: "The crossfader follows the fade";
     clicked => { Transition.auto-fade(); }
@@ -671,9 +671,9 @@ component Middle inherits VerticalLayout {
     Crossfader { }
     Rectangle {
         height: 28px;
-        Quiet { x: 0px; y: 1px; height: 22px; text: "A"; color: Theme.faint; font-size: 12px; }
+        Quiet { x: 0px; y: 1px; height: 22px; text: "A"; color: Theme.faint; font-size: Theme.text-small; }
         Automatic { x: (parent.width - self.width) / 2; y: -3px; width: self.preferred-width; }
-        Quiet { x: parent.width - self.width; y: 1px; height: 22px; text: "B"; color: Theme.faint; font-size: 12px; }
+        Quiet { x: parent.width - self.width; y: 1px; height: 22px; text: "B"; color: Theme.faint; font-size: Theme.text-small; }
     }
     HorizontalLayout {
         fade := SettingRow {
@@ -707,7 +707,7 @@ component NoteLine inherits Rectangle {
         text: Transition.note-is-error ? Transition.note : Transition.slow ? "Preparing audio…" : Transition.note;
         accessible-live-region: Transition.note-is-error ? assertive : polite;
         color: Transition.note-is-error ? Theme.danger : Theme.muted;
-        font-size: 12.5px; vertical-alignment: center; overflow: elide;
+        font-size: Theme.text-control; vertical-alignment: center; overflow: elide;
     }
     if words.preferred-width > words.width : Tooltip { TipBody { text: words.text; } }
 }
@@ -749,7 +749,7 @@ export component TransitionSheet inherits Rectangle {
                         Text {
                             horizontal-stretch: 0; min-width: 0px;
                             accessible-role: none; text: Transition.title;
-                            color: Theme.fg; font-size: 16px; font-weight: 650; vertical-alignment: center; overflow: elide;
+                            color: Theme.fg; font-size: Theme.text-heading; font-weight: 650; vertical-alignment: center; overflow: elide;
                         }
                         Rectangle { width: 12px; }
                         Quiet {
@@ -854,7 +854,7 @@ export component TransitionSheet inherits Rectangle {
                         if Transition.back-label != "" : VerticalLayout { alignment: center; BackButton { } }
                         VerticalLayout { horizontal-stretch: 1; alignment: center; NoteLine { } }
                         if Transition.put-label != "" : ActionButton {
-                            min-height: 32px; max-height: 32px; horizontal-padding: 16px; text-size: 13px;
+                            min-height: 32px; max-height: 32px; horizontal-padding: 16px; text-size: Theme.text-body;
                             label: Transition.put-label; primary: true; enabled: Transition.ready && !Transition.saving && !Workspace.busy;
                             clicked => { Transition.put(); }
                         }

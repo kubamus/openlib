@@ -1,11 +1,12 @@
 //! Right-click menus and the menus behind buttons.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use slint::{ComponentHandle, Model};
 
 use super::super::filter_row;
 use super::{
-    Controller, Deck, MenuOption, Workspace, icons, manual, model, string, title,
+    Controller, Deck, MenuOption, Workflows, Workspace, icons, manual, model, reveal_file, string,
+    title,
 };
 
 /// What the open menu acts on.
@@ -24,6 +25,8 @@ pub(in crate::desktop) enum MenuTarget {
     Slot(String),
     /// A track on the Maybe shelf of the open set.
     Maybe(String),
+    /// The track that was on the deck when the menu opened.
+    Deck(String),
     /// Presets of the Matches tab.
     Presets,
 }
@@ -75,6 +78,11 @@ pub(super) fn enabled(option: MenuOption, enabled: bool) -> MenuOption {
     MenuOption { disabled: !enabled, ..option }
 }
 
+/// With the key that does the same in the table.
+fn keyed(key: &str, option: MenuOption) -> MenuOption {
+    MenuOption { shortcut: key.into(), ..option }
+}
+
 fn without_shortcut(option: MenuOption) -> MenuOption {
     MenuOption { shortcut: "".into(), ..option }
 }
@@ -91,14 +99,20 @@ fn track_menu(menu: TrackMenu<'_>) -> (Vec<MenuOption>, Vec<MenuOption>) {
         });
     }
     items.push(enabled(item("Play next", "play-next"), found));
-    items.push(enabled(item("Add to queue", "queue"), found));
-    items.push(section(item("Add to playlist…", "add-to-playlist")));
+    items.push(enabled(keyed("U", item("Add to queue", "queue")), found));
+    items.push(section(keyed("P", item("Add to playlist…", "add-to-playlist"))));
     if menu.set_open {
-        items.push(MenuOption { shortcut: "A".into(), ..item("Add to the open set", "add-to-set") });
+        items.push(keyed("A", item("Add to the open set", "add-to-set")));
     }
     items.push(item("Create set…", "create-set"));
     items.push(item("Tags…", "tag-selection"));
-    items.push(MenuOption { opens: true, ..item("Energy", "energy-menu") });
+    // Their keys open Track details, which is about one track.
+    let scale = |key, label, action| {
+        let option = MenuOption { opens: true, ..item(label, action) };
+        if one { keyed(key, option) } else { option }
+    };
+    items.push(scale("R", "Rating", "rating-menu"));
+    items.push(scale("E", "Energy", "energy-menu"));
     items.push(if one {
         item("Details", "inspect")
     } else {
@@ -111,7 +125,7 @@ fn track_menu(menu: TrackMenu<'_>) -> (Vec<MenuOption>, Vec<MenuOption>) {
         });
     }
     if one {
-        items.push(section(item("Find matches", "find-matches")));
+        items.push(section(keyed("S", item("Find matches", "find-matches"))));
         items.push(item("Find similar", "find-similar"));
         items.push(MenuOption { opens: true, ..item("Analyze", "analyze-menu") });
         items.push(enabled(item("Spectrogram", "spectrogram"), found));
@@ -159,6 +173,29 @@ fn track_menu(menu: TrackMenu<'_>) -> (Vec<MenuOption>, Vec<MenuOption>) {
     files.push(section(enabled(item("Write tags to file…", "workflow:write-tags"), found)));
     files.push(enabled(item("Rename and move…", "workflow:organize"), found));
     (items, files)
+}
+
+/// The menu of the loaded track.
+fn deck_menu(missing: bool, set_open: bool) -> Vec<MenuOption> {
+    let opens = |label, action| MenuOption { opens: true, ..item(label, action) };
+    let mut items = vec![
+        item("Find matches", "find-matches"),
+        item("Find similar", "find-similar"),
+        section(enabled(item("Add to queue", "queue"), !missing)),
+        item("Add to playlist…", "add-to-playlist"),
+    ];
+    if set_open {
+        items.push(item("Add to the open set", "add-to-set"));
+    }
+    items.extend([
+        section(opens("Rating", "rating-menu")),
+        opens("Energy", "energy-menu"),
+        item("Tags…", "tag-selection"),
+        section(opens("Analyze", "analyze-menu")),
+        keyed("⌘J", item("Show in the library", "show")),
+        enabled(item("Reveal in Finder", "reveal"), !missing),
+    ]);
+    items
 }
 
 /// Everything that listens to the selected tracks.
@@ -216,11 +253,18 @@ pub(super) fn bind(workspace: &Workspace<'_>, controller: &Controller) {
     });
     let this = controller.clone();
     workspace.on_open_sub_menu(move |index| {
+        let ids = {
+            let state = this.state().borrow();
+            match &state.menu_target {
+                MenuTarget::Deck(id) => vec![id.clone()],
+                _ => state.selected_ids(),
+            }
+        };
         let rows = match this.menu_rows(false).get(index.max(0) as usize) {
-            Some(row) if row.action == "energy-menu" => this.energy_menu(),
+            Some(row) if row.action == "rating-menu" => this.rating_menu(&ids),
+            Some(row) if row.action == "energy-menu" => this.energy_menu(&ids),
             Some(row) if row.action == "analyze-menu" => {
                 let state = this.state().borrow();
-                let ids = state.selected_ids();
                 let mut tracks = ids.iter().filter_map(|id| state.catalog.track(id));
                 analyze_menu(ids.len(), tracks.all(|track| track["missing"] == true))
             }
@@ -302,6 +346,11 @@ impl Controller {
             MenuTarget::Slot(id) => self.slot_command(&id, action),
             MenuTarget::Maybe(id) => self.maybe_command(&id, action),
             MenuTarget::Presets => self.preset_command(action),
+            MenuTarget::Deck(id) => {
+                if let Err(error) = self.deck_command(id, action) {
+                    self.notice(&format!("{error:#}"), true);
+                }
+            }
             MenuTarget::Pad(slot) => match action {
                 "edit" => {
                     if let Some(pad) = deck.get_pads().iter().find(|pad| pad.slot == slot) {
@@ -312,6 +361,45 @@ impl Controller {
                 "loop" => deck.invoke_set_cue(slot, true),
                 _ => deck.invoke_remove_cue(slot),
             },
+        }
+    }
+
+    /// Acts on the track the menu was opened for, which the table need not show and which may no
+    /// longer be on the deck. Only showing it changes the selection.
+    fn deck_command(&self, id: String, action: &str) -> Result<()> {
+        let path = {
+            let state = self.state().borrow();
+            let track = state.catalog.track(&id).context("Track no longer exists.")?;
+            string(track, "path").to_owned()
+        };
+        match action {
+            "find-matches" => self.mix_command(&id, "matches"),
+            "find-similar" => self.mix_command(&id, "similar"),
+            "queue" | "add-to-playlist" | "add-to-set" => self.mix_command(&id, action),
+            "tag-selection" => self.bulk_form(vec![id], true),
+            "analyze" => self.ask_analysis(vec![id]),
+            "workflow:phrases" => {
+                let Some(ui) = self.ui() else { return Ok(()) };
+                if !ui.global::<Workflows>().get_busy() {
+                    self.save_metadata();
+                    ui.global::<Deck>().set_preparation_open(false);
+                    ui.global::<Workflows>().invoke_show_for_track("phrases".into(), id.into());
+                }
+                Ok(())
+            }
+            "show" => {
+                self.inspect_track(&id);
+                Ok(())
+            }
+            "reveal" => reveal_file(&path),
+            _ => {
+                let ids = [id];
+                let known = self.rate_command(action, &ids)?
+                    || self.energy_command(action, &ids, None)?
+                    || self.vibe_command(action, &ids, None)?;
+                ensure!(known, "Unknown action: {action}");
+                Ok(())
+            }
         }
     }
 
@@ -364,6 +452,15 @@ impl Controller {
                 }
                 let (heading, items) = self.selection_menu(false);
                 (heading, items, MenuTarget::Track(index))
+            }
+            "deck" => {
+                if id.is_empty() || deck.get_auditioning() {
+                    return Ok(());
+                }
+                let state = self.state().borrow();
+                let track = state.catalog.track(id).context("Track no longer exists.")?;
+                let items = deck_menu(track["missing"] == true, self.sets().open_id().is_some());
+                (title(track).to_owned(), (items, Vec::new()), MenuTarget::Deck(id.into()))
             }
             "filter" => {
                 let mut items = Vec::new();
@@ -573,16 +670,21 @@ mod tests {
     #[test]
     fn one_track_gets_the_whole_menu() {
         let (items, files) = track_menu(TrackMenu { count: 1, view: "library", ..Default::default() });
-        assert_eq!(items.len(), 15);
+        assert_eq!(items.len(), 16);
         assert_eq!(items[0].label, "Play");
         assert_eq!(items.iter().filter(|item| item.section).count(), 3);
         assert!(items.iter().chain(&files).all(|item| !item.icon.is_empty() && !item.disabled));
-        assert!(["analyze-menu", "energy-menu", "file-menu"].iter().all(|action| find(&items, action).opens));
+        assert!(["analyze-menu", "rating-menu", "energy-menu", "file-menu"].iter().all(|action| find(&items, action).opens));
         assert!(find(&items, "delete-tracks").danger);
         assert!(!actions(&files).contains(&"relink"));
         assert!(!actions(&items).contains(&"add-to-set"));
         let (items, _) = track_menu(TrackMenu { count: 1, set_open: true, ..Default::default() });
-        assert_eq!(find(&items, "add-to-set").shortcut, "A");
+        for (action, key) in [
+            ("queue", "U"), ("add-to-playlist", "P"), ("add-to-set", "A"), ("find-matches", "S"),
+            ("rating-menu", "R"), ("energy-menu", "E"),
+        ] {
+            assert_eq!(find(&items, action).shortcut, key);
+        }
 
         let (items, _) = track_menu(TrackMenu { count: 1, playing: true, ..Default::default() });
         assert_eq!(items[0].action, "pause");
@@ -597,6 +699,8 @@ mod tests {
         for action in ["reveal", "copy-track-path", "load-deck", "relink"] {
             assert!(!actions(&files).contains(&action), "{action}");
         }
+        // Track details is about one track.
+        assert!(find(&items, "rating-menu").shortcut.is_empty() && find(&items, "energy-menu").shortcut.is_empty());
         assert_eq!(find(&items, "playlist-remove").shortcut, "⌫");
         assert_eq!(find(&items, "delete-tracks").shortcut, "⌘⌫");
         assert_eq!(find(&files, "copy-titles").label, "Copy titles");
@@ -604,6 +708,26 @@ mod tests {
         let (bar, _) = track_menu(TrackMenu { count: 3, bar: true, ..Default::default() });
         assert!(actions(&bar).contains(&"workflow:export"));
         assert_eq!(actions(&bar).last(), Some(&"clear-selection"));
+    }
+
+    #[test]
+    fn the_loaded_track_has_a_short_menu() {
+        let items = deck_menu(false, false);
+        assert_eq!(
+            actions(&items),
+            [
+                "find-matches", "find-similar", "queue", "add-to-playlist", "rating-menu", "energy-menu",
+                "tag-selection", "analyze-menu", "show", "reveal",
+            ]
+        );
+        assert_eq!(items.iter().filter(|item| item.section).count(), 3);
+        // The keys of the table would act on the table.
+        let keys: Vec<_> = items.iter().map(|item| item.shortcut.as_str()).filter(|key| !key.is_empty()).collect();
+        assert_eq!(keys, ["⌘J"]);
+        assert!(items.iter().all(|item| !item.icon.is_empty() && !item.disabled));
+        let items = deck_menu(true, true);
+        assert!(actions(&items).contains(&"add-to-set"));
+        assert!(find(&items, "queue").disabled && find(&items, "reveal").disabled);
     }
 
     #[test]

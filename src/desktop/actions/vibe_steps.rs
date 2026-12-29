@@ -197,7 +197,9 @@ fn analysis() -> Vec<Step> {
             },
             |stage| {
                 // Under what is in view of a low window.
-                if !seen(stage, "Not analyzed yet") {
+                let ui = stage.ui();
+                let bottom = ui.window().size().to_logical(ui.window().scale_factor()).height - 60.0;
+                if !find(&ui, "Not analyzed yet").is_some_and(|(_, [_, top, ..])| top < bottom) {
                     let _ = scroll_details(stage);
                 }
                 seen(stage, "Not analyzed yet") && !vibes(stage, |vibes| vibes.get_known())

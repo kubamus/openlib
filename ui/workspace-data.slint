@@ -55,6 +55,8 @@ export struct EditorField {
     options: [string],
     option-index: int,
     toggle: bool,
+    // 1 for the left and 2 for the right one of two that share a row.
+    half: int,
 }
 
 export struct MarkerRow {
@@ -200,6 +202,8 @@ export global Workspace {
     in property <string> inspector-path;
     in property <string> inspector-specs;
     in property <int> inspector-rating;
+    // "rating" or "energy" when Track details is opened to set it. It takes the keyboard there.
+    in-out property <string> inspector-wants;
     // Every library tag in a fixed order, so each keeps its place when it is switched.
     in property <[TagOption]> inspector-tag-options;
     in property <int> inspector-tag-total;
@@ -258,7 +262,7 @@ export global Workspace {
     // Fills the submenu with what the row at this place opens.
     callback open-sub-menu(int);
     // What was right-clicked: "track" and "queue" use the index, "playlist" and "mix" the id,
-    // "pad" the index as its slot.
+    // "pad" the index as its slot, and "deck" the id of the loaded track.
     callback open-context-menu(string, string, int, length, length);
     callback close-menu();
     callback expand(string);

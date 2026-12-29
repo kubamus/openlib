@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { FocusTrap } from "focus.slint";
 import { EdgeScroll } from "edge-scroll.slint";
-import { Theme, Sheet, ActionButton, IconButton, StyledCheckBox, Subtle, VectorIcon } from "theme.slint";
+import { Theme, Sheet, ActionButton, TextButton, IconButton, StyledCheckBox, Subtle, VectorIcon } from "theme.slint";
 
 export struct TrackColumn {
     id: string,
@@ -23,6 +23,8 @@ export global TableLayout {
     in property <[TrackColumn]> columns;
     in property <[ColumnOption]> options;
     in property <length> total-width;
+    // Free after the last column. More when that one takes clicks, for the buttons of the row.
+    in property <length> tail: 14px;
     in property <length> elastic-width;
     // Genre may be left out when space is short: nobody asked for it explicitly.
     in property <bool> genre-yields;
@@ -89,12 +91,12 @@ export component TrackColumnEditor inherits Rectangle {
             VerticalLayout {
                 padding: 20px;
                 spacing: 12px;
-                Text { text: "Track columns"; color: Theme.fg; font-size: 16px; font-weight: 650; }
+                Text { text: "Track columns"; color: Theme.fg; font-size: Theme.text-heading; font-weight: 650; }
                 Text {
                     text: "Drag a column by its handle to move it. Title always comes first.";
                     wrap: word-wrap;
                     color: Theme.muted;
-                    font-size: 13px;
+                    font-size: Theme.text-body;
                 }
                 StyledCheckBox {
                     text: "Compact rows";
@@ -201,7 +203,7 @@ export component TrackColumnEditor inherits Rectangle {
                 }
                 HorizontalLayout {
                     spacing: 8px;
-                    ActionButton { label: "Reset defaults"; quiet: true; clicked => { TableLayout.reset-editor(); } }
+                    TextButton { label: "Reset defaults"; text-size: Theme.text-control; text-weight: 600; clicked => { TableLayout.reset-editor(); } }
                     Rectangle { horizontal-stretch: 1; }
                     ActionButton { label: "Cancel"; clicked => { TableLayout.cancel-editor(); } }
                     ActionButton { label: "Apply"; primary: true; clicked => { TableLayout.apply-editor(); } }

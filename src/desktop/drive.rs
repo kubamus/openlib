@@ -356,9 +356,17 @@ impl Driver {
     }
 
     /// Sends the events that come of the present look, and says what changed.
-    fn act(&self, plan: impl FnOnce(&Look) -> Result<(Vec<WindowEvent>, String)>) -> Result<Vec<String>> {
-        let before = self.look()?;
-        let (events, said) = plan(&before)?;
+    fn act(&self, plan: impl Fn(&Look) -> Result<(Vec<WindowEvent>, String)>) -> Result<Vec<String>> {
+        let mut before = self.look()?;
+        let mut planned = plan(&before);
+        if planned.is_err() {
+            // The tip of what the pointer rests on covers the window like an open list does. It
+            // goes when the pointer leaves, as it would on the way to the next control.
+            self.on_ui(|ui| ui.window().dispatch_event_with_result(WindowEvent::PointerExited).map(|_| ()))??;
+            before = self.settle()?;
+            planned = plan(&before);
+        }
+        let (events, said) = planned?;
         // Slint moves things between events, as it does for a hand.
         for event in events {
             self.on_ui(move |ui| ui.window().dispatch_event_with_result(event).map(|_| ()))??;

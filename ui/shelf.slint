@@ -45,24 +45,24 @@ component ToolRow inherits Rectangle {
     }
     hit := TouchArea { enabled: root.enabled; clicked => { root.open(); } }
     HorizontalLayout {
-        padding-left: 14px; padding-right: 14px; spacing: 14px;
+        padding-left: Theme.inset; padding-right: Theme.inset; spacing: 12px;
         VectorIcon { name: root.tool.icon; size: 18px; tint: Theme.muted; y: (parent.height - 18px) / 2; }
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 2px;
-            Text { min-width: 0px; text: root.tool.title; color: Theme.fg; font-size: 13.5px; font-weight: 600; overflow: elide; accessible-role: none; }
+            Text { min-width: 0px; text: root.tool.title; color: Theme.fg; font-size: Theme.text-row; font-weight: 600; overflow: elide; accessible-role: none; }
             Text {
                 min-width: 0px;
                 text: root.shown-detail;
-                color: Theme.faint; font-size: 12.5px; overflow: elide;
+                color: Theme.muted; font-size: Theme.text-control; overflow: elide;
                 accessible-role: none;
             }
         }
         if root.note != "" : Text {
             text: root.note;
             color: root.attention ? Theme.fg : Theme.faint;
-            font-size: 12.5px;
+            font-size: Theme.text-control;
             font-weight: root.attention ? 600 : 450;
             vertical-alignment: center;
             accessible-role: none;
@@ -75,7 +75,7 @@ component ToolGroup inherits VerticalLayout {
     in property <string> title;
     in property <[Tool]> tools;
     spacing: 8px;
-    Text { text: root.title; color: Theme.muted; font-size: 13px; font-weight: 600; }
+    Text { text: root.title; color: Theme.muted; font-size: Theme.text-body; font-weight: 600; }
     Rectangle {
         background: Theme.panel;
         border-radius: Theme.radius-card;
@@ -105,10 +105,10 @@ export component Shelf inherits Rectangle {
         horizontal-scrollbar-policy: always-off;
         content-width: self.visible-width;
         VerticalLayout {
-            private property <length> gutter: max(24px, (scroll.visible-width - 760px) / 2);
+            private property <length> gutter: Theme.page-margin(scroll.visible-width);
             width: scroll.visible-width;
             padding-left: self.gutter; padding-right: self.gutter;
-            padding-top: 20px; padding-bottom: 32px;
+            padding-top: 16px; padding-bottom: 32px;
             spacing: 24px;
             alignment: start;
 

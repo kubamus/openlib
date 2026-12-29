@@ -1,4 +1,4 @@
-import { Theme, TipBody } from "theme.slint";
+import { Theme, TipBody, VectorIcon } from "theme.slint";
 
 // What a star and an energy level mean. The words are from src/desktop/scale_words.rs.
 export global Scales {
@@ -58,5 +58,68 @@ export component StepTips inherits Rectangle {
         width: self.preferred-width;
         height: self.preferred-height;
         text: root.text;
+    }
+}
+
+// Five stars that set a rating: one click, and a click on the last lit one takes it away. What
+// has the keyboard for them, if anything, goes inside.
+export component Stars inherits Rectangle {
+    in property <string> label: "Rating";
+    in property <int> value;
+    in property <bool> enabled: true;
+    in property <length> size: 13px;
+    in property <length> pitch: 14px;
+    // Before the first star.
+    in property <length> inset;
+    // Unlit stars stand out, as on the row under the pointer.
+    in property <bool> bright;
+    callback rated(int);
+    callback right-clicked(length, length);
+    private property <int> pointed;
+    // The preview must not hide what a click, a key or an undo has just set.
+    changed value => { root.pointed = 0; }
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-value: root.value;
+    accessible-description: root.value > 0 ? Scales.rating-tips[root.value - 1] : "";
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 5;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.step(1); }
+    accessible-action-decrement => { root.step(-1); }
+    accessible-action-set-value(value) => { if (value.is-float()) { root.choose(round(value.to-float())); } }
+    public function choose(stars: int) { if (root.enabled) { root.rated(clamp(stars, 0, 5)); } }
+    public function step(by: int) { root.choose(root.value + by); }
+    @children
+    for star in 5 : Rectangle {
+        private property <bool> lit: star < (root.pointed > 0 ? root.pointed : root.value);
+        x: root.inset + star * root.pitch;
+        width: root.pitch;
+        VectorIcon {
+            x: 0px; y: (parent.height - self.height) / 2;
+            size: root.size;
+            name: "star-filled";
+            tint: parent.lit ? Theme.star : root.pointed > 0 || root.bright ? Theme.line-hi : Theme.star-off;
+        }
+        TouchArea {
+            private property <int> ticket;
+            enabled: root.enabled;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                    root.right-clicked(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+            changed has-hover => {
+                if (self.has-hover) {
+                    root.pointed = star + 1;
+                    self.ticket = StepTip.point(Scales.rating-tips[star], self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                } else {
+                    if (root.pointed == star + 1) { root.pointed = 0; }
+                    StepTip.leave(self.ticket);
+                }
+            }
+            clicked => { root.choose(root.value == star + 1 ? 0 : star + 1); }
+        }
     }
 }

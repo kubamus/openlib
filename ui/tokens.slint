@@ -44,7 +44,7 @@ export global Theme {
     out property <brush> field-focus: #ffffff40;
 
     out property <brush> star: #e9bd6c;
-    out property <brush> star-off: #ffffff1c;
+    out property <brush> star-off: #ffffff2b;
     out property <brush> danger: #ff9c94;
     out property <brush> danger-surface: #3a1f22;
 
@@ -66,6 +66,17 @@ export global Theme {
     in property <color> key-row: #a2a4ae1c;
     in property <color> key-ink: #c7cad5;
 
+    // Type. Every size of text is one of these, and tests/design.rs checks it. Only the stage has
+    // larger ones of its own. Weights are 450 for quiet, 500, 600 and 650.
+    out property <length> text-mark: 11px;      // in badges and on waveforms
+    out property <length> text-small: 12px;     // second lines, labels, counts
+    out property <length> text-control: 12.5px; // in buttons, filters and tabs
+    out property <length> text-body: 13px;
+    out property <length> text-row: 13.5px;     // the first line of a row
+    out property <length> text-heading: 16px;   // of a panel or a sheet
+    out property <length> text-title: 18px;     // places in the sidebar, empty pages
+    out property <length> text-page: 22px;      // of a page
+
     out property <length> radius: 7px;
     out property <length> radius-nav: 6px;
     out property <length> radius-art: 5px;
@@ -74,6 +85,10 @@ export global Theme {
 
     // The left and right margin of everything in the content column.
     out property <length> gutter: 24px;
+    // The same inside a card: the side panel, its rows, and the rows of a tool page.
+    out property <length> inset: 16px;
+    // Tool pages are one column of at most 760 px in the middle. This is what is beside it.
+    public pure function page-margin(width: length) -> length { return max(root.gutter, (width - 760px) / 2); }
 
     // Pointer-only motion. Keyboard-driven surfaces never animate.
     out property <duration> quick: 110ms;

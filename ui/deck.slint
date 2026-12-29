@@ -84,6 +84,9 @@ export global Deck {
     // "126.0", and the musical name of the key ("B minor"); empty when unknown.
     in property <string> tempo;
     in property <string> key-name;
+    in property <int> rating;
+    // The track, and 0 to 5 stars.
+    callback rate(string, int);
     in property <string> nearby-cue;
     in property <bool> needs-analysis;
     in property <bool> analyzing;

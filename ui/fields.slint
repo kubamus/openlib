@@ -61,7 +61,7 @@ export component TextField inherits Rectangle {
             visible: root.text == "" && input.preedit-text == "";
             text: root.placeholder-text;
             color: root.icon != "" ? Theme.muted : Theme.faint;
-            font-size: 13px;
+            font-size: Theme.text-body;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
@@ -86,7 +86,7 @@ export component TextField inherits Rectangle {
                 single-line: true;
                 vertical-alignment: center;
                 color: Theme.fg;
-                font-size: 13px;
+                font-size: Theme.text-body;
                 selection-background-color: #ffffff3c;
                 selection-foreground-color: #ffffff;
                 accessible-role: none;
@@ -196,7 +196,7 @@ export component Select inherits Rectangle {
             min-width: 0px;
             text: root.label;
             color: root.ink;
-            font-size: 12.5px;
+            font-size: Theme.text-control;
             font-weight: root.quiet ? 500 : 600;
             vertical-alignment: center;
             overflow: elide;
@@ -281,7 +281,7 @@ export component Select inherits Rectangle {
                             height: 100%;
                             text: option;
                             color: Theme.fg;
-                            font-size: 12.5px;
+                            font-size: Theme.text-control;
                             vertical-alignment: center;
                             overflow: elide;
                             accessible-role: none;

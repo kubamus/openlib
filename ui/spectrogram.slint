@@ -65,7 +65,7 @@ export component SpectrogramOverlay inherits Rectangle {
                         Text {
                             text: SpectrogramState.title;
                             color: Theme.fg;
-                            font-size: 16px;
+                            font-size: Theme.text-heading;
                             font-weight: 650;
                             overflow: elide;
                         }
@@ -73,7 +73,7 @@ export component SpectrogramOverlay inherits Rectangle {
                             text: SpectrogramState.specs != "" ? SpectrogramState.specs :
                                 SpectrogramState.loading ? "Analyzing frequency spectrum…" :
                                 "0–" + round(SpectrogramState.max-khz * 10) / 10 + " kHz frequency spectrum";
-                            font-size: 12px;
+                            font-size: Theme.text-small;
                         }
                     }
                     IconButton {
@@ -93,7 +93,7 @@ export component SpectrogramOverlay inherits Rectangle {
                     Text {
                         text: "Generating spectrogram…";
                         color: Theme.muted;
-                        font-size: 14px;
+                        font-size: Theme.text-row;
                         width: 100%;
                         height: 100%;
                         horizontal-alignment: center;
@@ -111,7 +111,7 @@ export component SpectrogramOverlay inherits Rectangle {
                     Text {
                         text: SpectrogramState.error;
                         color: Theme.danger;
-                        font-size: 13px;
+                        font-size: Theme.text-body;
                         wrap: word-wrap;
                         width: parent.width - 32px;
                         x: 16px;
@@ -141,7 +141,7 @@ export component SpectrogramOverlay inherits Rectangle {
                                 accessible-role: none;
                                 color: Theme.muted;
                                 font-family: Theme.font-mono;
-                                font-size: 11px;
+                                font-size: Theme.text-mark;
                                 horizontal-alignment: right;
                                 vertical-alignment: center;
                             }
@@ -210,7 +210,7 @@ export component SpectrogramOverlay inherits Rectangle {
                                     accessible-role: none;
                                     color: Theme.fg;
                                     font-family: Theme.font-mono;
-                                    font-size: 11px;
+                                    font-size: Theme.text-mark;
                                     font-weight: 600;
                                     width: 100%;
                                     height: 100%;
@@ -234,7 +234,7 @@ export component SpectrogramOverlay inherits Rectangle {
                             accessible-role: none;
                             color: Theme.muted;
                             font-family: Theme.font-mono;
-                            font-size: 11px;
+                            font-size: Theme.text-mark;
                             horizontal-alignment: i == 0 ? left : i == SpectrogramState.time-ticks.length - 1 ? right : center;
                         }
                     }
@@ -244,7 +244,7 @@ export component SpectrogramOverlay inherits Rectangle {
                         padding-top: 4px;
                         padding-left: 60px;
                         spacing: 8px;
-                        Subtle { accessible-role: none; text: "−110 dBFS"; font-family: Theme.font-mono; font-size: 11px; }
+                        Subtle { accessible-role: none; text: "−110 dBFS"; font-family: Theme.font-mono; font-size: Theme.text-mark; }
                         Rectangle {
                             width: 160px;
                             height: 10px;
@@ -254,11 +254,11 @@ export component SpectrogramOverlay inherits Rectangle {
                             border-color: Theme.line;
                             background: @linear-gradient(90deg, #090a15 0%, #2a246a 25%, #893378 50%, #e46a44 75%, #ffe794 100%);
                         }
-                        Subtle { accessible-role: none; text: "0 dBFS"; font-size: 11px; }
+                        Subtle { accessible-role: none; text: "0 dBFS"; font-size: Theme.text-mark; }
                         Rectangle { horizontal-stretch: 1; }
                         Subtle {
                             accessible-role: none;
-                            font-size: 11px;
+                            font-size: Theme.text-mark;
                             text: hover.has-hover ?
                                 root.format-time(clamp(hover.mouse-x / max(plot.width, 1px), 0, 1) * SpectrogramState.duration)
                                 + " · " + root.format-khz((1 - clamp(hover.mouse-y / max(plot.height, 1px), 0, 1)) * SpectrogramState.max-khz)

@@ -7,9 +7,9 @@ use serde_json::json;
 use slint::ComponentHandle;
 
 /// The parts of the smoke test, in their order. Each one also runs on its own.
-const PARTS: [&str; 11] = [
+const PARTS: [&str; 12] = [
     "app", "keys", "energy", "sets", "curves", "columns", "plans", "matches", "transitions",
-    "vibes", "filters",
+    "vibes", "filters", "actions",
 ];
 
 /// The parts that were asked for.

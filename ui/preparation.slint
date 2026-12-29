@@ -29,7 +29,7 @@ component PhraseControls inherits HorizontalLayout {
         max-width: root.hint-room;
         text: "The beatgrid does not fit. Check it under Beatgrid.";
         color: Theme.muted;
-        font-size: 12px;
+        font-size: Theme.text-small;
         vertical-alignment: center;
         overflow: elide;
         accessible-role: text;
@@ -40,7 +40,7 @@ component PhraseControls inherits HorizontalLayout {
         overflow: elide;
         text: "No cue suggestions for this track";
         color: Theme.muted;
-        font-size: 12px;
+        font-size: Theme.text-small;
         vertical-alignment: center;
     }
 }
@@ -101,8 +101,8 @@ component CueButton inherits Rectangle {
                 width: 100%; height: 100%;
                 text: "\{root.pad.slot + 1}";
                 color: root.pad.populated ? Theme.mark-ink : Theme.faint;
-                font-size: 11.5px;
-                font-weight: 700;
+                font-size: Theme.text-small;
+                font-weight: 650;
                 horizontal-alignment: center; vertical-alignment: center;
                 accessible-role: none;
             }
@@ -115,7 +115,7 @@ component CueButton inherits Rectangle {
                 min-width: 0px;
                 text: !root.pad.populated ? "Set cue" : root.named ? root.pad.label : root.pad.looping ? "Loop" : "Cue";
                 color: root.pad.populated || hit.has-hover ? Theme.fg : Theme.faint;
-                font-size: 13px;
+                font-size: Theme.text-body;
                 font-weight: root.pad.populated ? 600 : 500;
                 overflow: elide;
                 vertical-alignment: center;
@@ -128,7 +128,7 @@ component CueButton inherits Rectangle {
             if root.show-time : Text {
                 text: root.clock(root.pad.position);
                 color: root.current ? Theme.fg : Theme.muted;
-                font-size: 12px;
+                font-size: Theme.text-small;
                 font-weight: 500;
                 vertical-alignment: center;
                 accessible-role: none;
@@ -314,7 +314,7 @@ export component Preparation inherits Rectangle {
                     // The waveform says it.
                     accessible-role: none;
                     font-family: Theme.font-mono;
-                    font-size: 11.5px;
+                    font-size: Theme.text-small;
                     color: Theme.muted;
                     vertical-alignment: center;
                     width: 76px;
@@ -513,7 +513,7 @@ export component Preparation inherits Rectangle {
                 ActionButton { label: root.width < 760px ? "Go" : "Go to time"; description: "Go to time"; clicked => { Deck.seek-exact(input.text); } }
                 ActionButton { label: root.roomy ? "−10 ms" : "−10"; description: "−10 ms"; tooltip: "Left arrow (Shift: 1 ms)"; clicked => { Deck.nudge(-0.01); } }
                 ActionButton { label: root.roomy ? "+10 ms" : "+10"; description: "+10 ms"; tooltip: "Right arrow (Shift: 1 ms)"; clicked => { Deck.nudge(0.01); } }
-                if root.roomy : Text { text: "Beats"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                if root.roomy : Text { text: "Beats"; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; }
                 for amount in [-16, -4, 4, 16] : BeatJumpButton { beats: amount; horizontal-padding: 9px; quiet: false; }
                 ActionButton {
                     icon: "waveform"; label: root.roomy ? "Waveform look" : "Look";
@@ -531,7 +531,7 @@ export component Preparation inherits Rectangle {
                 height: parent.height;
                 text: Deck.message != "" ? Deck.message : Deck.grid-status;
                 color: Deck.error ? Theme.danger : Theme.muted;
-                font-size: 12px;
+                font-size: Theme.text-small;
                 horizontal-alignment: right;
                 vertical-alignment: center;
                 overflow: elide;

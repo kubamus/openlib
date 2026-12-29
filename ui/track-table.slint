@@ -4,7 +4,7 @@ import { Workspace, TrackRow } from "workspace-data.slint";
 import { Deck } from "deck.slint";
 import { Focus } from "focus.slint";
 import { Sets } from "sets.slint";
-import { Scales, StepTip } from "scales.slint";
+import { Scales, StepTip, Stars } from "scales.slint";
 import { TableLayout, TrackColumn } from "table-layout.slint";
 
 component SelectionBox inherits Rectangle {
@@ -93,8 +93,8 @@ component ColumnHeader inherits Rectangle {
         width: max(0px, root.width - self.x - (root.column.id == "key" ? 2px : 10px));
         height: parent.height;
         text: root.column.label + (root.active ? (Workspace.sort-descending ? " ↓" : " ↑") : "");
-        color: root.active || (touch.has-hover && root.sortable) ? Theme.fg : Theme.faint;
-        font-size: 12px;
+        color: root.active || (touch.has-hover && root.sortable) ? Theme.fg : Theme.muted;
+        font-size: Theme.text-small;
         vertical-alignment: center;
         horizontal-alignment: root.column.numeric && root.column.id != "rating" ? right : left;
         overflow: elide;
@@ -213,7 +213,7 @@ component CellText inherits Text {
     private property <bool> tempo: root.column.id == "bpm";
     text: root.blank ? "—" : root.value;
     color: root.blank ? Theme.faint : root.tempo ? Theme.fg : Theme.muted;
-    font-size: root.tempo ? 14px : 13px;
+    font-size: root.tempo ? Theme.text-row : Theme.text-body;
     font-weight: root.tempo && !root.blank ? 600 : 400;
     overflow: elide;
     vertical-alignment: center;
@@ -258,7 +258,6 @@ component RowCell inherits Rectangle {
     // What the row says already, or a button over it.
     private property <bool> told: root.quick-edit || root.value == "" || root.value == "—" ||
         root.column.id == "artist" || root.column.id == "bpm" || root.column.id == "duration" || root.column.id == "energyLevel";
-    private property <int> hover-star: 0;
     private property <string> tip: root.column.id == "cueCount" ?
         (root.track.cue-count > 0 ? "\{root.track.cue-count} cues/loops" : "") :
         // These two have a tip above them.
@@ -277,7 +276,7 @@ component RowCell inherits Rectangle {
             border-radius: Theme.radius-nav;
             VerticalLayout {
                 padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
-                Text { text: root.tip; color: Theme.fg; font-size: 12px; max-width: 400px; wrap: word-wrap; }
+                Text { text: root.tip; color: Theme.fg; font-size: Theme.text-small; max-width: 400px; wrap: word-wrap; }
             }
         }
     }
@@ -302,7 +301,7 @@ component RowCell inherits Rectangle {
             height: parent.two-lines ? 18px : parent.height;
             text: root.track.title;
             color: root.track.missing ? Theme.muted : Theme.fg;
-            font-size: 13.5px;
+            font-size: Theme.text-row;
             font-weight: 600;
             overflow: elide;
             vertical-alignment: center;
@@ -315,7 +314,7 @@ component RowCell inherits Rectangle {
             height: root.tall ? 16px : parent.height;
             text: root.track.artist;
             color: Theme.muted;
-            font-size: 12px;
+            font-size: Theme.text-small;
             overflow: elide;
             vertical-alignment: center;
             accessible-role: none;
@@ -332,7 +331,7 @@ component RowCell inherits Rectangle {
                 width: 100%; height: 100%;
                 text: root.track.missing ? "Missing" : "New";
                 color: root.track.missing ? Theme.danger : Theme.fg;
-                font-size: 11px; font-weight: 600;
+                font-size: Theme.text-mark; font-weight: 600;
                 horizontal-alignment: center; vertical-alignment: center;
                 accessible-role: none;
             }
@@ -348,61 +347,18 @@ component RowCell inherits Rectangle {
     }
     if root.column.id == "key" && (root.value == "" || root.value == "—") : Text {
         x: 4px; width: 38px; height: parent.height;
-        text: "—"; color: Theme.faint; font-size: 13px;
+        text: "—"; color: Theme.faint; font-size: Theme.text-body;
         accessible-role: none;
         horizontal-alignment: center; vertical-alignment: center;
     }
 
-    // Rating column: direct inline 1-click 5-star picker with live hover preview
-    if root.column.id == "rating" : Rectangle {
-        accessible-role: slider;
-        accessible-label: "Rating";
-        accessible-value: root.track.rating-value;
-        accessible-description: root.track.rating-value > 0 ? Scales.rating-tips[root.track.rating-value - 1] : "";
-        accessible-value-minimum: 0;
-        accessible-value-maximum: 5;
-        accessible-value-step: 1;
-        accessible-action-increment => { Workspace.quick-rate(root.index, min(5, root.track.rating-value + 1)); }
-        accessible-action-decrement => { Workspace.quick-rate(root.index, max(0, root.track.rating-value - 1)); }
-        accessible-action-set-value(value) => { if (value.is-float()) { Workspace.quick-rate(root.index, clamp(round(value.to-float()), 0, 5)); } }
-        HorizontalLayout {
-            padding-left: 10px; padding-right: 8px;
-            alignment: start;
-            for s in 5 : Rectangle {
-                width: 14px;
-                height: parent.height;
-                private property <int> preview: root.hover-star > 0 ? root.hover-star : root.track.rating-value;
-                private property <bool> lit: s < self.preview;
-                VectorIcon {
-                    x: 0px;
-                    y: (parent.height - 13px) / 2;
-                    size: 13px;
-                    name: "star-filled";
-                    tint: parent.lit ? Theme.star : root.hover-star > 0 || root.row-hovered ? Theme.line-hi : Theme.star-off;
-                }
-                star-hit := TouchArea {
-                    private property <int> ticket;
-                    pointer-event(event) => {
-                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                            Workspace.open-context-menu("track", root.track.id, root.index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                        }
-                    }
-                    changed has-hover => {
-                        if (self.has-hover) {
-                            root.hover-star = s + 1;
-                            self.ticket = StepTip.point(Scales.rating-tips[s], self.absolute-position.x, self.absolute-position.y, self.width, self.height);
-                        } else {
-                            if (root.hover-star == s + 1) { root.hover-star = 0; }
-                            StepTip.leave(self.ticket);
-                        }
-                    }
-                    clicked => {
-                        let next = root.track.rating-value == s + 1 ? 0 : s + 1;
-                        Workspace.quick-rate(root.index, next);
-                    }
-                }
-            }
-        }
+    // Rating column: a click on a star, with a live preview
+    if root.column.id == "rating" : Stars {
+        value: root.track.rating-value;
+        inset: 10px;
+        bright: root.row-hovered;
+        rated(stars) => { Workspace.quick-rate(root.index, stars); }
+        right-clicked(x, y) => { Workspace.open-context-menu("track", root.track.id, root.index, x, y); }
     }
 
     if root.column.id == "energyLevel" : Rectangle {
@@ -421,6 +377,7 @@ component RowCell inherits Rectangle {
         y: (parent.height - self.height) / 2;
         source: TableLayout.wave(root.track.id, TableLayout.wave-revision, Deck.wave-style, Deck.wave-upright);
         image-fit: fill;
+        opacity: root.row-hovered || root.track.selected ? 1 : 0.75;
         accessible-role: none;
     }
     // The loaded track wears its key's colours and fills up as it plays.
@@ -451,7 +408,7 @@ component RowCell inherits Rectangle {
         spacing: 3.5px;
         alignment: start;
         if root.track.cue-count == 0 : Text {
-            text: "—"; color: Theme.faint; font-size: 13px; vertical-alignment: center;
+            text: "—"; color: Theme.faint; font-size: Theme.text-body; vertical-alignment: center;
             accessible-role: none;
         }
         for pip in min(root.track.cue-count, 6) : Rectangle {
@@ -463,7 +420,7 @@ component RowCell inherits Rectangle {
         }
         if root.track.cue-count > 6 : Text {
             text: "+\{root.track.cue-count - 6}";
-            font-size: 11.5px;
+            font-size: Theme.text-small;
             color: Theme.faint;
             vertical-alignment: center;
             accessible-role: none;
@@ -552,7 +509,7 @@ component RowContent inherits HorizontalLayout {
     // Where the pointer is in the row, when it is over nothing with a use of its own.
     in property <bool> pointed;
     in property <length> pointer-x;
-    padding-right: 14px;
+    padding-right: TableLayout.tail;
     Rectangle { width: TableLayout.select-width; }
     for column in TableLayout.columns : RowCell {
         track: root.track;
@@ -592,7 +549,7 @@ export component TrackTable inherits Rectangle {
     private property <length> content-width: max(list.visible-width, root.needed-width);
     private property <length> spare: max(0px, list.visible-width - root.needed-width);
     // Waveforms share the spare width with the title until they are long enough to read.
-    private property <length> wave-width: min(350px, TableLayout.elastic-width - root.squeeze + root.spare * 0.72);
+    private property <length> wave-width: min(300px, TableLayout.elastic-width - root.squeeze + root.spare * 0.6);
     private property <length> flex-space: root.spare - (TableLayout.elastic-width > 0px && !root.resizing-wave ? root.wave-width - TableLayout.elastic-width + root.squeeze : 0px);
     private property <int> first-row: max(0, floor(-list.content-y / TableLayout.row-height) - 6);
     private property <int> last-row: root.first-row + ceil(list.visible-height / TableLayout.row-height) + 12;
@@ -682,6 +639,18 @@ export component TrackTable inherits Rectangle {
                 Workspace.command("add-to-set");
                 return accept;
             }
+            if (!command && !event.modifiers.alt && !event.repeat && Workspace.cursor-index >= 0) {
+                let selection = event.text == "u" || event.text == "U" ? "queue" : event.text == "p" || event.text == "P" ? "add-to-playlist" : "";
+                let row = event.text == "s" || event.text == "S" ? "find-matches" :
+                    event.text == "r" || event.text == "R" ? "edit-rating" : event.text == "e" || event.text == "E" ? "edit-energy" : "";
+                if (selection != "" || row != "") {
+                    root.reveal-cursor();
+                    // The keyboard can be on a row without anything selected.
+                    if (selection != "" && Workspace.selection-count > 0) { Workspace.command(selection); }
+                    else { Workspace.context-command(Workspace.cursor-index, selection + row); }
+                    return accept;
+                }
+            }
             if (event.text == Key.F2 && Workspace.cursor-index >= 0) {
                 root.reveal-cursor();
                 Workspace.command("inspect");
@@ -729,7 +698,7 @@ export component TrackTable inherits Rectangle {
                 HorizontalLayout {
                     x: list.content-x;
                     width: root.content-width;
-                    padding-right: 14px;
+                    padding-right: TableLayout.tail;
                     SelectionBox {
                         width: TableLayout.select-width;
                         checked: Workspace.tracks.length > 0 && Workspace.selection-count - Workspace.hidden-selection-count == Workspace.tracks.length;
@@ -760,8 +729,8 @@ export component TrackTable inherits Rectangle {
                     content-width: root.content-width;
                     for track[index] in Workspace.tracks : row := Rectangle {
                         private property <bool> is-playing: Deck.track-id == track.id;
-                        private property <bool> adding;
-                        private property <bool> hovered: touch.has-hover || check.hovered || play.hovered || row.adding;
+                        private property <bool> on-actions;
+                        private property <bool> hovered: touch.has-hover || check.hovered || play.hovered || row.on-actions;
                         private property <length> art-size: TableLayout.row-height <= 30px ? 22px : 34px;
                         private property <bool> drop-after;
                         width: root.content-width;
@@ -843,18 +812,46 @@ export component TrackTable inherits Rectangle {
                             revealed: row.hovered;
                             index: index; missing: track.missing; playing: row.is-playing;
                         }
-                        if root.adds-to-set : IconButton {
-                            opacity: row.hovered || self.keyboard-focus ? 1 : 0;
-                            x: list.visible-width - list.content-x - 42px; y: (parent.height - self.height) / 2;
-                            width: 30px; height: min(30px, parent.height - 2px); min-height: 20px; horizontal-padding: 0px;
-                            icon: "plus"; icon-size: 14px;
+                        // Over the end of the row, at the same place whatever the columns do.
+                        actions := Rectangle {
+                            private property <length> size: min(30px, parent.height - 2px);
+                            private property <bool> hovered: rest.has-hover || queue.hovered || more.hovered;
+                            changed hovered => { row.on-actions = self.hovered; }
+                            opacity: row.hovered || queue.keyboard-focus || more.keyboard-focus ? 1 : 0;
+                            width: 2 * self.size; height: self.size;
+                            x: list.visible-width - list.content-x - self.width - 8px; y: (parent.height - self.height) / 2;
+                            border-radius: Theme.radius;
                             background: Theme.over;
-                            tab-stop: false;
-                            description: "Add " + track.title + " " + Sets.add-hint;
-                            tooltip: "Add " + Sets.add-hint;
-                            changed hovered => { row.adding = self.hovered; }
-                            clicked => { Sets.add(track.id); }
-                            right-clicked(x, y) => { Workspace.open-context-menu("track", track.id, index, x, y); }
+                            // Under the buttons, so that no click gets through to the row.
+                            rest := TouchArea {
+                                pointer-event(event) => {
+                                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                        Workspace.open-context-menu("track", track.id, index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                    }
+                                }
+                            }
+                            queue := IconButton {
+                                x: 0px; width: actions.size; height: actions.size; horizontal-padding: 0px;
+                                icon: root.adds-to-set ? "plus" : "queue"; icon-size: 14px;
+                                quiet: true; tab-stop: false;
+                                enabled: root.adds-to-set || !track.missing;
+                                description: root.adds-to-set ? "Add " + track.title + " " + Sets.add-hint : "Queue " + track.title;
+                                tooltip: root.adds-to-set ? "Add " + Sets.add-hint : "Add to queue";
+                                clicked => { if (root.adds-to-set) { Sets.add(track.id); } else { Workspace.mix-command(track.id, "queue"); } }
+                                right-clicked(x, y) => { Workspace.open-context-menu("track", track.id, index, x, y); }
+                            }
+                            more := IconButton {
+                                x: actions.size; width: actions.size; height: actions.size; horizontal-padding: 0px;
+                                icon: "more"; icon-size: 14px;
+                                quiet: true; tab-stop: false;
+                                description: "Menu of " + track.title;
+                                tooltip: "More";
+                                clicked => {
+                                    table-focus.focus();
+                                    Workspace.open-context-menu("track", track.id, index, self.absolute-position.x, self.absolute-position.y + self.height + 4px);
+                                }
+                                right-clicked(x, y) => { Workspace.open-context-menu("track", track.id, index, x, y); }
+                            }
                         }
                         track-drop := DropArea {
                             enabled: Workspace.manual-playlist && Workspace.sort-field == "" && Workspace.query == "" && !Workspace.filters-active && !Workspace.busy;
