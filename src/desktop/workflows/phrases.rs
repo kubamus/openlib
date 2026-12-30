@@ -118,7 +118,11 @@ fn screen_for_map(id: &str, track: &Value, analysis: &Value, next: Option<&str>)
         } else {
             (
                 "No sections yet",
-                "OpenLib can find the sections, phrases, and mix points of this track on your Mac.",
+                if cfg!(windows) {
+                    "OpenLib can find the sections, phrases, and mix points of this track on your computer."
+                } else {
+                    "OpenLib can find the sections, phrases, and mix points of this track on your Mac."
+                },
             )
         };
         screen.heading = heading;

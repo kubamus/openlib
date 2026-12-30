@@ -2,7 +2,7 @@ use anyhow::Result;
 use serde_json::json;
 use slint::ComponentHandle;
 
-use super::super::{CommandItem, ShortcutRow, ShortcutSection, Workspace};
+use super::super::{CommandItem, ShortcutRow, ShortcutSection, Workspace, system::words};
 use super::{Controller, Form, FormKind, fold, icons, manual, model, string};
 
 /// The heights in `ui/command-palette.slint`.
@@ -68,6 +68,7 @@ impl Controller {
 
         // Export & sync
         add("Export DJ library…", "Export tracks & playlists to Rekordbox, Traktor, Serato, M3U, CSV (⌘E)", "Export & sync", "rekordbox traktor serato vdj m3u csv xml nml", "workflow:export");
+        #[cfg(target_os = "macos")]
         add("Update existing tracks in Rekordbox…", "Sync ratings & tags directly into your Rekordbox database", "Export & sync", "rekordbox database sync master.db metadata", "workflow:rekordbox");
         add("Back up library…", "Save a full catalog snapshot", "Export & sync", "backup snapshot sqlite save", "workflow:backup");
         add("Restore library backup…", "Replace the catalog from a saved backup", "Export & sync", "restore recover backup", "workflow:restore");
@@ -405,7 +406,7 @@ fn palette_rows(entries: &[CommandEntry], query: &str) -> Vec<CommandItem> {
             let item = CommandItem {
                 label: entry.label.as_str().into(),
                 hint: entry.hint.as_str().into(),
-                shortcut: entry.shortcut.as_str().into(),
+                shortcut: words(&entry.shortcut).as_ref().into(),
                 icon: icons::icon(&entry.action).into(),
                 category: if grouped { "" } else { group }.into(),
                 heading: if starts { group } else { "" }.into(),
@@ -426,8 +427,8 @@ pub(super) fn shortcut_sections() -> Vec<ShortcutSection> {
             rows: model(
                 rows.iter()
                     .map(|(keys, label)| ShortcutRow {
-                        label: (*label).into(),
-                        keys: (*keys).into(),
+                        label: words(label).as_ref().into(),
+                        keys: words(keys).as_ref().into(),
                     })
                     .collect(),
             ),

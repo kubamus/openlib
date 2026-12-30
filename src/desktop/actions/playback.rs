@@ -20,13 +20,11 @@ use slint::{
     platform::{PointerEventButton, WindowEvent},
 };
 
-use super::{Controller, Deck, MainWindow, Workspace};
+use super::{super::focus::find, Controller, Deck, MainWindow, Workspace};
 
 const RATE: u32 = 44_100;
 const SECONDS: u32 = 90;
 const WINDOW: (f32, f32) = (1280.0, 800.0);
-/// The Follow button in a window of that size.
-const FOLLOW: (f32, f32) = (808.0, 276.0);
 const RUN_LIMIT: Duration = Duration::from_secs(60);
 const STEP_LIMIT: Duration = Duration::from_secs(8);
 /// Long enough after a start for the clock to settle.
@@ -234,7 +232,9 @@ impl Run {
             Step::Follow => {
                 // Zooming by pinching stopped it.
                 let window = ui.window();
-                let position = LogicalPosition::new(FOLLOW.0, FOLLOW.1);
+                let (_, [left, top, width, height]) = find(&ui, "Follow playhead")
+                    .context("There is no Follow button in the window.")?;
+                let position = LogicalPosition::new(left + width / 2.0, top + height / 2.0);
                 let button = PointerEventButton::Left;
                 window.dispatch_event_with_result(WindowEvent::PointerMoved { position })?;
                 window

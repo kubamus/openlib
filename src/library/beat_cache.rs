@@ -160,13 +160,14 @@ fn decode_events(bytes: &[u8], duration: f64) -> Option<Vec<f64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::Canonical;
     use serde_json::json;
     use std::fs;
 
     #[test]
     fn beat_events_survive_reopening_and_are_scoped_to_the_source_and_model() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let directory_path = directory.path().canonicalize()?;
+        let directory_path = directory.path().canonical()?;
         let path = directory_path.join("Track.wav");
         fs::write(&path, "original")?;
         let path_name = path.to_str().unwrap();

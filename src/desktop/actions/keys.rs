@@ -108,7 +108,11 @@ impl Keys {
         let letter = |text: &str| Press(&[], text.into());
         // Slint calls ⌘ Control and ⌃ Meta on macOS.
         const COMMAND: &[Key] = &[Key::Control];
-        const CONTROL: &[Key] = &[Key::Meta];
+        // The other way to a menu. Windows keyboards have a key for it.
+        #[cfg(target_os = "macos")]
+        const MENU: (&[Key], Key) = (&[Key::Meta], Key::Return);
+        #[cfg(windows)]
+        const MENU: (&[Key], Key) = (&[], Key::Menu);
         const SHIFT: &[Key] = &[Key::Shift];
         const OPTION: &[Key] = &[Key::Alt];
         let steps: Vec<(&'static str, Step, Check)> = vec![
@@ -145,7 +149,7 @@ impl Keys {
             ("End goes to the last choice", press(Key::End), |ui, voice| on_choice(ui, voice, true)),
             ("Home goes to the first choice", press(Key::Home), |ui, voice| on_choice(ui, voice, false)),
             ("Escape closes the menu", press(Key::Escape), |ui, voice| !ui.global::<Workspace>().get_menu_open() && on_row(ui, voice)),
-            ("⌃Return opens the menu", Press(CONTROL, key(Key::Return)), |ui, voice| on_choice(ui, voice, false)),
+            ("⌃Return opens the menu", Press(MENU.0, key(MENU.1)), |ui, voice| on_choice(ui, voice, false)),
             ("Escape closes it again", press(Key::Escape), |ui, voice| !ui.global::<Workspace>().get_menu_open() && on_row(ui, voice)),
             ("T edits the tags", letter("t"), in_form),
             ("Escape goes back to the row", press(Key::Escape), on_row),

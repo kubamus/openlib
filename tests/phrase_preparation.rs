@@ -1,6 +1,7 @@
 use std::{fs, path::Path};
 
 use anyhow::Result;
+use openlib::platform::Canonical;
 use openlib::Backend;
 use serde_json::json;
 
@@ -40,7 +41,7 @@ fn write_wave(path: &Path, sample: impl Fn(f64) -> f64) -> Result<()> {
 #[test]
 fn analyze_import_and_plan_without_overwriting_cues_or_grid() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let dir = temp.path().canonicalize()?;
+    let dir = temp.path().canonical()?;
     let out = dir.join("out.wav");
     let incoming = dir.join("in.wav");
     wave_with_energy_change(&out)?;

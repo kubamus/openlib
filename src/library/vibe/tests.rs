@@ -126,7 +126,7 @@ impl Fixture {
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.folder.path().canonicalize().unwrap().join(name)
+        self.folder.path().canonical().unwrap().join(name)
     }
 }
 

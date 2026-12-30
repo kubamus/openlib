@@ -6,6 +6,7 @@ use slint::Color;
 
 use super::{answer::Facts, picture::Lane};
 use crate::desktop::{
+    system,
     MixLabel, MixMark, MixSide,
     playback::{clock_text, cue_color, section_look},
     sets::count,
@@ -319,7 +320,7 @@ pub(super) fn loop_saved(reply: &Value, name: &str) -> String {
     if reply["exists"] == true {
         format!("This loop is already on pad {pad} of “{name}”.")
     } else {
-        format!("Loop saved on pad {pad} of “{name}”. ⌘Z in the library takes it back.")
+        format!("Loop saved on pad {pad} of “{name}”. {} in the library takes it back.", system::words("⌘Z"))
     }
 }
 

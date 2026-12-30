@@ -146,7 +146,7 @@ fn saved(title: &str, description: impl Into<String>, path: &str) -> Screen {
         screen
             .rows
             .push(Row::info(filename(&path), &path).action(Action::run(
-                "Reveal in Finder",
+                &system::words("Reveal in Finder"),
                 false,
                 move |_| reveal(&reveal_path),
             )));

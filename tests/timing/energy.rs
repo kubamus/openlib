@@ -1,5 +1,6 @@
 //! See `main.rs` for how to run it.
 
+use openlib::platform::Canonical;
 use openlib::library::{Library, file_signature};
 use rusqlite::params;
 use serde_json::json;
@@ -11,7 +12,7 @@ use std::{fs, time::Instant};
 fn reading_ten_thousand_tracks() {
     const TRACKS: usize = 10_000;
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = temp.path().canonical().unwrap();
     let catalog = root.join("catalog.sqlite");
     let library = Library::open(&catalog).unwrap();
     let mut db = rusqlite::Connection::open(&catalog).unwrap();

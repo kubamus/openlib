@@ -14,7 +14,7 @@ pub(super) fn probe(path: &Path, metadata: &mut Value) -> Result<()> {
     let executable = tool("ffprobe").context("FFprobe is unavailable.")?;
     let mut output = tempfile::tempfile()?;
     run(
-        Command::new(executable)
+        crate::platform::command(executable)
             .args([
                 "-v",
                 "error",
@@ -119,7 +119,7 @@ pub(super) fn convert_while(
     let executable = tool("ffmpeg")
         .context("This audio codec needs FFmpeg for analysis. Install it and try again.")?;
     run(
-        Command::new(executable)
+        crate::platform::command(executable)
             .args(["-v", "error", "-nostdin", "-y", "-i"])
             .arg(path)
             .args(["-map", "0:a:0", "-vn", "-t"])
@@ -132,6 +132,12 @@ pub(super) fn convert_while(
     )
 }
 
+/// Whether other formats can be converted here.
+#[cfg(windows)]
+pub(super) fn available() -> bool {
+    tool("ffmpeg").is_some()
+}
+
 fn tool(name: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
     env::split_paths(&path)
@@ -139,7 +145,7 @@ fn tool(name: &str) -> Option<PathBuf> {
             PathBuf::from("/opt/homebrew/bin"),
             PathBuf::from("/usr/local/bin"),
         ])
-        .map(|directory| directory.join(name))
+        .map(|directory| directory.join(format!("{name}{}", env::consts::EXE_SUFFIX)))
         .find(|candidate| candidate.is_file())
 }
 

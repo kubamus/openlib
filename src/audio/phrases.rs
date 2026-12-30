@@ -530,6 +530,7 @@ fn vocal_activity(samples: &[f32], rate: f64, expected_duration: f64) -> Vec<Val
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::Canonical;
     use crate::library::Library;
     use std::{cell::Cell, f64::consts::TAU, fs};
 
@@ -753,7 +754,7 @@ mod tests {
     #[test]
     fn of_a_long_recording_the_beat_model_hears_only_the_analyzed_part() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let file = directory.path().canonicalize()?.join("Set.wav");
+        let file = directory.path().canonical()?.join("Set.wav");
         // Over two hours, at a rate that keeps the file small.
         let samples: Vec<i16> =
             (0..7_260_000).map(|index| if index / 100 % 5 == 0 { 9_000 } else { 90 }).collect();
@@ -901,7 +902,7 @@ mod tests {
     #[test]
     fn the_beat_model_runs_once_and_leaves_grid_and_edits_alone() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let file = directory.path().canonicalize()?.join("Song.wav");
+        let file = directory.path().canonical()?.join("Song.wav");
         let samples = song(0.0, &[("intro", 8), ("verse", 8), ("chorus", 8)]);
         write_wave(&file, &samples)?;
         let duration = samples.len() as f64 / RATE as f64;

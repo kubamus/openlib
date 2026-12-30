@@ -1,3 +1,4 @@
+use crate::platform;
 use anyhow::{Context, Result, bail};
 use std::{
     env,
@@ -14,14 +15,16 @@ fn model_directory() -> Option<PathBuf> {
 
     #[cfg(target_os = "macos")]
     let data = PathBuf::from(env::var_os("HOME")?).join("Library/Application Support");
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    let data = crate::platform::data_folder()?;
+    #[cfg(not(any(target_os = "macos", windows)))]
     let data = if let Some(path) = env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
         PathBuf::from(path)
     } else {
         PathBuf::from(env::var_os("HOME")?).join(".local/share")
     };
 
-    Some(data.join("OpenLib/KeyMyna"))
+    Some(data.join("OpenLib").join("KeyMyna"))
 }
 
 fn detector() -> Option<Command> {
@@ -30,11 +33,15 @@ fn detector() -> Option<Command> {
     {
         let executable = PathBuf::from(executable);
         return (executable.is_absolute() && executable.is_file())
-            .then(|| Command::new(executable));
+            .then(|| platform::command(executable));
     }
 
     let folder = model_directory()?;
-    let python = folder.join("venv/bin/python");
+    let python = folder.join(if cfg!(windows) {
+        r"venv\Scripts\python.exe"
+    } else {
+        "venv/bin/python"
+    });
     let script = folder.join("keymyna.py");
     if !python.is_file()
         || !script.is_file()
@@ -49,7 +56,7 @@ fn detector() -> Option<Command> {
     {
         return None;
     }
-    let mut command = Command::new(python);
+    let mut command = platform::command(python);
     command.arg("-B").arg(script).arg("--");
     Some(command)
 }

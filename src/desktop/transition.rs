@@ -1746,7 +1746,7 @@ impl Controller {
         self.change_shown_set(&set, "editSet", payload, move |this, result| {
             let note = match &result {
                 Ok(_) => (
-                    format!("“{name}” is in {place} now. ⌘Z in the set takes it back."),
+                    format!("“{name}” is in {place} now. {} in the set takes it back.", super::system::words("⌘Z")),
                     false,
                 ),
                 Err(error) => (format!("{error:#}"), true),

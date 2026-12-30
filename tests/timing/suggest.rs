@@ -1,5 +1,6 @@
 //! See `main.rs` for how to run it.
 
+use openlib::platform::Canonical;
 use openlib::library::{Library, file_signature};
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -36,7 +37,7 @@ fn timed(name: &str, runs: usize, mut run: impl FnMut() -> Value) -> Value {
 #[ignore = "timing on a large library"]
 fn suggesting_from_ten_thousand_tracks() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = temp.path().canonical().unwrap();
     let catalog = root.join("catalog.sqlite");
     let library = Library::open(&catalog).unwrap();
     let mut db = rusqlite::Connection::open(&catalog).unwrap();

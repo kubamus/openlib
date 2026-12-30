@@ -1,5 +1,5 @@
 fn main() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+    if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("macos" | "windows")) {
         let config = slint_build::CompilerConfiguration::new()
             .with_style("fluent".into())
             .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);

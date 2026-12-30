@@ -7,7 +7,6 @@
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -16,6 +15,11 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[cfg(windows)]
+use std::net::{Ipv4Addr, TcpListener as Listener, TcpStream as Stream};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use slint::{
@@ -62,7 +66,9 @@ fn shots(socket: &Path) -> PathBuf {
 /// From here on this process can write in its library and its folder of pictures, and nowhere
 /// else. The tracks of a copied library are still the original files, and the app can write tags
 /// and move files.
+#[cfg(target_os = "macos")]
 pub fn write_nowhere_else(library: &Path, socket: &Path, seed: Option<&Path>) -> Result<()> {
+    use openlib::platform::Canonical;
     use std::ffi::{CStr, CString, c_char, c_int};
 
     // In libSystem since Mac OS X 10.5. Deprecated, but what Apple's own tools go through.
@@ -71,7 +77,7 @@ pub fn write_nowhere_else(library: &Path, socket: &Path, seed: Option<&Path>) ->
     }
     fs::create_dir_all(shots(socket))?;
     // The rules go by real paths, and both folders of temporary files are links.
-    let folder = socket.parent().context("The socket needs a folder.")?.canonicalize()?;
+    let folder = socket.parent().context("The socket needs a folder.")?.canonical()?;
     let socket = folder.join(socket.file_name().context("The socket needs a name.")?);
     let quoted = |path: &Path| {
         let path = path.to_str().filter(|path| !path.contains(['"', '\\']));
@@ -95,6 +101,37 @@ pub fn write_nowhere_else(library: &Path, socket: &Path, seed: Option<&Path>) ->
         bail!("Could not keep the app from other files. {why}");
     }
     Ok(())
+}
+
+/// Windows cannot promise that, so there is no copied library here.
+#[cfg(windows)]
+pub fn write_nowhere_else(_: &Path, socket: &Path, seed: Option<&Path>) -> Result<()> {
+    ensure!(
+        seed.is_none(),
+        "--seed works on macOS only. Windows cannot keep the app from changing the original files."
+    );
+    fs::create_dir_all(shots(socket))?;
+    Ok(())
+}
+
+/// Listens where only the owner of `socket` finds it.
+#[cfg(unix)]
+fn listen(socket: &Path) -> Result<(Listener, String)> {
+    Ok((Listener::bind(socket)?, String::new()))
+}
+
+/// Windows has no such sockets for Python. The file at `socket` tells the port and a secret
+/// that has to be the first line, and appears only once both are true.
+#[cfg(windows)]
+fn listen(socket: &Path) -> Result<(Listener, String)> {
+    let listener = Listener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let mut secret = [0_u8; 32];
+    getrandom::fill(&mut secret).context("There is no random number.")?;
+    let secret: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut file = tempfile::NamedTempFile::new_in(socket.parent().context("The socket needs a folder.")?)?;
+    write!(file, "{}\n{secret}\n", listener.local_addr()?.port())?;
+    file.persist_noclobber(socket)?;
+    Ok((listener, secret))
 }
 
 pub fn run(ui: &MainWindow, socket: &Path) -> Result<()> {
@@ -164,23 +201,27 @@ impl Driver {
         }
         self.settle()?;
         // The script takes the socket as the sign that the app is ready.
-        let listener = UnixListener::bind(socket)
+        let (listener, secret) = listen(socket)
             .with_context(|| format!("Could not listen at {}.", socket.display()))?;
         for stream in listener.incoming() {
             // One that hangs up early is no reason to stop.
-            let _ = self.answer(stream?);
+            let _ = self.answer(stream?, &secret);
         }
         Ok(())
     }
 
     /// Runs the lines in order up to the first that fails. The last line of the answer starts
     /// with `ok` or `failed`.
-    fn answer(&self, mut stream: UnixStream) -> Result<()> {
+    fn answer(&self, mut stream: Stream, secret: &str) -> Result<()> {
         // One that neither writes nor reads would keep all others out.
         stream.set_read_timeout(Some(Duration::from_secs(60)))?;
         stream.set_write_timeout(Some(Duration::from_secs(60)))?;
         let started = Instant::now();
         let mut lines = BufReader::new(stream.try_clone()?).lines();
+        if !secret.is_empty() {
+            let said = lines.next().transpose()?.unwrap_or_default();
+            ensure!(said.trim() == secret, "Someone else is asking.");
+        }
         while let Some(command) = lines.next() {
             let command = command?;
             let command = command.trim();
@@ -519,6 +560,7 @@ fn tree(all: &[Control], name: &str) -> Result<Vec<String>> {
         .filter(|control| has(&control.label) || control.path.iter().any(has))
         .map(|control| format!("{}{}", "  ".repeat(control.path.len().saturating_sub(1)), line(control)))
         .collect();
+    ensure!(!lines.is_empty() || !name.is_empty(), "Nothing is in view. The window may be minimized.");
     ensure!(!lines.is_empty(), "Nothing in view has “{name}” in its name. To check that something is not there, use gone.");
     Ok(lines)
 }
@@ -561,7 +603,7 @@ fn chord(text: &str) -> Result<(Vec<Key>, SharedString)> {
             Ok(match part.to_lowercase().as_str() {
                 // Slint calls ⌘ Control on a Mac.
                 "cmd" => Key::Control,
-                "ctrl" => Key::Meta,
+                "ctrl" => if cfg!(windows) { Key::Control } else { Key::Meta },
                 "shift" => Key::Shift,
                 "opt" | "alt" => Key::Alt,
                 other => bail!("“{other}” is no modifier. There are cmd, ctrl, shift and opt."),
@@ -588,6 +630,7 @@ fn chord(text: &str) -> Result<(Vec<Key>, SharedString)> {
         "plus" => "+".into(),
         "f6" => Key::F6.into(),
         "f10" => Key::F10.into(),
+        "menu" => Key::Menu.into(),
         _ if last.chars().count() == 1 => last.into(),
         other => bail!("There is no key “{other}”."),
     };

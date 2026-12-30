@@ -3,6 +3,7 @@ import { Theme, IconButton, VectorIcon } from "theme.slint";
 import { Workspace, NavigationRow } from "workspace-data.slint";
 import { Workflows } from "workflows.slint";
 import { Focus, FocusEntry } from "focus.slint";
+import { Platform } from "platform.slint";
 
 // One line of the sidebar: words, not a button. Where you are is bright, the rest is quiet.
 // A mark in front appears only where it says something the name does not.
@@ -296,7 +297,7 @@ export component Sidebar inherits Rectangle {
                 text-size: Theme.text-body;
                 last: true;
                 label: "Go to anything";
-                note: "⌘K";
+                note: Platform.words("⌘K");
                 clicked => { Workspace.command("commands"); }
             }
         }

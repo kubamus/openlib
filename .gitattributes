@@ -1,0 +1,5 @@
+# These run in a shell, which stumbles over Windows line ends.
+*.sh text eol=lf
+scripts/gui text eol=lf
+scripts/smoke text eol=lf
+*.py text eol=lf

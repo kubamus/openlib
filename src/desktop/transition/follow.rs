@@ -326,6 +326,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use openlib::platform::Canonical;
     use crate::desktop::transition::{Opening, Plan, Tour};
 
     struct Night {
@@ -340,7 +341,7 @@ mod tests {
         /// A set of the first tracks, by their numbers.
         fn new(order: &[usize]) -> Self {
             let directory = tempfile::tempdir().unwrap();
-            let root = directory.path().canonicalize().unwrap();
+            let root = directory.path().canonical().unwrap();
             let backend = Backend::open(&root.join("catalog.sqlite")).unwrap();
             let tracks: Vec<_> = ["a", "b", "c", "d", "e", "f"]
                 .map(|name| json!({"path": root.join(format!("{name}.wav")), "title": name}))

@@ -1,5 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, VectorIcon } from "theme.slint";
+import { Platform } from "platform.slint";
 import { Workspace } from "workspace-data.slint";
 import { Focus } from "focus.slint";
 
@@ -169,7 +170,10 @@ export component Shelf inherits Rectangle {
             }
             if root.page == "transfer" : ToolGroup {
                 title: "Send out";
-                tools: [
+                // Rekordbox's own database can only be opened on macOS.
+                tools: Platform.windows ? [
+                    { icon: "export", title: "Export DJ library", detail: "Tracks and playlists for another DJ app", action: "workflow:export" },
+                ] : [
                     { icon: "export", title: "Export DJ library", detail: "Tracks and playlists for another DJ app", action: "workflow:export" },
                     { icon: "sync", title: "Update Rekordbox", detail: "Ratings, tags, and comments for tracks already there", action: "workflow:rekordbox" },
                 ];
@@ -216,7 +220,7 @@ export component Shelf inherits Rectangle {
                 title: "App";
                 tools: [
                     { icon: "keyboard", title: "Keyboard shortcuts", detail: "Every shortcut in one list", action: "shortcuts" },
-                    { icon: "plug", title: "Local API", detail: "Let other apps on this Mac read the library", action: "workflow:api" },
+                    { icon: "plug", title: "Local API", detail: Platform.words("Let other apps on this Mac read the library"), action: "workflow:api" },
                     { icon: "backup", title: "Back up library", detail: "Save a copy of the catalog. Audio files stay put", action: "workflow:backup" },
                     { icon: "history", title: "Restore a backup", detail: "The current catalog is saved first", action: "workflow:restore" },
                 ];

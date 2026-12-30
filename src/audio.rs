@@ -9,17 +9,24 @@ pub(crate) mod energy;
 mod key_analysis;
 mod myna_key;
 pub(crate) mod phrases;
+#[cfg(windows)]
+mod playable;
 mod region;
 mod section_model;
 mod spectrogram;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod thumbnail;
 pub(crate) mod vibe;
 
 pub use detail::DetailWave;
+#[cfg(windows)]
+pub use playable::Playable;
 pub use region::{Region, read_region};
 
-use crate::library::{FileSignature, Library, signature_from_metadata};
+use crate::{
+    library::{FileSignature, Library, target_signature},
+    platform::local_file,
+};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use lofty::{
@@ -43,7 +50,7 @@ use symphonia::core::{
     codecs::audio::well_known::*,
     errors::Error as DecodeError,
     formats::{FormatReader, TrackType, probe::Hint},
-    io::MediaSourceStream,
+    io::{MediaSource, MediaSourceStream, ReadOnlySource},
 };
 use tempfile::NamedTempFile;
 
@@ -399,7 +406,21 @@ fn decode_while(
 }
 
 fn open_audio_container(path: &Path) -> Result<Box<dyn FormatReader>> {
-    let stream = MediaSourceStream::new(Box::new(File::open(path)?), Default::default());
+    let container = probe_container(path, Box::new(File::open(path)?))?;
+    // Symphonia guesses the length of an MP3 that does not tell it, from the first frames, and
+    // cuts the audio off there. It does not guess for a source that cannot go back, which
+    // nothing here needs. macOS still has the guess.
+    if cfg!(windows) && matches!(container.format_info().short_name, "mp1" | "mp2" | "mp3") {
+        let forward = probe_container(path, Box::new(ReadOnlySource::new(File::open(path)?)))?;
+        if forward.default_track(TrackType::Audio).is_some_and(|track| track.num_frames.is_none()) {
+            return Ok(forward);
+        }
+    }
+    Ok(container)
+}
+
+fn probe_container(path: &Path, source: Box<dyn MediaSource>) -> Result<Box<dyn FormatReader>> {
+    let stream = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     if let Some(extension) = path.extension().and_then(|extension| extension.to_str()) {
         hint.with_extension(extension);
@@ -1342,11 +1363,10 @@ fn image_mime(data: &[u8]) -> Option<&'static str> {
 }
 
 pub(crate) fn media_file_signature(path: &Path) -> Option<FileSignature> {
-    let metadata = path.metadata().ok()?;
-    if !metadata.is_file() {
+    if !local_file(path) {
         return None;
     }
-    signature_from_metadata(&metadata)
+    target_signature(path)
 }
 
 #[derive(Clone)]
@@ -1354,7 +1374,7 @@ struct Cover {
     mime: Option<&'static str>,
     stamp: FileSignature,
     data: Option<Arc<[u8]>>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     thumbnail: Arc<std::sync::OnceLock<Option<thumbnail::Image>>>,
 }
 
@@ -1384,7 +1404,7 @@ fn cover(path: &Path, include_data: bool) -> Option<Cover> {
         mime: None,
         stamp: signature,
         data: None,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         thumbnail: Arc::default(),
     };
     if let Ok(probe) = Probe::open(path)
@@ -1445,7 +1465,7 @@ fn cover_value(cover: Option<Cover>, include_data: bool) -> Value {
     result
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn cover_thumbnail(path: &Path) -> Option<thumbnail::Image> {
     let mut cached = cover(path, false)?;
     cached.mime?;
@@ -1477,7 +1497,7 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
                 .into_iter()
                 .filter_map(|(id, path)| {
                     let path = Path::new(&path);
-                    if !path.is_absolute() || !path.is_file() {
+                    if !local_file(path) {
                         return None;
                     }
                     audio_specs(path).ok().map(|specs| (id.to_owned(), specs))
@@ -1627,14 +1647,17 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
     #[test]
     fn media_signatures_track_changes_to_symlink_targets() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("Pulse.wav");
         let link = directory.path().join("Link.wav");
         fs::write(&path, b"original")?;
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&path, &link)?;
+        // A symbolic link needs a right that not every Windows user has.
+        #[cfg(windows)]
+        fs::hard_link(&path, &link)?;
         let original = media_file_signature(&link).context("Missing signature for linked file.")?;
         assert_eq!(Some(original), media_file_signature(&path));
         fs::write(&path, b"new contents")?;

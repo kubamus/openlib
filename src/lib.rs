@@ -7,6 +7,7 @@ mod history;
 pub mod library;
 mod localapi;
 mod mix_phrase;
+pub mod platform;
 #[cfg(target_os = "macos")]
 mod rekordbox;
 pub mod set_curve;
@@ -17,6 +18,8 @@ mod tools;
 pub mod transition;
 pub mod vibe_model;
 
+#[cfg(windows)]
+pub use audio::Playable;
 pub use audio::{DetailWave, Region, grid_is_protected, read_region};
 pub use envelope::{blend, envelope};
 pub use suggest::PlaylistGone;
@@ -31,6 +34,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use library::Library;
+use platform::Canonical;
 use serde_json::Value;
 
 #[derive(Clone)]
@@ -90,10 +94,10 @@ impl Backend {
                 let path = Path::new(payload["path"].as_str().context("Choose a vocal stem.")?);
                 let original = lib.track_path(id)?;
                 let stem = path
-                    .canonicalize()
+                    .canonical()
                     .context("Could not open the vocal stem.")?;
                 ensure!(
-                    original.canonicalize()? != stem,
+                    original.canonical()? != stem,
                     "Choose a separate, already isolated stem, not the original track."
                 );
                 let original_map = lib.dispatch("getPhraseMap", &serde_json::json!({"id": id}))?;
@@ -190,7 +194,7 @@ impl Backend {
     }
 
     /// Returns the duplicate groups the user chose to keep in this catalog.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub fn kept_duplicate_groups(&self) -> Result<Option<std::collections::BTreeSet<String>>> {
         self.inner
             .library
@@ -201,7 +205,7 @@ impl Backend {
     }
 
     /// Persists the duplicate review decisions alongside this catalog.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub fn save_kept_duplicate_groups(
         &self,
         groups: &std::collections::BTreeSet<String>,
@@ -215,7 +219,7 @@ impl Backend {
         self.inner.library.track_path(id)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub fn track_cover_thumbnail(&self, id: &str) -> Option<(&'static str, Arc<[u8]>)> {
         audio::cover_thumbnail(&self.track_path(id).ok()?)
     }

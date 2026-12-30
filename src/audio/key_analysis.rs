@@ -59,19 +59,16 @@ pub(super) fn settings(library: &Library, choice: Option<&Value>) -> Result<Valu
         );
         library.set_setting(SETTING, &json!(mode.name()))?;
     }
-    let setup_path = std::env::current_exe()
-        .ok()
-        .and_then(|binary| {
-            Some(
-                binary
-                    .parent()?
-                    .parent()?
-                    .join("Resources/key-analysis/setup-keymyna.sh"),
-            )
-        })
+    let script = if cfg!(windows) {
+        "setup-keymyna.ps1"
+    } else {
+        "setup-keymyna.sh"
+    };
+    let setup_path = crate::platform::resources()
+        .map(|resources| resources.join("key-analysis").join(script))
         .filter(|path| path.is_file())
         .or_else(|| {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/setup-keymyna.sh");
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts").join(script);
             path.is_file().then_some(path)
         });
     Ok(json!({

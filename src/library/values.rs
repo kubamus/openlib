@@ -1,9 +1,10 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use unicode_casefold::UnicodeCaseFold;
 
+use crate::platform::{Canonical, is_local, local_file};
 use crate::tools::{matches_words, same_key, wheel_code};
 
 pub(super) const STRING_FIELDS: &[&str] = &[
@@ -93,7 +94,7 @@ pub fn path(value: &Value) -> Result<PathBuf> {
     } else {
         std::env::current_dir()?.join(input)
     };
-    if let Ok(canonical) = absolute.canonicalize() {
+    if let Ok(canonical) = absolute.canonical() {
         return Ok(canonical);
     }
     // Interchange entries can represent offline files. Resolve existing ancestors
@@ -107,7 +108,10 @@ pub fn path(value: &Value) -> Result<PathBuf> {
             std::path::Component::CurDir => {}
             _ => {
                 resolved.push(component);
-                if let Ok(canonical) = resolved.canonicalize() {
+                // On Windows a drive without its root is the current folder there.
+                if resolved.has_root()
+                    && let Ok(canonical) = resolved.canonical()
+                {
                     resolved = canonical;
                 }
             }
@@ -120,6 +124,12 @@ fn dirs_home() -> Result<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .context("The home folder is unavailable.")
+}
+
+/// On Windows, a path from a Mac or Linux. It names a file that is not here, and stays as it is,
+/// as a Windows path does elsewhere.
+pub(crate) fn is_posix_path(name: &str) -> bool {
+    cfg!(windows) && name.starts_with('/') && !name.starts_with("//")
 }
 
 fn is_windows_path(name: &str) -> bool {
@@ -137,7 +147,7 @@ fn is_windows_path(name: &str) -> bool {
 }
 
 pub(super) fn valid_catalog_path(name: &str) -> bool {
-    !name.contains('\0') && (Path::new(name).is_absolute() || is_windows_path(name))
+    !name.contains('\0') && (Path::new(name).is_absolute() || is_windows_path(name) || is_posix_path(name))
 }
 
 pub(super) fn catalog_path(value: &Value) -> Result<String> {
@@ -147,6 +157,21 @@ pub(super) fn catalog_path(value: &Value) -> Result<String> {
         && !name.contains('\0')
     {
         return Ok(name.replace('/', "\\"));
+    }
+    if let Some(name) = value.as_str()
+        && is_posix_path(name)
+        && !name.contains('\0')
+    {
+        return Ok(name.to_owned());
+    }
+    if let Some(name) = value.as_str()
+        && cfg!(windows)
+    {
+        // Such as `C:a.mp3` or `\a.mp3`. They mean another file whenever the folder changes.
+        let name = Path::new(name);
+        let partial = !name.is_absolute()
+            && matches!(name.components().next(), Some(Component::Prefix(_) | Component::RootDir));
+        ensure!(!partial, "Choose the full path of a file, with its drive and folders.");
     }
     path_string(&path(value)?)
 }
@@ -160,12 +185,28 @@ pub(super) fn path_string(path: &Path) -> Result<String> {
 
 pub type FileSignature = [i64; 5];
 
+/// Of the file itself, also where it is a link.
+#[cfg(unix)]
 pub fn file_signature(path: impl AsRef<Path>) -> Option<FileSignature> {
     signature_from_metadata(&path.as_ref().symlink_metadata().ok()?)
 }
 
+/// Of what the path leads to.
 #[cfg(unix)]
-pub(crate) fn signature_from_metadata(info: &std::fs::Metadata) -> Option<FileSignature> {
+pub(crate) fn target_signature(path: &Path) -> Option<FileSignature> {
+    if !is_local(path) {
+        return None;
+    }
+    signature_from_metadata(&path.metadata().ok()?)
+}
+
+#[cfg(unix)]
+pub(crate) fn open_signature(file: &std::fs::File) -> Option<FileSignature> {
+    signature_from_metadata(&file.metadata().ok()?)
+}
+
+#[cfg(unix)]
+fn signature_from_metadata(info: &std::fs::Metadata) -> Option<FileSignature> {
     use std::os::unix::fs::MetadataExt;
     Some([
         info.dev() as i64,
@@ -176,18 +217,31 @@ pub(crate) fn signature_from_metadata(info: &std::fs::Metadata) -> Option<FileSi
     ])
 }
 
-#[cfg(not(unix))]
-pub(crate) fn signature_from_metadata(info: &std::fs::Metadata) -> Option<FileSignature> {
-    use std::time::UNIX_EPOCH;
-    let nanos = |time: std::io::Result<std::time::SystemTime>| {
-        Some(time.ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos() as i64)
-    };
+#[cfg(windows)]
+pub fn file_signature(path: impl AsRef<Path>) -> Option<FileSignature> {
+    open_signature(&crate::platform::open_for_details(path.as_ref(), false).ok()?)
+}
+
+#[cfg(windows)]
+pub(crate) fn target_signature(path: &Path) -> Option<FileSignature> {
+    if !is_local(path) {
+        return None;
+    }
+    open_signature(&crate::platform::open_for_details(path, true).ok()?)
+}
+
+/// Windows tells the volume and the file number only to who has the file open.
+#[cfg(windows)]
+pub(crate) fn open_signature(file: &std::fs::File) -> Option<FileSignature> {
+    let info = file.metadata().ok()?;
+    let details = crate::platform::details(file).ok()?;
+    let modified = info.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some([
-        0,
-        0,
+        details.volume.into(),
+        details.index as i64,
         info.len() as i64,
-        nanos(info.modified())?,
-        nanos(info.created()).unwrap_or(0),
+        modified.as_nanos() as i64,
+        details.changed,
     ])
 }
 
@@ -361,10 +415,7 @@ pub(super) fn new_track(path: &str, values: &Value, vocabulary: &mut Vocabulary)
 }
 
 pub(crate) fn public_track(mut track: Value) -> Value {
-    let missing = track["path"].as_str().is_none_or(|name| {
-        let path = Path::new(name);
-        !path.is_absolute() || !path.is_file()
-    });
+    let missing = track["path"].as_str().is_none_or(|name| !local_file(Path::new(name)));
     track["missing"] = json!(missing);
     track
 }

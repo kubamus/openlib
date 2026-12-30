@@ -1,13 +1,22 @@
+#[cfg(target_os = "macos")]
 use objc2::{AnyThread, rc::Retained};
+#[cfg(target_os = "macos")]
 use objc2_avf_audio::AVAudioPlayer;
+#[cfg(target_os = "macos")]
 use objc2_foundation::NSData;
 use serde_json::Value;
 
 use super::BeatSegment;
+#[cfg(windows)]
+use super::native::Clicks;
 
 const LOOKAHEAD: f64 = 0.060;
 const LATE_TOLERANCE: f64 = 0.020;
 const CLICK_VOLUME: f32 = 0.55;
+/// Of a beat, and of a downbeat.
+pub(super) const CLICK_TONES: [f32; 2] = [1350.0, 2200.0];
+const CLICK_RATE: u32 = 44_100;
+const CLICK_SAMPLES: u32 = 1_323;
 
 #[derive(Clone, Copy, PartialEq)]
 struct GridClick {
@@ -79,7 +88,7 @@ impl Metronome {
 
     pub(super) fn set_volume(&self, volume: f32) {
         if let Some(sounds) = &self.sounds {
-            sounds.set_volume(volume);
+            sounds.set_volume(volume.clamp(0.0, 1.0) * CLICK_VOLUME);
         }
     }
 
@@ -117,7 +126,7 @@ impl Metronome {
             self.unavailable = true;
             return false;
         };
-        sounds.set_volume(volume);
+        sounds.set_volume(volume.clamp(0.0, 1.0) * CLICK_VOLUME);
         if sounds.play(
             click.downbeat && has_numbered_anchor(track, click.anchor),
             click.time - position,
@@ -128,16 +137,18 @@ impl Metronome {
     }
 }
 
+#[cfg(target_os = "macos")]
 struct Clicks {
     beat: Retained<AVAudioPlayer>,
     downbeat: Retained<AVAudioPlayer>,
 }
 
+#[cfg(target_os = "macos")]
 impl Clicks {
     fn new() -> Option<Self> {
         Some(Self {
-            beat: click_player(1350.0)?,
-            downbeat: click_player(2200.0)?,
+            beat: click_player(CLICK_TONES[0])?,
+            downbeat: click_player(CLICK_TONES[1])?,
         })
     }
 
@@ -150,7 +161,6 @@ impl Clicks {
     }
 
     fn set_volume(&self, volume: f32) {
-        let volume = volume.clamp(0.0, 1.0) * CLICK_VOLUME;
         unsafe {
             self.beat.setVolume(volume);
             self.downbeat.setVolume(volume);
@@ -170,10 +180,19 @@ impl Clicks {
     }
 }
 
+/// A short tone that starts softly and dies away.
+pub(super) fn click_samples(frequency: f32) -> impl Iterator<Item = f32> {
+    (0..CLICK_SAMPLES).map(move |frame| {
+        let time = frame as f32 / CLICK_RATE as f32;
+        let attack = (time * 1200.0).min(1.0);
+        let decay = (-time * 185.0).exp();
+        (std::f32::consts::TAU * frequency * time).sin() * attack * decay
+    })
+}
+
+#[cfg(target_os = "macos")]
 fn click_player(frequency: f32) -> Option<Retained<AVAudioPlayer>> {
-    const RATE: u32 = 44_100;
-    const SAMPLES: u32 = 1_323;
-    let bytes = SAMPLES * 2;
+    let bytes = CLICK_SAMPLES * 2;
     let mut wav = Vec::with_capacity((44 + bytes) as usize);
     wav.extend_from_slice(b"RIFF");
     wav.extend_from_slice(&(36 + bytes).to_le_bytes());
@@ -181,17 +200,13 @@ fn click_player(frequency: f32) -> Option<Retained<AVAudioPlayer>> {
     wav.extend_from_slice(&16_u32.to_le_bytes());
     wav.extend_from_slice(&1_u16.to_le_bytes());
     wav.extend_from_slice(&1_u16.to_le_bytes());
-    wav.extend_from_slice(&RATE.to_le_bytes());
-    wav.extend_from_slice(&(RATE * 2).to_le_bytes());
+    wav.extend_from_slice(&CLICK_RATE.to_le_bytes());
+    wav.extend_from_slice(&(CLICK_RATE * 2).to_le_bytes());
     wav.extend_from_slice(&2_u16.to_le_bytes());
     wav.extend_from_slice(&16_u16.to_le_bytes());
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&bytes.to_le_bytes());
-    for frame in 0..SAMPLES {
-        let time = frame as f32 / RATE as f32;
-        let attack = (time * 1200.0).min(1.0);
-        let decay = (-time * 185.0).exp();
-        let sample = (std::f32::consts::TAU * frequency * time).sin() * attack * decay;
+    for sample in click_samples(frequency) {
         wav.extend_from_slice(&((sample * f32::from(i16::MAX)) as i16).to_le_bytes());
     }
     let data = NSData::from_vec(wav);
@@ -246,6 +261,18 @@ mod tests {
         assert!(!has_numbered_anchor(&track, 4.0));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn click_samples_are_short_and_audible() {
+        for tone in CLICK_TONES {
+            let samples: Vec<f32> = click_samples(tone).collect();
+            assert_eq!(samples.len(), 1_323);
+            let loudest = samples.iter().fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+            assert!((0.5..1.0).contains(&loudest) && samples[1_322].abs() < 0.01);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn click_samples_decode_as_short_audio() {
         let sounds = Clicks::new().expect("native PCM click players");

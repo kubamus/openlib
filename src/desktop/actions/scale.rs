@@ -515,6 +515,21 @@ fn script() -> VecDeque<Step> {
     steps
 }
 
+#[cfg(windows)]
+fn resident_bytes() -> Result<u64> {
+    use windows::Win32::System::{
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        Threading::GetCurrentProcess,
+    };
+
+    let mut counters = PROCESS_MEMORY_COUNTERS::default();
+    let size = size_of_val(&counters) as u32;
+    // SAFETY: Windows is told how large `counters` is.
+    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) }.ok()?;
+    Ok(counters.WorkingSetSize as u64)
+}
+
+#[cfg(not(windows))]
 fn resident_bytes() -> Result<u64> {
     let output = std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &std::process::id().to_string()])

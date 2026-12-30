@@ -4,7 +4,7 @@ use std::cell::Cell as Counter;
 /// A library of tracks that all fit each other, `t00` first by title, and a set of `t00`.
 fn library(tracks: usize) -> (tempfile::TempDir, Library, Value) {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = temp.path().canonical().unwrap();
     let library = Library::open(&root.join("catalog.sqlite")).unwrap();
     let db = library.connect().unwrap();
     for index in 0..tracks {

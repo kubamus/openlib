@@ -24,12 +24,12 @@ fn library(label: &str, command: &'static str) -> Action {
 fn screen(state: &Value) -> Screen {
     let mut screen = Screen::new(Page::Vibes);
     screen.rows.push(if state["installed"] == true {
-        Row::info("Model", "Downloaded. Everything happens on this Mac.")
+        Row::info("Model", system::words("Downloaded. Everything happens on this Mac."))
             .extra(library("Remove download", "vibe-remove-download"))
     } else {
         Row::info(
             "Model",
-            "Not downloaded. 282 MB, once, from Hugging Face. After that everything stays on this Mac.",
+            system::words("Not downloaded. 282 MB, once, from Hugging Face. After that everything stays on this Mac."),
         )
         .extra(library("Download", "vibe-download"))
     });
@@ -197,7 +197,7 @@ fn rename_screen(vibe: &Value) -> Screen {
 fn delete_screen(vibe: String, name: &str, uses: &Value) -> Screen {
     let mut screen = Screen::titled(
         format!("Delete “{name}”?"),
-        "The tracks stay as they are. You can undo this with ⌘Z.",
+        system::words("The tracks stay as they are. You can undo this with ⌘Z."),
     );
     for one in array(uses) {
         let name = text(&one["name"]);

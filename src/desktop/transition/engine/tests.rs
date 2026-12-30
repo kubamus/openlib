@@ -13,7 +13,7 @@ use std::{
 };
 
 use anyhow::Result;
-use openlib::{Region, transition::Plan};
+use openlib::{Region, platform::Canonical, transition::Plan};
 use serde_json::json;
 
 use super::{
@@ -680,7 +680,7 @@ fn a_new_plan_uses_what_is_already_loaded() -> Result<()> {
 #[test]
 fn a_loop_is_the_same_in_the_plan_the_sound_and_the_saved_cue() -> Result<()> {
     let directory = tempfile::tempdir()?;
-    let root = directory.path().canonicalize()?;
+    let root = directory.path().canonical()?;
     let paths = [root.join("a.wav"), root.join("b.wav")];
     let change = 16.0 * 60.0 / 118.0;
     let grids = [

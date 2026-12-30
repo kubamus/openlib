@@ -1,5 +1,4 @@
 use std::{
-    env,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -42,7 +41,8 @@ pub(super) fn detect(path: &Path, mode: Mode, limit: Option<u32>) -> Result<Beat
         let model = directory.join(filename);
         ensure!(
             mel.is_file() && model.is_file(),
-            "Beat This! model files are missing. Run scripts/setup-beat-this.sh for a source build or use the packaged app."
+            "Beat This! model files are missing. Run scripts/setup-beat-this.{} for a source build or use the packaged app.",
+            if cfg!(windows) { "ps1" } else { "sh" }
         );
         let tracker = BeatThis::new(&RtenRuntime, &mel, &model)
             .context("Could not load the bundled Beat This! model.")?;
@@ -73,12 +73,8 @@ pub(super) fn detect(path: &Path, mode: Mode, limit: Option<u32>) -> Result<Beat
 }
 
 fn model_directory() -> PathBuf {
-    if let Some(directory) = env::current_exe()
-        .ok()
-        .as_deref()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .map(|contents| contents.join("Resources/beat-this"))
+    if let Some(directory) = crate::platform::resources()
+        .map(|resources| resources.join("beat-this"))
         .filter(|directory| directory.is_dir())
     {
         return directory;

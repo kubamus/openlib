@@ -213,7 +213,6 @@ fn same_file(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
-    #[cfg(unix)]
     if let (Some(a), Some(b)) = (file_signature(a), file_signature(b)) {
         return a[..2] == b[..2];
     }

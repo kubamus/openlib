@@ -15,6 +15,7 @@ mod set_plan;
 mod sets;
 mod suggest;
 mod suggest_options;
+mod system;
 mod table;
 mod tags;
 mod tint;
@@ -25,21 +26,30 @@ mod workspace;
 
 #[cfg(debug_assertions)]
 use std::ffi::OsString;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::{
     env,
     fs::{self, File, OpenOptions, TryLockError},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use anyhow::{Context, Result};
-use openlib::Backend;
+use openlib::{Backend, platform::Canonical};
 use openlib_ui::*;
 use rfd::{MessageDialog, MessageLevel};
 use slint::{CloseRequestResponse, ComponentHandle};
 
 pub fn launch() -> ExitCode {
+    let code = launched();
+    #[cfg(windows)]
+    system::end_process(code != ExitCode::SUCCESS);
+    #[cfg(not(windows))]
+    code
+}
+
+fn launched() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -99,7 +109,7 @@ impl Check {
                 Self::Drive { socket: std::path::absolute(socket)?, seed: None }
             }
             [("--drive", Some(socket)), ("--seed", Some(seed))] if !socket.is_empty() && !seed.is_empty() => {
-                Self::Drive { socket: std::path::absolute(socket)?, seed: Some(Path::new(seed).canonicalize()?) }
+                Self::Drive { socket: std::path::absolute(socket)?, seed: Some(Path::new(seed).canonical()?) }
             }
             _ => anyhow::bail!(
                 "Use one of --smoke-test, --smoke-test=<parts>, --scale-test, --playback-test and \
@@ -143,12 +153,15 @@ fn run() -> Result<()> {
     let directory = temporary
         .as_ref()
         .map_or_else(data_directory, |dir| Ok(dir.path().into()))?;
-    fs::DirBuilder::new()
+    // On Windows only this user can open the folder of local data anyway.
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder
         .recursive(true)
-        .mode(0o700)
         .create(&directory)
         .with_context(|| format!("Could not create {}", directory.display()))?;
-    let directory = directory.canonicalize()?;
+    let directory = directory.canonical()?;
     let _instance_lock = lock_catalog(&directory)?;
     #[cfg(debug_assertions)]
     if let Some(Check::Drive { socket, seed }) = &check {
@@ -168,6 +181,7 @@ fn run() -> Result<()> {
         actions::generate_playback_library(&directory)?;
     }
     let ui = MainWindow::new()?;
+    system::bind(&ui);
 
     let workspace = workspace::Controller::install(&ui, backend.clone(), &directory)?;
     let migrate_legacy = env::var_os("OPENLIB_DATA_DIR").is_none() && !isolated;
@@ -228,12 +242,14 @@ fn run() -> Result<()> {
 }
 
 fn lock_catalog(directory: &Path) -> Result<File> {
-    let lock = OpenOptions::new()
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    options.mode(0o600);
+    let lock = options
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .mode(0o600)
         .open(directory.join(".openlib-instance"))
         .context("Could not open the OpenLib instance lock.")?;
     match lock.try_lock() {
@@ -262,6 +278,16 @@ fn data_directory() -> Result<PathBuf> {
     if let Some(path) = env::var_os("OPENLIB_DATA_DIR").filter(|value| !value.is_empty()) {
         return Ok(std::path::absolute(path)?);
     }
+    #[cfg(windows)]
+    return openlib::platform::data_folder()
+        .map(|folder| folder.join("OpenLib"))
+        .context("The folder for local data is unavailable");
+    #[cfg(not(windows))]
+    mac_data_directory()
+}
+
+#[cfg(not(windows))]
+fn mac_data_directory() -> Result<PathBuf> {
     let home = env::var_os("HOME").context("The home directory is unavailable")?;
     let support = PathBuf::from(home).join("Library/Application Support");
     let directory = support.join("OpenLib");

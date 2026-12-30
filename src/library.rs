@@ -9,6 +9,7 @@ mod suggest;
 mod values;
 mod vibe;
 
+use crate::platform::{Canonical, is_local, local_file};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rayon::prelude::*;
@@ -28,7 +29,7 @@ pub(crate) use beat_cache::{BeatCacheKey, CachedBeatEvents};
 pub use sets::MAX_SLOTS;
 pub(crate) use values::fold;
 pub(crate) use values::public_track;
-pub(crate) use values::signature_from_metadata;
+pub(crate) use values::{is_posix_path, open_signature, target_signature};
 pub(crate) use values::unique_ids as unique_track_ids;
 use values::*;
 pub use vibe::VibeModelMissing;
@@ -335,10 +336,7 @@ impl Library {
             .optional()?
             .context("Track no longer exists.")?;
         let path = PathBuf::from(track);
-        ensure!(
-            path.is_absolute() && path.is_file(),
-            "The track file is unavailable."
-        );
+        ensure!(local_file(&path), "The track file is unavailable.");
         Ok(path)
     }
 
@@ -1194,11 +1192,11 @@ fn file_hash(path: &str, size: u64, bytes: u64) -> Option<[u8; 32]> {
     if !metadata.is_file() || metadata.len() != size {
         return None;
     }
-    let stamp = signature_from_metadata(&metadata)?;
+    let stamp = open_signature(&file)?;
     let mut hasher = Sha256::new();
     let mut reader = file.take(bytes);
     if std::io::copy(&mut reader, &mut hasher).ok()? != bytes
-        || signature_from_metadata(&reader.get_ref().metadata().ok()?)? != stamp
+        || open_signature(reader.get_ref())? != stamp
     {
         return None;
     }
@@ -1219,6 +1217,7 @@ fn duplicate_groups(tracks: &[Value], audio: bool) -> Vec<Value> {
             fields.entry((artist, title)).or_default().push(index);
         }
         if let Some(path) = track["path"].as_str()
+            && is_local(Path::new(path))
             && let Ok(info) = fs::metadata(path)
             && info.is_file()
             && info.len() > 0

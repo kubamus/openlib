@@ -179,7 +179,7 @@ impl Playback {
                     .then_some(f64::from(minutes) * 60.0 + seconds)
             })
             .or_else(|| raw.trim().parse::<f64>().ok());
-        match parsed.filter(|time| (0.0..=self.duration()).contains(time)) {
+        match parsed.filter(|time| time.is_finite() && (0.0..=self.limit()).contains(time)) {
             Some(time) => {
                 self.seek((time * 1000.0).round() as f32 / 1000.0);
                 self.feedback("", false);

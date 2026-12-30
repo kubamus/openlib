@@ -24,9 +24,22 @@ per line.
 NAME is what VoiceOver reads: all of it, its start or a part. `Set @ Side panel` is the one in
 the side panel. What does not fit in a narrow window is under ⌘K. Several apps can be open at
 once, each with its own OPENLIB_GUI name.
+
+On Windows cmd is Ctrl. There is no --seed there, because nothing would keep the app from
+changing the original files.
 """
-import fcntl, os, re, signal, socket, subprocess, sys, tempfile, threading, time, zlib
+import os, re, signal, socket, subprocess, sys, tempfile, threading, time, zlib
 from contextlib import contextmanager
+
+WINDOWS = os.name == "nt"
+if WINDOWS:
+    import ctypes, msvcrt
+    from ctypes import wintypes
+    # The names of controls have signs that the console's own encoding may lack.
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
+else:
+    import fcntl
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # One session for each checkout, unless it has a name.
@@ -40,15 +53,58 @@ LOG, PID, LOCK = SOCKET + ".log", SOCKET + ".pid", SOCKET + ".lock"
 @contextmanager
 def alone():
     """Keeps a second start or stop of this session out."""
-    lock = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    lock = os.open(LOCK, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        if WINDOWS:
+            msvcrt.locking(lock, msvcrt.LK_LOCK, 1)
+        else:
+            fcntl.flock(lock, fcntl.LOCK_EX)
         yield
     finally:
         os.close(lock)
 
 
+def identity(pid, doomed=None):
+    """On Windows, what tells a running process from all others: its number is used again later.
+    If it is the `doomed` one, it is ended through the same handle, so never another one."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    process = kernel.OpenProcess(0x1001 if doomed else 0x1000, False, pid)  # To ask, and to end.
+    if not process:
+        return None
+    process = wintypes.HANDLE(process)
+    try:
+        code, size = wintypes.DWORD(), wintypes.DWORD(32768)
+        program = ctypes.create_unicode_buffer(size.value)
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not (kernel.GetExitCodeProcess(process, ctypes.byref(code))
+                and kernel.QueryFullProcessImageNameW(process, 0, program, ctypes.byref(size))
+                and kernel.GetProcessTimes(process, *map(ctypes.byref, times))):
+            return None
+        if code.value != 259:  # STILL_ACTIVE
+            return None
+        found = f"{pid} {times[0].dwHighDateTime:x}{times[0].dwLowDateTime:08x} {program.value}"
+        if found == doomed:
+            kernel.TerminateProcess(process, 1)
+        return found
+    finally:
+        kernel.CloseHandle(process)
+
+
+def our_process(end=False):
+    """The number of the app that this session started on Windows, if it still runs. Can end it."""
+    try:
+        with open(PID, encoding="utf-8") as file:
+            saved = file.read()
+        pid = int(saved.split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    return pid if identity(pid, saved if end else None) == saved else None
+
+
 def connect():
+    if WINDOWS:
+        return connect_by_port()
     link = socket.socket(socket.AF_UNIX)
     try:
         link.connect(SOCKET)
@@ -57,11 +113,41 @@ def connect():
         link.close()
 
 
+def connect_by_port():
+    """Python has no Unix sockets on Windows. The file has a port and what to say first."""
+    if not our_process():
+        return None  # Another program may have the port by now.
+    try:
+        with open(SOCKET, encoding="ascii") as file:
+            port, secret = file.read().split()
+        link = socket.create_connection(("127.0.0.1", int(port)), timeout=0.5)
+        link.sendall(f"{secret}\n".encode())
+        return link
+    except (OSError, ValueError):
+        return None
+
+
 def is_open():
     link = connect()
-    if link:
-        link.close()
-    return bool(link)
+    if not link:
+        return False
+    with link:
+        if not WINDOWS:
+            return True
+        try:
+            link.shutdown(socket.SHUT_WR)
+            return "".join(answers(link, 5)).startswith("ok")
+        except TimeoutError:
+            return True  # It is busy with the commands of somebody else.
+        except OSError:
+            return False
+
+
+def answers(link, patience):
+    """The lines that the app says. On Windows TimeoutError if none comes for so many seconds."""
+    if WINDOWS:
+        link.settimeout(patience)
+    yield from link.makefile(encoding="utf-8")
 
 
 def log():
@@ -75,12 +161,19 @@ def log():
 def clear():
     """Removes the files of the last session. The screenshots stay."""
     for path in (SOCKET, LOG, PID):
-        if os.path.lexists(path):
-            os.unlink(path)
+        limit = time.time() + 5
+        while os.path.lexists(path):
+            try:
+                os.unlink(path)
+            except PermissionError:
+                # On Windows the app has its log until it is gone, a moment after its window.
+                if not WINDOWS or time.time() > limit:
+                    raise
+                time.sleep(0.05)
 
 
 def start(options):
-    app, extra = os.path.join(ROOT, "target/debug/openlib"), []
+    app, extra = os.path.join(ROOT, "target", "debug", "openlib.exe" if WINDOWS else "openlib"), []
     while options:
         option = options.pop(0)
         if option not in ("--seed", "--app") or not options:
@@ -88,6 +181,8 @@ def start(options):
         value = os.path.abspath(options.pop(0))
         if option == "--app":
             app = value
+        elif WINDOWS:
+            sys.exit("--seed works on macOS only. Windows cannot keep the app from changing the original files.")
         else:
             extra = [f"--seed={value}"]
     if not os.path.exists(app):
@@ -97,11 +192,14 @@ def start(options):
             sys.exit("It is open already. Stop it first for a fresh library or a new build.")
         clear()
         began = time.time()
+        # The app stays open when the terminal it was started from closes.
+        detached = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} \
+            if WINDOWS else {"start_new_session": True}
         with open(LOG, "x") as out:
             process = subprocess.Popen([app, f"--drive={SOCKET}", *extra], stdin=subprocess.DEVNULL,
-                                       stdout=out, stderr=out, start_new_session=True)
-        with open(PID, "x") as file:
-            file.write(str(process.pid))
+                                       stdout=out, stderr=out, **detached)
+        with open(PID, "x", encoding="utf-8") as file:
+            file.write(identity(process.pid) or "" if WINDOWS else str(process.pid))
         while not is_open():
             if process.poll() is not None or time.time() - began > 60:
                 process.kill()
@@ -110,7 +208,7 @@ def start(options):
     print(f"The app is open, after {time.time() - began:.1f} s. It closes after 15 idle minutes.")
 
 
-def tell(commands):
+def tell(commands, patience=60):
     if any("\n" in command for command in commands):
         sys.exit("A command is one line.")
     link = connect()
@@ -127,9 +225,14 @@ def tell(commands):
     # At the same time as reading: a long list of commands has answers before its end.
     threading.Thread(target=send, daemon=True).start()
     last = ""
+    # Longer than the longest wait that was asked for.
+    waits = (re.match(r"\s*(?:wait|gone):(\d+)", command) for command in commands)
+    patience += max((int(wait[1]) for wait in waits if wait), default=0)
     try:
-        for last in link.makefile(encoding="utf-8"):
+        for last in answers(link, patience):
             print(last, end="", flush=True)
+    except TimeoutError:
+        sys.exit(f"The app has said nothing for {patience} s.")
     except OSError:
         last = ""
     if not last.startswith(("ok", "failed")) and commands != ["quit"]:
@@ -137,9 +240,25 @@ def tell(commands):
     return last.startswith("failed")
 
 
+def stop_on_windows():
+    link = connect()
+    if link:
+        with link:
+            try:
+                link.sendall(b"quit\n")
+            except OSError:
+                pass  # Then it is ended below.
+            limit = time.time() + 5
+            while our_process() and time.time() < limit:
+                time.sleep(0.05)
+    our_process(end=True)
+
+
 def stop():
     with alone():
-        if is_open():
+        if WINDOWS:
+            stop_on_windows()
+        elif is_open():
             tell(["quit"])
             limit = time.time() + 5
             while is_open() and time.time() < limit:

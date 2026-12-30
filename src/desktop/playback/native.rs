@@ -230,6 +230,11 @@ impl NativePlayer {
         self.origin.get()
     }
 
+    /// No place in the track is past this.
+    pub(super) fn limit(&self) -> f64 {
+        self.duration
+    }
+
     pub(super) fn seek(&self, seconds: f64) -> Result<()> {
         if !seconds.is_finite() {
             return Ok(());

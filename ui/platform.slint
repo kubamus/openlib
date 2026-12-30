@@ -1,0 +1,7 @@
+// What differs between macOS and Windows. The texts here are written as for a Mac.
+export global Platform {
+    in property <bool> windows;
+    // A text with the names that keys and places have on this system. See src/desktop/system.rs.
+    pure callback words(string) -> string;
+    words(text) => { return text; }
+}

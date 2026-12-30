@@ -1,6 +1,7 @@
 use crate::{
     audio,
     library::{Library, file_signature, public_track},
+    platform::{Canonical, is_local},
 };
 use anyhow::{Context, Result, bail, ensure};
 use lofty::{
@@ -12,7 +13,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
-    io::ErrorKind,
+    io::{self, ErrorKind},
     path::{Path, PathBuf},
 };
 use tempfile::{Builder, NamedTempFile};
@@ -211,7 +212,14 @@ fn preview_rekordbox_comment(track: &Value, path: &Path, kind: TagType) -> Resul
     Ok(json!({"comment": comment}))
 }
 
+/// The number of this error is the same on Windows and on Unix systems.
+const NOT_FOUND: i32 = 2;
+
 pub(crate) fn stamp(path: &Path) -> Result<Value> {
+    if !is_local(path) {
+        // The same as for any other file that is not there.
+        return Err(io::Error::from_raw_os_error(NOT_FOUND).into());
+    }
     let metadata = fs::symlink_metadata(path)?;
     ensure!(
         metadata.file_type().is_file(),
@@ -229,7 +237,7 @@ pub(crate) fn stamp(path: &Path) -> Result<Value> {
 fn organize_options(payload: &Value) -> Result<(PathBuf, &[&'static str])> {
     let root = crate::library::path(&payload["root"]).context("Choose the destination folder.")?;
     let root = root
-        .canonicalize()
+        .canonical()
         .context("Choose the destination folder.")?;
     ensure!(root.is_dir(), "Choose the destination folder.");
     let fields: &[&str] = match payload["pattern"].as_str().unwrap_or("artistAlbum") {
@@ -254,7 +262,7 @@ fn require_inside(destination: &Path, root: &Path) -> Result<()> {
         match fs::symlink_metadata(ancestor) {
             Ok(_) => {
                 ensure!(
-                    ancestor.canonicalize()?.starts_with(root),
+                    ancestor.canonical()?.starts_with(root),
                     "A destination folder points outside the selected folder."
                 );
                 break;
@@ -629,7 +637,7 @@ fn apply(lib: &Library, payload: &Value, options: Option<(&Path, &[&str])>) -> R
 }
 
 fn relink_root(payload: &Value) -> Result<PathBuf> {
-    let root = crate::library::path(&payload["root"])?.canonicalize()?;
+    let root = crate::library::path(&payload["root"])?.canonical()?;
     ensure!(root.is_dir(), "Choose the new music folder.");
     Ok(root)
 }
@@ -888,7 +896,7 @@ mod tests {
     #[test]
     fn file_moves_revalidate_the_preview_and_preserve_undo_history() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let base = dir.path().canonicalize()?;
+        let base = dir.path().canonical()?;
         let lib = Library::open(&base.join("catalog.sqlite"))?;
         let original = base.join("original.wav");
         let root = base.join("Organized");
@@ -946,13 +954,13 @@ mod tests {
     #[test]
     fn relink_supports_explicit_ties_and_a_relative_root_remap() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let base = dir.path().canonicalize()?;
+        let base = dir.path().canonical()?;
         let lib = Library::open(&base.join("catalog.sqlite"))?;
         let old_root = base.join("Old Drive");
         let root = base.join("New Drive");
-        let source = old_root.join("Set/Cut.wav");
-        let exact = root.join("Set/Cut.wav");
-        let alternate = root.join("Archive/Set/Cut.wav");
+        let source = old_root.join("Set").join("Cut.wav");
+        let exact = root.join("Set").join("Cut.wav");
+        let alternate = root.join("Archive").join("Set").join("Cut.wav");
         for path in [&exact, &alternate] {
             fs::create_dir_all(path.parent().unwrap())?;
             fs::write(path, b"test audio")?;
@@ -1004,7 +1012,7 @@ mod tests {
             return Ok(());
         }
         let dir = tempfile::tempdir()?;
-        let base = dir.path().canonicalize()?;
+        let base = dir.path().canonical()?;
         let lib = Library::open(&base.join("catalog.sqlite"))?;
         for extension in ["mp3", "flac", "m4a"] {
             let source = base.join(format!("original.{extension}"));
@@ -1028,6 +1036,13 @@ mod tests {
                 "{}",
                 String::from_utf8_lossy(&generated.stderr)
             );
+            if extension == "mp3" {
+                // FFmpeg versions disagree on which frame holds a comment.
+                let mut file = lofty::read_from_path(&source)?;
+                let tag = file.primary_tag_mut().context("no tag")?;
+                tag.insert_text(ItemKey::Comment, "Keep these notes.".into());
+                tag.save_to_path(&source, Default::default())?;
+            }
             let bytes = fs::read(&source)?;
             let track = track(
                 &lib,

@@ -1,4 +1,5 @@
 use crate::library::{FileSignature, Library, file_signature, is_audio};
+use crate::platform::{Canonical, is_local};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -141,7 +142,7 @@ impl Worker {
                     None => Path::new(value).to_path_buf(),
                 };
                 let canonical = expanded
-                    .canonicalize()
+                    .canonical()
                     .context("Choose an existing folder to watch.")?;
                 ensure!(canonical.is_dir(), "Choose an existing folder to watch.");
                 canonical
@@ -157,7 +158,7 @@ impl Worker {
                 .context("Choose whether to enable the watch folder.")?;
         }
         ensure!(
-            !enabled || Path::new(&path).is_dir(),
+            !enabled || is_local(Path::new(&path)) && Path::new(&path).is_dir(),
             "Choose an existing folder to watch."
         );
         if state.config["path"] != path || state.config["enabled"] != enabled {
@@ -231,7 +232,7 @@ impl Worker {
         previous: ObservationMap,
     ) -> Result<(ObservationMap, u64)> {
         let root = Path::new(config["path"].as_str().unwrap_or_default());
-        ensure!(root.is_dir(), "The watched folder is unavailable.");
+        ensure!(is_local(root) && root.is_dir(), "The watched folder is unavailable.");
         let (known, ingested) = self.library.watch_paths_in(root)?;
         let sampled = Instant::now();
         let mut observed = HashMap::new();
@@ -318,13 +319,13 @@ mod tests {
         let audio = inbox.join("Pulse - Dawn.wav");
         std::fs::write(&audio, wave)?;
         std::fs::write(inbox.join(".Hidden.wav"), wave)?;
-        let sibling = directory.path().canonicalize()?.join("Inbox Archive.wav");
+        let sibling = directory.path().canonical()?.join("Inbox Archive.wav");
         library.dispatch("importLibraryData", &json!({"tracks":[{"path":sibling}]}))?;
         detector.dispatch("watchConfigure", &json!({"path":inbox}))?;
         let track = wait_for_incoming(&detector)?;
         assert_eq!(track["title"], "Dawn");
         assert_eq!(track["artist"], "Pulse");
-        let (known, _) = library.watch_paths_in(&inbox.canonicalize()?)?;
+        let (known, _) = library.watch_paths_in(&inbox.canonical()?)?;
         assert_eq!(known.len(), 1);
         assert!(known.contains(track["path"].as_str().unwrap()));
         library.dispatch("deleteTracks", &json!({"ids":[track["id"]]}))?;

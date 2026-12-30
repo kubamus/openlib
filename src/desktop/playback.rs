@@ -1,11 +1,22 @@
 mod cues;
+#[cfg_attr(windows, path = "playback/media_keys_windows.rs")]
 mod media_keys;
 mod metronome;
+#[cfg_attr(windows, path = "playback/native_windows.rs")]
 mod native;
+#[cfg(windows)]
+#[path = "playback/output_windows.rs"]
+pub(super) mod output;
 mod phrases;
 mod precision;
 mod preview;
+#[cfg(windows)]
+#[path = "playback/speaker_windows.rs"]
+mod speaker;
 pub(super) mod timing;
+#[cfg(windows)]
+#[path = "playback/voice_windows.rs"]
+mod voice;
 mod wave_loader;
 mod waveform_render;
 
@@ -221,7 +232,17 @@ impl Default for State {
     }
 }
 
+/// The part of a loop that lies in the track, if there is any.
+fn loop_within(start: f64, end: f64, limit: f64) -> Option<(f64, f64)> {
+    let end = end.min(limit);
+    (start < end).then_some((start, end))
+}
+
 impl State {
+    fn limit(&self) -> f64 {
+        self.player.as_ref().map_or(0.0, NativePlayer::limit)
+    }
+
     fn track_id(&self) -> &str {
         self.track["id"].as_str().unwrap_or_default()
     }
@@ -276,8 +297,8 @@ struct Inner {
     backend: Backend,
     ui: Weak<MainWindow>,
     state: RefCell<State>,
-    jobs: Option<Sender<Work>>,
-    worker: Option<JoinHandle<()>>,
+    jobs: RefCell<Option<Sender<Work>>>,
+    worker: RefCell<Option<JoinHandle<()>>>,
     updates: Receiver<Update>,
     detail_renderer: DetailRenderer,
     wave_loader: WaveLoader,
@@ -302,6 +323,14 @@ impl Drop for Inner {
         self.metronome.get_mut().reset();
         self.settings.flush(self.state.get_mut().preferences);
         self.state.get_mut().player.take();
+        self.finish_work();
+    }
+}
+
+impl Inner {
+    /// Waits until all that was asked for is in the library. The worker only posts its news to
+    /// the interface, so it never waits for the thread that waits here.
+    fn finish_work(&self) {
         self.jobs.take();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -461,8 +490,8 @@ impl Playback {
                 preferences,
                 ..State::default()
             }),
-            jobs: Some(jobs),
-            worker,
+            jobs: RefCell::new(Some(jobs)),
+            worker: RefCell::new(worker),
             updates,
             detail_renderer,
             wave_loader,
@@ -682,6 +711,8 @@ impl Playback {
         while let Ok(update) = self.0.updates.try_recv() {
             self.apply_update(update);
         }
+        #[cfg(windows)]
+        self.follow_length();
     }
 
     fn downgrade(&self) -> WeakPlayback {
@@ -715,14 +746,25 @@ impl Playback {
         }
         self.seek(position);
         if let Some(end) = loop_end {
-            let start = f64::from(position);
-            let bounded_end = end.min(self.duration());
-            if start < bounded_end {
-                self.0.state.borrow_mut().active_loop = Some((start, bounded_end));
-                self.publish_transport();
-            }
+            self.start_loop(f64::from(position), end);
         }
         self.resume();
+    }
+
+    fn start_loop(&self, start: f64, end: f64) {
+        let within = loop_within(start, end, self.limit());
+        if within.is_some() {
+            self.0.state.borrow_mut().active_loop = within;
+            self.publish_transport();
+        }
+    }
+
+    /// Writes all that was still waiting. Nothing can be saved after it.
+    pub(super) fn finish(&self) {
+        self.0.settings.flush(self.0.state.borrow().preferences);
+        // An answer nobody will see.
+        self.0.phrase_request.fetch_add(1, Ordering::Relaxed);
+        self.0.finish_work();
     }
 
     pub(super) fn unload(&self) {
@@ -753,6 +795,55 @@ impl Playback {
         self.sync_now_playing();
     }
 
+    #[cfg(not(windows))]
+    fn open_player(&self, path: &Path, _id: &str) -> Result<NativePlayer> {
+        NativePlayer::open(path)
+    }
+
+    #[cfg(windows)]
+    fn open_player(&self, path: &Path, id: &str) -> Result<NativePlayer> {
+        let known = || {
+            let track = self.0.backend.run("getTrack", json!({"id": id})).ok()?;
+            track["duration"].as_f64()
+        };
+        let ui = self.0.ui.clone();
+        NativePlayer::open(path, known, move || {
+            let _ = ui.upgrade_in_event_loop(|ui| ui.global::<Deck>().invoke_drain_updates());
+        })
+    }
+
+    /// Shows the real length of a track whose file did not tell it, and keeps loops within it.
+    #[cfg(windows)]
+    fn follow_length(&self) {
+        let learned = {
+            let state = &mut *self.0.state.borrow_mut();
+            if let Some(saved) = &mut state.suspended
+                && saved.player.learn_length()
+            {
+                let length = saved.player.duration;
+                saved.active_loop = saved
+                    .active_loop
+                    .and_then(|(start, end)| loop_within(start, end, length));
+                saved.countdown.take_if(|countdown| countdown.anchor >= length);
+            }
+            let learned = state.player.as_mut().is_some_and(NativePlayer::learn_length);
+            if learned {
+                let length = state.limit();
+                state.active_loop = state
+                    .active_loop
+                    .and_then(|(start, end)| loop_within(start, end, length));
+                state.phrase.keep_within(length);
+            }
+            learned
+        };
+        if learned {
+            self.publish_track();
+            self.publish_transport();
+            self.refresh_detail_image();
+            self.reload_phrase_timeline();
+        }
+    }
+
     fn start_track(&self, track: &Value, autoplay: bool, source: Source) -> bool {
         if self.0.away.get() {
             return false;
@@ -779,7 +870,7 @@ impl Playback {
         }
 
         match self.0.backend.track_path(id).and_then(|path| {
-            let player = NativePlayer::open(&path)?;
+            let player = self.open_player(&path, id)?;
             Ok((player, path))
         }) {
             Ok((player, path)) => {
@@ -988,7 +1079,8 @@ impl Playback {
                 return;
             }
             state.playing = true;
-            if state.recorded || state.auditioning {
+            // On Windows the output may still fail, so `record_heard` does it.
+            if cfg!(windows) || state.recorded || state.auditioning {
                 None
             } else {
                 state.recorded = true;
@@ -1001,6 +1093,21 @@ impl Playback {
         }
         self.publish_transport();
         self.sync_now_playing();
+    }
+
+    /// Puts the track into the history once its first sound was played.
+    #[cfg(windows)]
+    fn record_heard(&self) {
+        let id = {
+            let mut state = self.0.state.borrow_mut();
+            let due = state.playing && !state.recorded && !state.auditioning;
+            if !due || !state.player.as_ref().is_some_and(NativePlayer::heard) {
+                return;
+            }
+            state.recorded = true;
+            state.track_id().to_owned()
+        };
+        self.send(Work::Record { id });
     }
 
     pub(super) fn set_collection_label(&self, label: &str) {
@@ -1229,6 +1336,11 @@ impl Playback {
             .map_or(0.0, |player| player.duration)
     }
 
+    /// No place in the track is past this. Not the same as `duration` while that is a guess.
+    fn limit(&self) -> f64 {
+        self.0.state.borrow().limit()
+    }
+
     fn position(&self) -> f64 {
         self.0
             .state
@@ -1243,6 +1355,13 @@ impl Playback {
     #[cfg(debug_assertions)]
     pub(super) fn clocks(&self) -> Option<(f64, f64, f64)> {
         self.0.state.borrow().player.as_ref().map(NativePlayer::clocks)
+    }
+
+    /// For the smoke test: the active loop, and whether the play is in the history.
+    #[cfg(debug_assertions)]
+    pub(super) fn loop_and_record(&self) -> (Option<(f64, f64)>, bool) {
+        let state = self.0.state.borrow();
+        (state.active_loop, state.recorded)
     }
 
     /// For the native check: whether the zoomed waveform fills its view, and whether it is
@@ -1264,6 +1383,7 @@ impl Playback {
     fn send(&self, job: Work) -> bool {
         self.0
             .jobs
+            .borrow()
             .as_ref()
             .is_some_and(|sender| sender.send(job).is_ok())
     }
@@ -1272,6 +1392,8 @@ impl Playback {
         while let Ok(update) = self.0.updates.try_recv() {
             self.apply_update(update);
         }
+        #[cfg(windows)]
+        self.record_heard();
 
         let (finish, phrase_event) = {
             let mut state = self.0.state.borrow_mut();
@@ -1339,7 +1461,7 @@ impl Playback {
         match finish {
             Some(true) if !self.0.state.borrow().auditioning => self.step(1),
             Some(true) => (),
-            Some(false) => self.feedback("The audio file could not be decoded.", true),
+            Some(false) => self.feedback(&self.failure(), true),
             None => (),
         }
     }
@@ -1359,7 +1481,6 @@ impl Playback {
                 &ui.global::<Deck>(),
                 &state,
                 player.draw_position(),
-                player.duration,
             );
         }
     }
@@ -1688,7 +1809,7 @@ impl Playback {
         let Some(player) = &state.player else { return };
         let duration = player.duration;
         if !state.playing {
-            self.publish_precision_status(&deck, &state, player.position(), duration);
+            self.publish_precision_status(&deck, &state, player.position());
         }
         let Some(view) = state.detail_view else { return };
         let window = DetailWindow::around(view, duration, state.detail_revision);
@@ -1753,6 +1874,15 @@ impl Playback {
         }
     }
 
+    /// Why the track stopped before its end.
+    fn failure(&self) -> String {
+        #[cfg(windows)]
+        if let Some(reason) = self.0.state.borrow().player.as_ref().and_then(NativePlayer::lost_output) {
+            return reason;
+        }
+        "The audio file could not be decoded.".into()
+    }
+
     fn publish_transport(&self) {
         let Some(ui) = self.0.ui.upgrade() else {
             return;
@@ -1766,7 +1896,7 @@ impl Playback {
         deck.set_duration(duration as f32);
         deck.set_playing(state.playing);
         deck.set_looping(state.active_loop.is_some());
-        self.publish_position(&deck, &state, position, duration);
+        self.publish_position(&deck, &state, position);
         drop(state);
         self.schedule_clicks(&deck);
         self.sync_timer();
@@ -1808,13 +1938,13 @@ impl Playback {
     }
 
     /// Everything on screen that follows the playhead. Texts change only with their value.
-    fn publish_position(&self, deck: &Deck<'_>, state: &State, position: f64, duration: f64) {
+    fn publish_position(&self, deck: &Deck<'_>, state: &State, position: f64) {
         let second = position.max(0.0) as u64;
         if self.0.elapsed_second.replace(second) != second {
             deck.set_elapsed(clock(position).into());
         }
         if deck.get_preparation_open() && !state.auditioning {
-            self.publish_precision_status(deck, state, position, duration);
+            self.publish_precision_status(deck, state, position);
         }
         deck.set_position(position as f32);
         let phrase_status = state
@@ -1864,7 +1994,6 @@ impl Playback {
         deck: &Deck<'_>,
         state: &State,
         position: f64,
-        duration: f64,
     ) {
         let millis = (position.max(0.0) * 1000.0).round() as u64;
         if self.0.precise_millis.replace(millis) != millis {
@@ -1886,7 +2015,7 @@ impl Playback {
             deck.set_beat_period((60.0 / tempo.bpm) as f32);
             deck.set_beat_anchor(tempo.anchor as f32);
             deck.set_beat_number(beat as i32);
-            deck.set_snapped_position(tempo.snap_time(position, duration) as f32);
+            deck.set_snapped_position(tempo.snap_time(position, state.limit()) as f32);
         } else {
             deck.set_beat_period(0.0);
             deck.set_snapped_position(position as f32);

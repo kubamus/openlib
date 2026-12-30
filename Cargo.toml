@@ -42,8 +42,36 @@ unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4"] }
 walkdir = "2"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+openlib-ui = { path = "ui" }
+rfd = { version = "0.18", default-features = false }
+slint = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+arboard = { version = "3.7", default-features = false }
+cpal = "0.18.2"
+windows = { version = "0.62.2", features = [
+    "Foundation",
+    "Media",
+    "Win32_Foundation",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Performance",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
 rusqlite = { version = "0.43", features = ["bundled-sqlcipher"] }
 block2 = "0.6.2"
 objc2 = "0.6"
@@ -51,9 +79,6 @@ objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["st
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes", "bitflags", "objc2"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSNotification", "NSOperation", "NSString", "NSURL", "block2"] }
-openlib-ui = { path = "ui" }
-rfd = { version = "0.18", default-features = false }
-slint = { workspace = true }
 
 # `cargo run --profile scale -- --scale-test` measures optimised code.
 [profile.scale]

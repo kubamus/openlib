@@ -22,8 +22,6 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
-use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSWorkspace};
-use objc2_foundation::{NSArray, NSString, NSURL};
 use openlib::Backend;
 use rfd::FileDialog;
 use serde_json::{Value, json};
@@ -31,7 +29,7 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
 use super::{
     Deck, MainWindow, WorkflowAction, WorkflowColumn, WorkflowField, WorkflowMarker, WorkflowPhraseMark, WorkflowRow, Workflows,
-    Workspace, workspace::refill,
+    Workspace, system, workspace::refill,
 };
 
 #[derive(Default)]
@@ -226,6 +224,7 @@ impl Page {
                 Self::Import,
                 Self::Export,
                 Self::Tags,
+                #[cfg(target_os = "macos")]
                 Self::Rekordbox,
                 Self::Recipes,
                 Self::Cues,
@@ -713,9 +712,11 @@ impl Picker {
     fn choose(self, title: &str, initial: &str) -> Option<String> {
         let mut dialog = FileDialog::new().set_title(title);
         let initial_path = Path::new(initial);
-        if initial_path.is_dir() {
+        // It may come from the library, with a path of another system.
+        let folder = |path: &Path| path.is_absolute() && path.is_dir();
+        if folder(initial_path) {
             dialog = dialog.set_directory(initial_path);
-        } else if let Some(directory) = initial_path.parent().filter(|directory| directory.is_dir()) {
+        } else if let Some(directory) = initial_path.parent().filter(|directory| folder(directory)) {
             dialog = dialog.set_directory(directory);
         }
         let path: PathBuf = match self {
@@ -922,26 +923,12 @@ fn active(track: &Value) -> bool {
 }
 
 fn reveal(path: &str) -> Result<CommandResult> {
-    let location = Path::new(path);
-    ensure!(
-        location.is_absolute() && location.exists(),
-        "This file is unavailable."
-    );
-    let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), location.is_dir());
-    NSWorkspace::sharedWorkspace()
-        .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
+    system::reveal_file(path)?;
     Ok(CommandResult::Cancelled)
 }
 
 fn copy(value: &str, what: &str) -> Result<CommandResult> {
-    let board = NSPasteboard::generalPasteboard();
-    board.clearContents();
-    ensure!(
-        board.setString_forType(&NSString::from_str(value), unsafe {
-            NSPasteboardTypeString
-        }),
-        "Could not copy to the clipboard."
-    );
+    system::copy_text(value)?;
     Ok(CommandResult::Message(format!("{what} copied.")))
 }
 

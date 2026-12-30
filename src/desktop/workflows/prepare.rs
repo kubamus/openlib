@@ -736,13 +736,20 @@ mod tracklist_tests {
     #[test]
     fn only_a_file_of_a_sane_size_is_read_as_a_tracklist() {
         let folder = tempfile::tempdir().unwrap();
-        for path in ["/dev/null", folder.path().to_str().unwrap()] {
+        for path in [
+            #[cfg(unix)]
+            "/dev/null",
+            folder.path().to_str().unwrap(),
+        ] {
             let error = read_tracklist(path).unwrap_err().to_string();
             assert!(error.ends_with("is not a file with a tracklist."), "{error}");
         }
-        let link = folder.path().join("null.txt");
-        std::os::unix::fs::symlink("/dev/null", &link).unwrap();
-        assert!(read_tracklist(link.to_str().unwrap()).is_err());
+        #[cfg(unix)]
+        {
+            let link = folder.path().join("null.txt");
+            std::os::unix::fs::symlink("/dev/null", &link).unwrap();
+            assert!(read_tracklist(link.to_str().unwrap()).is_err());
+        }
         let file = folder.path().join("long.txt");
         std::fs::write(&file, vec![b'a'; TRACKLIST_LIMIT as usize]).unwrap();
         assert!(read_tracklist(file.to_str().unwrap()).is_ok());

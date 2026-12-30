@@ -285,7 +285,7 @@ fn an_older_extractor_and_another_file_count_as_stale() {
 #[test]
 fn estimates_follow_files_openlib_moves_or_tags() {
     let fixture = Fixture::new(&["One"]);
-    let folder = fixture.folder.path().canonicalize().unwrap();
+    let folder = fixture.folder.path().canonical().unwrap();
     let (from, to) = (folder.join("One.wav"), folder.join("Moved.wav"));
     fixture.estimate(0, 0.5);
     fs::rename(&from, &to).unwrap();
@@ -895,7 +895,7 @@ fn a_swapped_file_does_not_inherit_the_estimate_of_a_tagged_one() {
     let path = fixture
         .folder
         .path()
-        .canonicalize()
+        .canonical()
         .unwrap()
         .join("One.wav");
     fixture.estimate(0, 0.5);
@@ -971,7 +971,7 @@ fn an_import_cannot_mark_a_reference() {
     let path = fixture
         .folder
         .path()
-        .canonicalize()
+        .canonical()
         .unwrap()
         .join("Two.wav");
     let track = json!({"path": path, "title": "Two", "energyManual": 7, "energyReference": true});

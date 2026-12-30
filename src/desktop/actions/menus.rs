@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use slint::{ComponentHandle, Model};
 
 use super::super::filter_row;
+use super::super::system::words;
 use super::{
     Controller, Deck, MenuOption, Workflows, Workspace, icons, manual, model, reveal_file, string,
     title,
@@ -76,6 +77,11 @@ pub(super) fn section(option: MenuOption) -> MenuOption {
 
 pub(super) fn enabled(option: MenuOption, enabled: bool) -> MenuOption {
     MenuOption { disabled: !enabled, ..option }
+}
+
+/// With its keys as they are called on this system.
+fn shown(option: MenuOption) -> MenuOption {
+    MenuOption { shortcut: words(&option.shortcut).as_ref().into(), ..option }
 }
 
 /// With the key that does the same in the table.
@@ -163,7 +169,7 @@ fn track_menu(menu: TrackMenu<'_>) -> (Vec<MenuOption>, Vec<MenuOption>) {
     let mut files = Vec::new();
     if one {
         files.push(enabled(item("Load without playing", "load-deck"), found));
-        files.push(section(enabled(item("Reveal in Finder", "reveal"), found)));
+        files.push(section(enabled(item(&words("Reveal in Finder"), "reveal"), found)));
         if menu.missing {
             files.push(item("Relink…", "relink"));
         }
@@ -193,7 +199,7 @@ fn deck_menu(missing: bool, set_open: bool) -> Vec<MenuOption> {
         item("Tags…", "tag-selection"),
         section(opens("Analyze", "analyze-menu")),
         keyed("⌘J", item("Show in the library", "show")),
-        enabled(item("Reveal in Finder", "reveal"), !missing),
+        enabled(item(&words("Reveal in Finder"), "reveal"), !missing),
     ]);
     items
 }
@@ -271,7 +277,7 @@ pub(super) fn bind(workspace: &Workspace<'_>, controller: &Controller) {
             _ => this.state().borrow().menu_files.clone(),
         };
         if let Some(ui) = this.ui() {
-            ui.global::<Workspace>().set_menu_sub_items(model(rows));
+            ui.global::<Workspace>().set_menu_sub_items(model(rows.into_iter().map(shown).collect()));
         }
     });
 }
@@ -300,8 +306,8 @@ impl Controller {
             state.menu_files.clone_from(&files);
         }
         view.set_menu_title(title.into());
-        view.set_menu_items(model(items));
-        view.set_menu_sub_items(model(files));
+        view.set_menu_items(model(items.into_iter().map(shown).collect()));
+        view.set_menu_sub_items(model(files.into_iter().map(shown).collect()));
         view.set_menu_at_pointer(pointer.is_some());
         if let Some((x, y)) = pointer {
             view.set_menu_anchor_x(x);
@@ -566,6 +572,7 @@ impl Controller {
                 "Export".to_owned(),
                 vec![
                     item("Export DJ library…", "workflow:export"),
+                    #[cfg(target_os = "macos")]
                     item("Update Rekordbox…", "workflow:rekordbox"),
                     section(item("Back up library…", "workflow:backup")),
                 ],

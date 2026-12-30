@@ -2896,6 +2896,9 @@ impl Controller {
         for id in ids {
             self.save_draft(id, false);
         }
+        if let Some(playback) = self.playback() {
+            playback.finish();
+        }
         self.0.vibes.finish();
         self.end_vibes();
         self.0.jobs.finish();

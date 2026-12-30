@@ -5,10 +5,12 @@ use rustfft::num_complex::Complex32;
 use serde_json::{Value, json};
 use std::{f32::consts::TAU, path::Path};
 use symphonia::core::{
-    codecs::audio::{AudioCodecId, well_known::CODEC_ID_AAC},
+    codecs::audio::AudioCodecId,
     errors::Error,
     formats::TrackType,
 };
+#[cfg(target_os = "macos")]
+use symphonia::core::codecs::audio::well_known::CODEC_ID_AAC;
 
 const WINDOW: usize = 2048;
 const BANDS: usize = 256;

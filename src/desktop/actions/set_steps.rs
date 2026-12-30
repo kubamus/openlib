@@ -16,7 +16,7 @@ use slint::{
 };
 
 use super::super::{
-    Focus, Sets, Suggest, Transition, Workflows,
+    Deck, Focus, Sets, Suggest, Transition, Workflows,
     focus::{find, voice},
     jobs::Jobs,
 };
@@ -297,7 +297,8 @@ impl SetSteps {
                 controller,
                 ui: ui.as_weak(),
                 backend,
-                narrow: asked.unwrap_or(width) < 1100.0,
+                // Before the window is there it has no width. It opens wide.
+                narrow: asked.unwrap_or(width) < 1100.0 && (asked.is_some() || width > 0.0),
                 kept: RefCell::default(),
             },
             steps,
@@ -398,6 +399,37 @@ fn all_steps(parts: &Parts) -> (Vec<Step>, Vec<(&'static str, usize)>) {
         }
     }
     (steps, ends)
+}
+
+/// 30 seconds of MP3 that look much shorter from their beginning, with a loop up to second 40.
+/// Only Windows guesses such a length, and only FFmpeg can make the file.
+fn track_without_a_length(stage: &Stage) -> Result<Option<Value>> {
+    if !cfg!(windows) {
+        return Ok(None);
+    }
+    let state = stage.backend.run("state", json!({}))?;
+    let demo = array(&state["tracks"]).iter().find(|track| track["missing"] != true);
+    let demo = std::path::PathBuf::from(string(demo.context("No demo tracks.")?, "path"));
+    let path = demo.with_file_name("no-length.mp3");
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg("anoisesrc=d=5:a=0.01:r=44100,apad=whole_dur=30")
+        .args(["-c:a", "libmp3lame", "-q:a", "2", "-write_xing", "0"])
+        .arg(&path)
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        eprintln!("Skipped: FFmpeg cannot write MP3.");
+        return Ok(None);
+    }
+    let cues = json!([{"slot": 0, "type": "loop", "name": "Late", "time": 20.0, "end": 40.0}]);
+    let track = json!({"path": path, "title": "No length", "cues": cues});
+    stage
+        .backend
+        .run("importLibraryData", json!({"tracks": [track], "playlists": []}))?;
+    let state = stage.backend.run("state", json!({}))?;
+    let mut tracks = array(&state["tracks"]).iter();
+    let track = tracks.find(|track| track["title"] == "No length").cloned();
+    Ok(Some(track.context("The track was not imported.")?))
 }
 
 fn steps() -> Vec<Step> {
@@ -1593,6 +1625,32 @@ fn steps() -> Vec<Step> {
             },
         ),
         step(
+            "a loop past the guessed end of a track is kept until the real end is known",
+            |stage| {
+                stage.keep(Vec::new());
+                let Some(track) = track_without_a_length(stage)? else {
+                    return Ok(());
+                };
+                stage.keep(vec![string(&track, "id").to_owned()]);
+                let playback = stage.controller.playback().context("No deck.")?;
+                playback.load(&track);
+                stage.ui().global::<Deck>().invoke_activate_cue(0);
+                let wanted = (Some((20.0, 40.0)), false);
+                ensure!(playback.loop_and_record() == wanted, "The cue: {:?}", playback.loop_and_record());
+                playback.play_at(&track, 20.0, Some(40.0));
+                ensure!(playback.loop_and_record() == wanted, "The marker: {:?}", playback.loop_and_record());
+                Ok(())
+            },
+            |stage| {
+                let kept = stage.kept.borrow();
+                let Some(id) = kept.first() else { return true };
+                let Some(playback) = stage.controller.playback() else { return false };
+                let end = playback.loop_and_record().0.map_or(0.0, |(_, end)| end);
+                let plays = stage.backend.run("recentPlays", json!({})).unwrap_or_default();
+                (end - 30.0).abs() < 0.1 && plays.to_string().contains(id.as_str())
+            },
+        ),
+        step(
             "a set to quit with",
             |stage| {
                 let id = string(&stage.saved("Friday"), "id").to_owned();
@@ -1601,12 +1659,38 @@ fn steps() -> Vec<Step> {
             },
             |stage| stage.settled(),
         ),
+        step(
+            "a track on the deck to quit with",
+            |stage| {
+                stage.ui().global::<Deck>().invoke_play_id(stage.row(0).id);
+                Ok(())
+            },
+            |stage| {
+                let ui = stage.ui();
+                let deck = ui.global::<Deck>();
+                deck.get_track_id() == stage.row(0).id && deck.get_ready_for_cues()
+            },
+        ),
         // Last, because the library is closed after it.
         step(
-            "two quick adds, then quitting",
+            "two quick adds and deck edits, then quitting",
             |stage| {
                 stage.add_two();
+                let ui = stage.ui();
+                let deck = ui.global::<Deck>();
+                // Enough before the last one that it still waits when the library closes.
+                for _ in 0..300 {
+                    deck.invoke_set_cue(7, false);
+                    deck.set_saving_cues(false);
+                }
+                deck.invoke_set_beat_one();
                 stage.controller.finish();
+                // At once, because the process may end now.
+                let track = stage.backend.run("getTrack", json!({"id": deck.get_track_id().as_str()}))?;
+                ensure!(
+                    array(&track["grid"]).iter().any(|marker| marker["gridEdited"] == true),
+                    "The last deck edit was not saved."
+                );
                 Ok(())
             },
             |stage| titles(&stage.saved("Friday")) == *stage.kept.borrow(),

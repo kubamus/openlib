@@ -1,4 +1,5 @@
 use anyhow::Result;
+use openlib::platform::Canonical;
 use openlib::Backend;
 use serde_json::json;
 use std::{f64::consts::TAU, fs, path::Path};
@@ -6,12 +7,12 @@ use std::{f64::consts::TAU, fs, path::Path};
 #[test]
 fn relink_uses_folder_layout_and_applies_the_review_as_one_edit() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let base = dir.path().canonicalize()?;
+    let base = dir.path().canonical()?;
     let app = Backend::open(&base.join("catalog.sqlite"))?;
     let old_a = base.join("Old/Set A/Original.wav");
     let old_b = base.join("Old/Set B/Second.wav");
     let root = base.join("Moved");
-    let new_a = root.join("Set A/Original.wav");
+    let new_a = root.join("Set A").join("Original.wav");
     let new_b = root.join("Set B/Second.wav");
     let ambiguous = root.join("Different/Original.wav");
     for path in [&new_a, &new_b, &ambiguous] {
@@ -126,7 +127,7 @@ fn aiff(path: &Path, samples: &[i16]) -> Result<()> {
 #[test]
 fn exact_duplicates_check_beyond_the_file_prefix() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let base = dir.path().canonicalize()?;
+    let base = dir.path().canonical()?;
     let library = Backend::open(&base.join("catalog.sqlite"))?;
     let original = base.join("Original.wav");
     let identical = base.join("Identical.wav");
@@ -153,7 +154,7 @@ fn exact_duplicates_check_beyond_the_file_prefix() -> Result<()> {
 #[test]
 fn finds_reencoded_audio_without_copying_timing() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let base = dir.path().canonicalize()?;
+    let base = dir.path().canonical()?;
     let app = Backend::open(&base.join("catalog.sqlite"))?;
     let source = base.join("First.wav");
     let copy = base.join("Other name.aiff");
@@ -184,5 +185,65 @@ fn finds_reencoded_audio_without_copying_timing() -> Result<()> {
     assert_eq!(keeper["rating"].as_f64(), Some(4.0));
     assert_eq!(keeper["cues"], json!([]));
     assert_eq!(keeper["grid"], json!([]));
+    Ok(())
+}
+
+/// `/Music/Cut.mp3` from a Mac is not `C:\Music\Cut.mp3`, although Windows would open that one.
+#[cfg(windows)]
+#[test]
+fn a_path_from_a_mac_never_reaches_a_file_of_this_computer() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let base = dir.path().canonical()?;
+    let local = base.join("Music/Cut.mp3");
+    fs::create_dir_all(local.parent().unwrap())?;
+    fs::write(&local, b"another file")?;
+    let foreign = local.to_str().unwrap()[2..].replace('\\', "/");
+    if !Path::new(&foreign).is_file() {
+        eprintln!("Skipped: the temporary folder is on another drive.");
+        return Ok(());
+    }
+    let app = Backend::open(&base.join("catalog.sqlite"))?;
+    let entries = json!([
+        {"path": foreign, "title": "Cut", "artist": "Somebody", "bpm": 120, "duration": 60},
+        {"path": local, "title": "Local", "artist": "Else"},
+    ]);
+    app.run("importLibraryData", json!({"tracks": entries}))?;
+    let tracks = app.run("state", json!({}))?["tracks"].clone();
+    let track = tracks.as_array().unwrap().iter().find(|track| track["path"] == json!(foreign)).unwrap();
+    assert_eq!(track["missing"], true);
+    let id = track["id"].as_str().unwrap();
+    assert!(app.track_path(id).is_err());
+
+    let payload = json!({"ids": [id], "root": base});
+    for action in ["previewTagWrite", "previewOrganize"] {
+        let preview = app.run(action, payload.clone())?;
+        assert_eq!(preview["entries"], json!([]), "{action}");
+        assert_eq!(preview["skipped"].as_array().unwrap().len(), 1, "{action}");
+    }
+    assert!(app.run("analyzeTrack", json!({"id": id})).is_err());
+    assert_eq!(app.run("trackAudioSpecsBatch", json!({"ids": [id]}))?, json!({}));
+    assert_eq!(app.run("getTrack", json!({"id": id}))?["missing"], true);
+    assert!(app.run("getPhraseMap", json!({"id": id}))?["fileRevision"].is_null());
+    // The same bytes, so they would be duplicates if both were read.
+    assert_eq!(app.run("duplicateGroups", json!({"audio": true}))?, json!([]));
+
+    let root = base.join("Moved");
+    let found = root.join("Music").join("Cut.mp3");
+    fs::create_dir_all(found.parent().unwrap())?;
+    fs::write(&found, b"the right file")?;
+    let payload = json!({"ids": [id], "root": root});
+    let preview = app.run("previewRelink", payload)?;
+    let applied = app.run(
+        "applyRelink",
+        json!({"ids": [id], "root": root, "entries": preview["entries"], "confirmed": true}),
+    )?;
+    assert_eq!(applied["completed"][0]["path"], json!(found));
+    assert_eq!(app.track_path(id)?, found);
+    assert_eq!(fs::read(&local)?, b"another file");
+
+    for partial in ["C:Cut.mp3", "\\Music\\Cut.mp3"] {
+        let entry = json!({"tracks": [{"path": partial, "title": "Partial"}]});
+        assert!(app.run("importLibraryData", entry).is_err(), "{partial}");
+    }
     Ok(())
 }

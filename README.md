@@ -2,7 +2,7 @@
 
 # OpenLib
 
-Prepare your DJ library and plan your sets on your Mac. OpenLib keeps everything on your computer and needs no account.
+Prepare your DJ library and plan your sets on your Mac or Windows PC. OpenLib keeps everything on your computer and needs no account.
 
 ![The track library, with tracks that mix well beside it](docs/images/library.png)
 
@@ -34,6 +34,8 @@ See a better order before you use it. One undo takes it back.
 
 ## Get started
 
+### macOS
+
 You need macOS 14 or later, Rust 1.92 or later and the Xcode Command Line Tools.
 
 ```sh
@@ -41,9 +43,24 @@ You need macOS 14 or later, Rust 1.92 or later and the Xcode Command Line Tools.
 cargo run --locked --release
 ```
 
-Load the demo library to try it with generated tracks, or choose **Add music**.
-
 To build `dist/OpenLib.app`, run `./scripts/package-macos.sh`. The script signs the app ad hoc by default. Set `OPENLIB_SIGN_IDENTITY` to use your own signing identity, or `OPENLIB_ICON` to use a custom `.icns` file.
+
+### Windows
+
+You need 64-bit Windows 11, Rust 1.92 or later and the Visual Studio Build Tools with **Desktop development with C++**. In PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup-beat-this.ps1   # fetches the beatgrid models
+cargo run --locked --release
+```
+
+To build the folder `dist\OpenLib` with `OpenLib.exe`, run `powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1`. Keep the files of that folder together. The app is not signed, so Windows may ask before it opens it for the first time.
+
+Updating the Rekordbox database directly works on macOS only. On Windows, use Rekordbox XML.
+
+### First steps
+
+Load the demo library to try it with generated tracks, or choose **Add music**.
 
 ## Good to know
 

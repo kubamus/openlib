@@ -8,7 +8,7 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, ExitStatus, Stdio},
     thread,
     time::Duration,
 };
@@ -37,7 +37,10 @@ impl VibeModel {
     pub fn new(data: &Path) -> Self {
         Self {
             folder: data.join("Models"),
+            #[cfg(not(windows))]
             curl: PathBuf::from("/usr/bin/curl"),
+            #[cfg(windows)]
+            curl: crate::platform::system_folder().join("curl.exe"),
             size: SIZE,
             sha256: SHA256.into(),
         }
@@ -156,7 +159,7 @@ impl VibeModel {
         wanted: &dyn Fn() -> bool,
         progress: &dyn Fn(u64, u64),
     ) -> Result<bool> {
-        let child = Command::new(&self.curl)
+        let child = crate::platform::command(&self.curl)
             // First, so that no curlrc is read.
             .arg("-q")
             .args(["--silent", "--fail", "--location", "--max-redirs", "5"])
@@ -213,9 +216,13 @@ fn failure(status: ExitStatus) -> anyhow::Error {
     })
 }
 
+#[cfg(windows)]
+use crate::platform::free_space;
+
 /// Bytes free on the disk that holds `folder`.
+#[cfg(not(windows))]
 fn free_space(folder: &Path) -> Option<u64> {
-    let output = Command::new("/bin/df")
+    let output = std::process::Command::new("/bin/df")
         .args(["-P", "-k"])
         .arg(folder)
         .stdin(Stdio::null())
@@ -227,6 +234,7 @@ fn free_space(folder: &Path) -> Option<u64> {
 
 /// The fourth column of `df -P -k`. Names with spaces come before it and after it, so it is
 /// found by the percentage that follows.
+#[cfg(not(windows))]
 fn available(report: &str) -> Option<u64> {
     let fields: Vec<&str> = report.lines().nth(1)?.split_whitespace().collect();
     let capacity = fields.iter().position(|field| field.ends_with('%'))?;
@@ -237,15 +245,44 @@ fn available(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::Cell, os::unix::fs::PermissionsExt, time::Instant};
+    use std::{cell::Cell, time::Instant};
 
     const GOOD: &str = "a model";
 
-    /// A model of seven bytes, fetched by a shell script that stands in for curl.
+    #[cfg(unix)]
+    fn program(folder: &Path, script: &str) -> Result<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let program = folder.join("curl");
+        fs::write(&program, format!("#!/bin/sh\n{script}\n"))?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+        Ok(program)
+    }
+
+    /// The same few shell commands as a batch file.
+    #[cfg(windows)]
+    fn program(folder: &Path, script: &str) -> Result<PathBuf> {
+        let mut lines = vec!["@echo off".to_owned()];
+        for step in script.split("; ") {
+            lines.push(if let Some(text) = step.strip_prefix("printf ") {
+                format!("<nul set /p \"={}\"", text.trim_matches('\''))
+            } else if let Some(seconds) = step.strip_prefix("exec sleep ") {
+                format!("ping -n {seconds} 127.0.0.1 >nul")
+            } else {
+                let code = step.strip_prefix("exit ").context("There is no such step.")?;
+                format!("exit /b {code}")
+            });
+        }
+        // Without input `set` fails, although it has written its text.
+        lines.push("exit /b 0".into());
+        let program = folder.join("curl.cmd");
+        fs::write(&program, lines.join("\r\n"))?;
+        Ok(program)
+    }
+
+    /// A model of seven bytes, fetched by a script that stands in for curl.
     fn stub(folder: &Path, script: &str) -> Result<VibeModel> {
-        let curl = folder.join("curl");
-        fs::write(&curl, format!("#!/bin/sh\n{script}\n"))?;
-        fs::set_permissions(&curl, fs::Permissions::from_mode(0o700))?;
+        let curl = program(folder, script)?;
         Ok(VibeModel {
             curl,
             size: GOOD.len() as u64,
@@ -357,9 +394,12 @@ mod tests {
         );
         model.check_space(Some(400_000_000))?;
         model.check_space(None)?;
-        let report = "Filesystem 1024-blocks Used Available Capacity Mounted on\n\
-                      //me@server/My Music 1000 400 600 40% /Volumes/My Music\n";
-        assert_eq!(available(report), Some(600 * 1024));
+        #[cfg(not(windows))]
+        {
+            let report = "Filesystem 1024-blocks Used Available Capacity Mounted on\n\
+                          //me@server/My Music 1000 400 600 40% /Volumes/My Music\n";
+            assert_eq!(available(report), Some(600 * 1024));
+        }
         assert!(free_space(Path::new("/")).is_some_and(|free| free > 0));
         Ok(())
     }

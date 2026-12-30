@@ -1,4 +1,6 @@
 use crate::library::Library;
+#[cfg(windows)]
+use crate::library::{file_signature, open_signature};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Map, Value, json};
@@ -151,6 +153,8 @@ fn read_or_create_token(path: &Path) -> Result<String> {
     let token = URL_SAFE_NO_PAD.encode(bytes);
     let mut file =
         tempfile::NamedTempFile::new_in(path.parent().context("The token has no parent folder.")?)?;
+    #[cfg(windows)]
+    crate::platform::make_private(file.path())?;
     file.write_all(token.as_bytes())?;
     file.as_file().sync_all()?;
     if existing.is_some() {
@@ -173,6 +177,14 @@ fn read_private_token(path: &Path, metadata: &Metadata) -> Result<Option<String>
     }
     let file = File::open(path)?;
     if !is_private_token_file(&file.metadata()?) {
+        return Ok(None);
+    }
+    // What a link in its place leads to has another number than the file itself.
+    #[cfg(windows)]
+    if crate::platform::details(&file)?.links != 1
+        || file_signature(path) != open_signature(&file)
+        || !crate::platform::only_ours(path)?
+    {
         return Ok(None);
     }
     let mut bytes = Vec::new();
@@ -700,6 +712,36 @@ fn body(request: &Request) -> HttpResult<&Map<String, Value>> {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn replaces_exposed_or_linked_api_credentials() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let credentials = root.path().join("credentials");
+        let exposed = "A".repeat(43);
+        // With the access that its folder gives.
+        fs::write(&credentials, &exposed)?;
+        let token = read_or_create_token(&credentials)?;
+        assert_ne!(token, exposed);
+        assert_eq!(read_or_create_token(&credentials)?, token);
+
+        let linked = root.path().join("other-file");
+        fs::hard_link(&credentials, &linked)?;
+        let new_token = read_or_create_token(&credentials)?;
+        assert_ne!(new_token, token);
+        assert_eq!(fs::read_to_string(&linked)?, token);
+        assert_eq!(read_or_create_token(&credentials)?, new_token);
+
+        // Links need a right that not every user has.
+        let target = root.path().join("target");
+        fs::rename(&credentials, &target)?;
+        if std::os::windows::fs::symlink_file(&target, &credentials).is_ok() {
+            assert_ne!(read_or_create_token(&credentials)?, new_token);
+            assert_eq!(fs::read_to_string(&target)?, new_token);
+            assert!(is_private_token_file(&fs::symlink_metadata(&credentials)?));
+        }
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn replaces_exposed_or_symlinked_api_credentials() -> Result<()> {
@@ -888,6 +930,8 @@ mod tests {
                 0
             );
         }
+        #[cfg(windows)]
+        assert!(crate::platform::only_ours(&root.path().join(".openlib-api-token"))?);
         Ok(())
     }
 }

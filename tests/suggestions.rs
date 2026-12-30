@@ -1,3 +1,4 @@
+use openlib::platform::Canonical;
 use openlib::{Backend, PlaylistGone};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -38,7 +39,7 @@ impl App {
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.dir.path().canonicalize().unwrap().join(name)
+        self.dir.path().canonical().unwrap().join(name)
     }
 
     fn database(&self) -> Connection {

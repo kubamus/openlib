@@ -182,9 +182,6 @@ pub(crate) fn groups(tracks: &[Value]) -> Vec<Vec<usize>> {
             return None;
         }
         let path = Path::new(track["path"].as_str()?);
-        if !path.is_absolute() {
-            return None;
-        }
         Some((index, signature(path)?))
     };
     let mut signatures: Vec<_> = match POOL.as_ref() {

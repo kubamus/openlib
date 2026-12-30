@@ -1,4 +1,5 @@
-use crate::library::Library;
+use crate::library::{Library, is_posix_path};
+use crate::platform::{Canonical, local_file};
 use anyhow::{Context, Result, bail, ensure};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde_json::{Map, Value, json};
@@ -106,13 +107,15 @@ fn windows_path(value: &str) -> String {
     if path.len() == 2 && path.ends_with(':') {
         path.push('\\');
     }
+    if !unc && let Some(drive) = path.get_mut(..1) {
+        drive.make_ascii_uppercase();
+    }
     path
 }
 
 fn absolute(value: &Path) -> Result<PathBuf> {
     let value = if let Ok(rest) = value.strip_prefix("~") {
-        std::env::var_os("HOME")
-            .map_or_else(|| value.to_owned(), |home| PathBuf::from(home).join(rest))
+        std::env::home_dir().map_or_else(|| value.to_owned(), |home| home.join(rest))
     } else {
         value.to_owned()
     };
@@ -174,6 +177,18 @@ pub(super) fn local_path(raw: &str, base: &Path) -> Option<String> {
     }
     if value.is_empty() || value.contains('\0') {
         return None;
+    }
+    if cfg!(windows)
+        && let path = Path::new(&value)
+        && !path.is_absolute()
+        && let Some(Component::Prefix(_)) = path.components().next()
+    {
+        // `C:Cut.mp3` depends on the folder that was last used on that drive.
+        return None;
+    }
+    if is_posix_path(&value) {
+        // From a Mac or Linux. On Windows there is no such file, and the path stays as it is.
+        return Some(value);
     }
     let path = if value == "~" || value.starts_with("~/") {
         absolute(Path::new(&value))
@@ -374,8 +389,12 @@ fn write_m3u(tracks: &[Value]) -> Vec<u8> {
     output.into_bytes()
 }
 
+/// What the paths in a crate start from: the drive it is on.
 fn crate_root(path: &Path) -> &Path {
     let mut parts = path.components();
+    if cfg!(windows) {
+        return path.ancestors().last().unwrap_or(path);
+    }
     if parts.next().is_some_and(|part| part == Component::RootDir)
         && parts
             .next()
@@ -485,12 +504,19 @@ fn write_serato(path: &Path, tracks: &[Value]) -> Result<Vec<u8>> {
         let source = text(&track["path"]);
         let message = "Save the Serato crate on the same drive as its audio files.";
         ensure!(
-            !windows(source) && crate_root(Path::new(source)) == root,
+            (cfg!(windows) || !windows(source)) && crate_root(Path::new(source)) == root,
             "{message}"
         );
         let reference = Path::new(source).strip_prefix(root).context(message)?;
         let mut nested = Vec::new();
-        serato_record(&mut nested, b"ptrk", &encode(&reference.to_string_lossy()))?;
+        // Serato writes the same slashes on every system.
+        let reference = reference.to_string_lossy();
+        let reference = if cfg!(windows) {
+            reference.replace('\\', "/").into()
+        } else {
+            reference
+        };
+        serato_record(&mut nested, b"ptrk", &encode(&reference))?;
         serato_record(&mut output, b"otrk", &nested)?;
     }
     Ok(output)
@@ -631,7 +657,7 @@ impl<'a> ExportPlan<'a> {
         let count = tracks.len();
         tracks.retain(|track| {
             let source = text(&track["path"]);
-            Path::new(source).is_absolute() || windows(source)
+            Path::new(source).is_absolute() || windows(source) || is_posix_path(source)
         });
         if tracks.len() != count {
             warnings
@@ -642,7 +668,7 @@ impl<'a> ExportPlan<'a> {
             .filter(|track| {
                 track["missing"]
                     .as_bool()
-                    .unwrap_or_else(|| !Path::new(text(&track["path"])).is_file())
+                    .unwrap_or_else(|| !local_file(Path::new(text(&track["path"]))))
             })
             .count();
         if missing != 0 {
@@ -927,7 +953,7 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
             let path = library_path(payload)?;
             let mut data = read_library(path, payload["format"].as_str())?;
             use sha2::{Digest, Sha256};
-            let canonical = absolute(path)?.canonicalize()?;
+            let canonical = absolute(path)?.canonical()?;
             data["importSource"] = json!(format!(
                 "{:x}",
                 Sha256::digest(canonical.as_os_str().as_encoded_bytes())
@@ -977,6 +1003,25 @@ pub fn dispatch(lib: &Library, action: &str, payload: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `\Music` means the drive of the playlist, `C:Cut` a folder that nobody knows.
+    #[cfg(windows)]
+    #[test]
+    fn a_playlist_may_name_its_own_drive_but_no_unknown_folder() {
+        let source = "\\Music\\Root.mp3\nC:Cut.mp3\nfile:C:Cut.mp3\nfile:C%3ACut.mp3\nfile://localhost/D:/Full.mp3\nfile:C:/Music/Cut.mp3\nfile:D%3A/Music/Other.mp3\nNear.mp3";
+        let list = read_m3u(source, Path::new(r"E:\Lists"), "Set");
+        let paths: Vec<_> = list.0.iter().map(|track| text(&track["path"])).collect();
+        assert_eq!(
+            paths,
+            [
+                r"E:\Music\Root.mp3",
+                r"D:\Full.mp3",
+                r"C:\Music\Cut.mp3",
+                r"D:\Music\Other.mp3",
+                r"E:\Lists\Near.mp3",
+            ]
+        );
+    }
 
     #[test]
     fn a_csv_only_omits_what_no_column_holds() {
@@ -1157,7 +1202,7 @@ mod tests {
     #[test]
     fn exports_explicit_tracks_in_the_requested_order() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let root = directory.path().canonicalize()?;
+        let root = directory.path().canonical()?;
         let lib = Library::open(&root.join("catalog.sqlite"))?;
         let first = root.join("First.wav");
         let second = root.join("Second.wav");
@@ -1268,8 +1313,8 @@ mod tests {
         let saved_loop = json!({"time": 12.0, "name": "Mix out", "type": "loop", "end": 13.5});
         let grid = json!([{"time": 0.25, "bpm": 120.0, "beat": 1},
             {"time": 8.25, "bpm": 130.0, "beat": 2}]);
-        let first = directory.path().canonicalize()?.join("Chorus.wav");
-        let second = directory.path().canonicalize()?.join("Intro.wav");
+        let first = directory.path().canonical()?.join("Chorus.wav");
+        let second = directory.path().canonical()?.join("Intro.wav");
         lib.dispatch("importLibraryData", &json!({
             "tracks": [
                 {"path": first, "id": "one", "title": "Chorus", "cues": [hot, memory, saved_loop],
@@ -1371,7 +1416,7 @@ mod tests {
     #[test]
     fn exports_multiple_selected_playlists_with_their_own_track_order() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let base = dir.path().canonicalize()?;
+        let base = dir.path().canonical()?;
         let lib = Library::open(&base.join("test.sqlite"))?;
         let first = base.join("First.wav");
         let second = base.join("Second.wav");
@@ -1576,7 +1621,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("library.xml");
         let lib = Library::open(&directory.path().join("catalog.sqlite"))?;
-        let location = directory.path().canonicalize()?.join("original.wav");
+        let location = directory.path().canonical()?.join("original.wav");
         let notes = [
             "Notes&#10;&#10;OpenLib metadata v1: {&quot;energy&quot;:7,&quot;energy&quot;:8}",
             "Notes&#10;&#10;OpenLib metadata v1: {&quot;tags&quot;:[&quot;Valid&quot;],&quot;path&quot;:&quot;x&quot;}",
@@ -1603,6 +1648,47 @@ mod tests {
             assert_eq!(track["tags"], tags);
             assert_eq!(track["cues"], cues);
             assert!(text(&track["comment"]).starts_with("Notes\n\nOpenLib metadata v1: "));
+        }
+        Ok(())
+    }
+
+    /// A path of another system: one from Windows elsewhere, and one from a Mac on Windows.
+    #[test]
+    fn exports_keep_tracks_of_another_system() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let lib = Library::open(&directory.path().join("catalog.sqlite"))?;
+        let (first, second) = if cfg!(windows) {
+            ("/Users/dj/Music/Łódź & 50 % #1.mp3", "/Volumes/USB/Sets/b c.mp3")
+        } else {
+            (r"C:\Music\Łódź & 50 % #1.mp3", r"D:\Sets\b c.mp3")
+        };
+        let tracks = json!([{"path": first, "title": "First"}, {"path": second, "title": "Second"}]);
+        lib.dispatch("importLibraryData", &json!({"tracks": tracks}))?;
+        for (format, name) in [
+            ("rekordbox", "a.xml"),
+            ("traktor", "a.nml"),
+            ("itunes", "b.xml"),
+            ("virtualdj", "c.xml"),
+            ("m3u", "a.m3u8"),
+            ("csv", "a.csv"),
+        ] {
+            let path = directory.path().join(name);
+            let result = dispatch(&lib, "exportLibrary", &json!({"path": path, "format": format}))?;
+            assert_eq!((&result["tracks"], &result["missing"]), (&json!(2), &json!(2)), "{format}");
+            let read = read_library(&path, Some(format))?;
+            let paths: Vec<_> = arr(&read["tracks"]).iter().map(|track| text(&track["path"])).collect();
+            assert_eq!(paths, [first, second], "{format}");
+            let written = fs::read_to_string(&path)?;
+            match format {
+                "rekordbox" | "itunes" if cfg!(windows) => assert!(
+                    written.contains("file://localhost/Users/dj/Music/%C5%81%C3%B3d%C5%BA%20%26%2050%20%25%20%231.mp3"),
+                    "{written}"
+                ),
+                "traktor" if cfg!(windows) => {
+                    assert!(written.contains("VOLUME=\"Macintosh HD\"") && written.contains("VOLUME=\"USB\""));
+                }
+                _ => {}
+            }
         }
         Ok(())
     }

@@ -1,5 +1,6 @@
 //! See `main.rs` for how to run it.
 
+use openlib::platform::Canonical;
 use openlib::library::{Library, file_signature};
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -36,7 +37,7 @@ impl Random {
 #[ignore = "timing"]
 fn ten_thousand_tracks_with_vibes() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = temp.path().canonical().unwrap();
     let catalog = root.join("catalog.sqlite");
     let library = Library::open(&catalog).unwrap();
     let mut db = rusqlite::Connection::open(&catalog).unwrap();

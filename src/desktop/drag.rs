@@ -201,7 +201,34 @@ pub(super) fn install_file_drop(ui: &MainWindow, controller: &Controller) -> Rc<
     let controller = controller.clone();
     let pinch_accum = Rc::new(Cell::new(0.0_f64));
     let pinch_accum_ref = Rc::clone(&pinch_accum);
-    ui.window().on_winit_window_event(move |_, event| {
+    // Windows tells a window about a pointer that only rests over it, and gives the keyboard to
+    // each window that opens. In a check that would end the drags of the script and take its
+    // keyboard away. It has a pointer and keys of its own.
+    let scripted = cfg!(windows) && super::isolated_run();
+    #[cfg(windows)]
+    let opened = Cell::new(Opened::default());
+    ui.window().on_winit_window_event(move |_window, event| {
+        #[cfg(windows)]
+        if let WindowEvent::Resized(size) = event
+            && outdated_size(_window, *size, &opened)
+        {
+            return EventResult::PreventDefault;
+        }
+        if scripted
+            && matches!(
+                event,
+                WindowEvent::CursorEntered { .. }
+                    | WindowEvent::CursorMoved { .. }
+                    | WindowEvent::CursorLeft { .. }
+                    | WindowEvent::MouseInput { .. }
+                    | WindowEvent::MouseWheel { .. }
+                    | WindowEvent::KeyboardInput { .. }
+                    | WindowEvent::ModifiersChanged(_)
+                    | WindowEvent::Focused(false)
+            )
+        {
+            return EventResult::PreventDefault;
+        }
         if !chrome_ref.get()
             && let Some(ui) = weak.upgrade()
             && install_macos_chrome(&ui)
@@ -297,6 +324,7 @@ pub(super) fn install_file_drop(ui: &MainWindow, controller: &Controller) -> Rc<
     timer
 }
 
+#[cfg(target_os = "macos")]
 fn install_macos_chrome(ui: &MainWindow) -> bool {
     use objc2_app_kit::{NSView, NSWindowStyleMask, NSWindowTitleVisibility};
     use slint::winit_030::{
@@ -329,6 +357,7 @@ fn install_macos_chrome(ui: &MainWindow) -> bool {
 
 /// Centres the close, minimise and zoom buttons on the row of controls beside them.
 /// AppKit puts them back whenever it lays out the title bar, so this runs again on redraw.
+#[cfg(target_os = "macos")]
 fn align_window_buttons(ui: &MainWindow) {
     use objc2::{msg_send, rc::Retained};
     use objc2_app_kit::{NSView, NSWindow, NSWindowStyleMask};
@@ -380,6 +409,7 @@ fn align_window_buttons(ui: &MainWindow) {
 }
 
 /// The pointer in window pixels. The waveform turns it into a place of its own.
+#[cfg(target_os = "macos")]
 fn pointer_x(ui: &MainWindow) -> Option<f32> {
     use objc2_app_kit::NSView;
     use slint::winit_030::{
@@ -403,6 +433,7 @@ fn pointer_x(ui: &MainWindow) -> Option<f32> {
         .flatten()
 }
 
+#[cfg(target_os = "macos")]
 fn file_destination(ui: &MainWindow) -> String {
     use objc2_app_kit::NSView;
     use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -434,6 +465,87 @@ fn file_destination(ui: &MainWindow) -> String {
         })
         .flatten()
         .unwrap_or_default()
+}
+
+/// Windows draws the title bar itself, with its own buttons. It only needs the icon.
+#[cfg(windows)]
+fn install_macos_chrome(ui: &MainWindow) -> bool {
+    use slint::winit_030::{
+        WinitWindowAccessor,
+        winit::{
+            platform::windows::{IconExtWindows, WindowExtWindows},
+            window::Icon,
+        },
+    };
+
+    // The first icon of the program, see `build.rs`.
+    ui.window()
+        .with_winit_window(|native| {
+            native.set_window_icon(Icon::from_resource(1, None).ok());
+            native.set_taskbar_icon(Icon::from_resource(1, Some((256, 256).into())).ok());
+        })
+        .is_some()
+}
+
+#[cfg(windows)]
+fn align_window_buttons(_: &MainWindow) {}
+
+/// The window opens in the size asked for, and then the menu bar takes its row from that.
+#[cfg(windows)]
+#[derive(Clone, Copy, Default)]
+enum Opened {
+    #[default]
+    Not,
+    As(slint::winit_030::winit::dpi::PhysicalSize<u32>, std::time::Instant),
+    WithMenu,
+}
+
+/// Slint takes the menu bar away and puts it back whenever a word in it changes. The window then
+/// tells of a size it no longer has, and laying it out for that would make everything jump.
+#[cfg(windows)]
+fn outdated_size(
+    window: &slint::Window,
+    told: slint::winit_030::winit::dpi::PhysicalSize<u32>,
+    opened: &std::cell::Cell<Opened>,
+) -> bool {
+    use std::time::{Duration, Instant};
+
+    use slint::winit_030::WinitWindowAccessor;
+
+    window
+        .with_winit_window(|native| {
+            let outdated = native.inner_size() != told;
+            match opened.get() {
+                Opened::Not => opened.set(Opened::As(told, Instant::now())),
+                Opened::As(asked, since) if !outdated && told != asked => {
+                    opened.set(Opened::WithMenu);
+                    // Later than this it is the person who makes the window smaller.
+                    if told.width == asked.width && since.elapsed() < Duration::from_secs(1) {
+                        let _ = native.request_inner_size(asked);
+                    }
+                }
+                _ => {}
+            }
+            outdated
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn pointer(ui: &MainWindow) -> Option<(f32, f32)> {
+    use slint::winit_030::WinitWindowAccessor;
+
+    ui.window().with_winit_window(|native| super::system::pointer(native)).flatten()
+}
+
+#[cfg(windows)]
+fn pointer_x(ui: &MainWindow) -> Option<f32> {
+    pointer(ui).map(|(x, _)| x.max(0.0))
+}
+
+#[cfg(windows)]
+fn file_destination(ui: &MainWindow) -> String {
+    pointer(ui).map_or_else(String::new, |(x, y)| ui.invoke_file_drop_destination(x, y).into())
 }
 
 fn track_drag(data: &DataTransfer) -> Option<Rc<TrackDrag>> {

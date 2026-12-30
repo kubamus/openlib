@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use slint::ComponentHandle;
 
 use super::super::{
+    system,
     Deck, VibeCell, Vibes as View,
     workspace::{AnalysisFailure, AnalysisProgress, State},
 };
@@ -334,14 +335,14 @@ impl Controller {
         let mut form = Form::new(
             FormKind::AnalyzeVibe(offers.clone()),
             "Analyze vibe",
-            ABOUT,
+            &system::words(ABOUT),
             "Analyze",
         );
         let labels: Vec<_> = offers.0.iter().map(|(label, _)| label.clone()).collect();
         if labels.len() > 1 {
             form.fields = vec![choice_field("Tracks", &first, labels)];
         } else {
-            form.description = format!("{first}.\n\n{ABOUT}");
+            form.description = format!("{first}.\n\n{}", system::words(ABOUT));
         }
         self.show_form(form);
         Ok(())

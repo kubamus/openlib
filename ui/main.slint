@@ -15,6 +15,7 @@ import { Preparation } from "preparation.slint";
 import { SidePanel } from "side-panel.slint";
 import { Workflows, WorkflowPanel } from "workflows.slint";
 import { Focus, FocusTrap, FocusEntry } from "focus.slint";
+import { Platform } from "platform.slint";
 import { Sets, SetsPage } from "sets.slint";
 import { SpectrogramState, SpectrogramOverlay, SpectrogramTick } from "spectrogram.slint";
 import { Curves, CurveSheet } from "curve.slint";
@@ -27,6 +28,7 @@ import { Vibes, VibeFilter, VibeMenu, VibeDownload, VibeSheets } from "vibes.sli
 
 export { Theme } from "tokens.slint";
 export { Focus } from "focus.slint";
+export { Platform } from "platform.slint";
 export { Sets, SetRow, SetSlot } from "sets.slint";
 export { Workspace, TrackRow, NavigationRow, EditorField, MarkerRow, CommandItem, ShortcutSection, ShortcutRow, MenuOption, TagOption } from "workspace-data.slint";
 export { TableLayout, TrackColumn, ColumnOption } from "table-layout.slint";
@@ -447,7 +449,7 @@ export component MainWindow inherits Window {
             MenuItem { title: "Import Tags and Ratings…"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("workflow:tags-import"); } }
             MenuSeparator {}
             MenuItem { title: "Export DJ Library…"; shortcut: @keys(Control + E); enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("workflow:export"); } }
-            MenuItem { title: "Update Existing Rekordbox Tracks…"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("workflow:rekordbox"); } }
+            if !Platform.windows : MenuItem { title: "Update Existing Rekordbox Tracks…"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("workflow:rekordbox"); } }
             MenuSeparator {}
             MenuItem { title: "Back Up Library…"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("workflow:backup"); } }
             MenuItem { title: "Restore Library…"; enabled: root.can-run-menu && Workspace.ready; activated => { Workspace.command("workflow:restore"); } }
@@ -479,7 +481,7 @@ export component MainWindow inherits Window {
             MenuItem { title: "Phrase Prep…"; enabled: root.can-run-menu && Workspace.cursor-index >= 0; activated => { Workspace.command("workflow:phrases"); } }
             MenuItem { title: "View Track Spectrogram"; enabled: root.can-run-menu; activated => { Workspace.command("spectrogram"); } }
             MenuSeparator {}
-            MenuItem { title: "Reveal in Finder"; enabled: root.can-run-menu; activated => { Workspace.command("reveal"); } }
+            MenuItem { title: Platform.words("Reveal in Finder"); enabled: root.can-run-menu; activated => { Workspace.command("reveal"); } }
             MenuItem { title: "Archive or Restore Selection"; enabled: root.can-run-menu && Workspace.selection-count > 0; activated => { Workspace.command("archive"); } }
             MenuItem { title: "Remove from Library…"; enabled: root.can-run-menu && Workspace.selection-count > 0; activated => { Workspace.command("delete-tracks"); } }
         }
@@ -507,7 +509,8 @@ export component MainWindow inherits Window {
             MenuItem { title: "Show Open Set"; enabled: root.can-run-menu && !Workflows.busy && root.set-open; activated => { Workspace.command("panel:set"); } }
             MenuItem { title: "Library Activity"; enabled: root.can-run-menu; activated => { Workspace.activity-open = !Workspace.activity-open; } }
             MenuSeparator {}
-            MenuItem { title: Workspace.sidebar-hidden ? "Show Sidebar" : "Hide Sidebar"; shortcut: @keys(Control + Meta + S); activated => { root.toggle-sidebar(); } }
+            if !Platform.windows : MenuItem { title: Workspace.sidebar-hidden ? "Show Sidebar" : "Hide Sidebar"; shortcut: @keys(Control + Meta + S); activated => { root.toggle-sidebar(); } }
+            if Platform.windows : MenuItem { title: Workspace.sidebar-hidden ? "Show Sidebar" : "Hide Sidebar"; shortcut: @keys(Control + B); activated => { root.toggle-sidebar(); } }
             MenuSeparator {}
             MenuItem { title: "Prepare"; enabled: root.can-run-menu; activated => { Workspace.open-shelf("prepare"); } }
             MenuItem { title: "Clean Up"; enabled: root.can-run-menu; activated => { Workspace.open-shelf("cleanup"); } }
@@ -1435,7 +1438,7 @@ export component MainWindow inherits Window {
                         padding: 24px; spacing: 16px;
                         HorizontalLayout { alignment: start; BrandMark {} }
                         Text { text: "OpenLib"; color: Theme.fg; font-size: Theme.text-page; font-weight: 650; }
-                        Subtle { text: "Your DJ library, on your Mac."; }
+                        Subtle { text: Platform.words("Your DJ library, on your Mac."); }
                         AboutSlint {}
                         Rectangle { vertical-stretch: 1; }
                         HorizontalLayout {

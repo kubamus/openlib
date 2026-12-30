@@ -31,11 +31,8 @@ impl Playback {
             self.seek(start as f32);
             if cue["type"] == "loop"
                 && let Some(end) = cue["end"].as_f64().filter(|end| *end > start)
-                && let bounded_end = end.min(self.duration())
-                && start < bounded_end
             {
-                self.0.state.borrow_mut().active_loop = Some((start, bounded_end));
-                self.publish_transport();
+                self.start_loop(start, end);
             }
             self.resume();
         } else {
@@ -59,8 +56,8 @@ impl Playback {
 
     fn save_cue(&self, slot: Option<usize>, new_loop: bool) {
         let position = self.position();
-        let duration = self.duration();
         let state = self.0.state.borrow();
+        let duration = state.limit();
         let time = if state.preferences.snap {
             snap_time(&state.track, position, duration)
         } else {
@@ -146,8 +143,7 @@ impl Playback {
         let mut marker = tempo
             .index
             .map_or_else(|| json!({}), |index| grid[index].clone());
-        let duration = state.player.as_ref().map_or(0.0, |player| player.duration);
-        marker["time"] = json!(millis_within(position, duration));
+        marker["time"] = json!(millis_within(position, state.limit()));
         marker["bpm"] = json!(tempo.bpm);
         marker["beat"] = json!(1);
         marker.as_object_mut().unwrap().remove("phaseSource");

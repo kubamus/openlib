@@ -3,6 +3,9 @@
 //! the tests and of opening a transition. Nothing here may be generic or `#[inline]`: such code
 //! is compiled in the crate that calls it, without the optimisations.
 
+mod pitch;
+
+pub use pitch::shift_pitch;
 use rustfft::{Fft, FftPlanner};
 use std::sync::Arc;
 

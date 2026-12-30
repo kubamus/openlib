@@ -4,6 +4,7 @@ import { Focus, ChoiceKeys } from "focus.slint";
 export { Theme } from "tokens.slint";
 export { VectorIcon } from "icons.slint";
 export { TextField, Select } from "fields.slint";
+import { Platform } from "platform.slint";
 
 export component TipBody inherits Rectangle {
     in property <string> text;
@@ -15,7 +16,7 @@ export component TipBody inherits Rectangle {
     border-radius: Theme.radius-nav;
     HorizontalLayout {
         padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 5px;
-        Text { max-width: root.limit; text: root.text; color: Theme.fg; font-size: Theme.text-small; vertical-alignment: center; wrap: word-wrap; accessible-role: none; }
+        Text { max-width: root.limit; text: Platform.words(root.text); color: Theme.fg; font-size: Theme.text-small; vertical-alignment: center; wrap: word-wrap; accessible-role: none; }
     }
 }
 

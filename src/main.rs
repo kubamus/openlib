@@ -1,13 +1,16 @@
-#[cfg(target_os = "macos")]
+// Without this Windows would open a console window next to the app. Debug builds print into it.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+#[cfg(any(target_os = "macos", windows))]
 mod desktop;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn main() -> std::process::ExitCode {
     desktop::launch()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn main() -> std::process::ExitCode {
-    eprintln!("The OpenLib desktop application requires macOS.");
+    eprintln!("The OpenLib desktop application requires macOS or Windows.");
     std::process::ExitCode::FAILURE
 }

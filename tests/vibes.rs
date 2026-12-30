@@ -1,6 +1,7 @@
 //! Vibes through the actions the app calls. What was heard is written straight into the catalog:
 //! listening needs a model that is not here.
 
+use openlib::platform::Canonical;
 use openlib::{Backend, library::file_signature};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -19,7 +20,7 @@ impl App {
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.dir.path().canonicalize().unwrap().join(name)
+        self.dir.path().canonical().unwrap().join(name)
     }
 
     fn database(&self) -> Connection {

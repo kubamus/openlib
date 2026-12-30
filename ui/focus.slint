@@ -42,9 +42,9 @@ export global Focus {
         return cursor < first || cursor >= ceil((visible - content-y) / row) ? -1 : cursor - first;
     }
 
-    // ⇧F10 or ⌃Return, the keyboard's right click.
+    // ⇧F10 or ⌃Return, the keyboard's right click. Windows keyboards have a key for it.
     public pure function asks-menu(text: string, shift: bool, ctrl: bool) -> bool {
-        return (text == Key.F10 && shift) || (text == Key.Return && ctrl);
+        return (text == Key.F10 && shift) || (text == Key.Return && ctrl) || text == Key.Menu;
     }
 }
 

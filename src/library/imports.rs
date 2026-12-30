@@ -456,7 +456,7 @@ fn file_sources(inputs: &[Value]) -> (BTreeSet<String>, Vec<Value>, Vec<Value>) 
     let mut skipped = Vec::new();
     let mut errors = Vec::new();
     let mut add = |file: &Path| -> Result<()> {
-        let normalized = file.canonicalize()?;
+        let normalized = file.canonical()?;
         if !seen.insert(path_string(&normalized)?) {
             skipped.push(json!({"path": file, "reason": "Included more than once."}));
         }

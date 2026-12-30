@@ -56,7 +56,7 @@ def decode(path, target_rate):
         return torch.cat(samples, dim=-1) if samples else torch.empty((1, 0))
     except soundfile.SoundFileError as error:
         ffmpeg = shutil.which(
-            "ffmpeg", path=os.environ.get("PATH", os.defpath) + ":/opt/homebrew/bin:/usr/local/bin"
+            "ffmpeg", path=os.pathsep.join([os.environ.get("PATH", os.defpath), "/opt/homebrew/bin", "/usr/local/bin"])
         )
         if not ffmpeg:
             raise RuntimeError("The audio format requires FFmpeg for KeyMyna.") from error

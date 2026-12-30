@@ -613,23 +613,23 @@ impl Input {
                 .as_str()
                 .context("The track has no file path.")?,
         );
-        let info = match fs::metadata(&path) {
-            Ok(info) if info.is_file() => info,
+        if !is_local(&path) {
+            return Ok(None);
+        }
+        match fs::metadata(&path) {
+            Ok(info) if info.is_file() => {}
             Ok(_) => return Ok(None),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error).context("The audio file is unavailable."),
-        };
+        }
         let signature =
-            signature_from_metadata(&info).context("Unable to identify this audio file.")?;
+            target_signature(&path).context("Unable to identify this audio file.")?;
         let mut file = File::open(&path).context("Could not read the audio file.")?;
         let mut digest = Sha256::new();
         io::copy(&mut file, &mut digest)?;
         ensure!(
-            signature_from_metadata(&file.metadata()?) == Some(signature)
-                && fs::metadata(&path)
-                    .ok()
-                    .and_then(|info| signature_from_metadata(&info))
-                    == Some(signature),
+            open_signature(&file) == Some(signature)
+                && target_signature(&path) == Some(signature),
             "The audio file changed while it was being read. Try again."
         );
         Ok(Some(Self {
@@ -654,10 +654,7 @@ impl Input {
     fn verify(&self, track: &Value, check_grid: bool) -> Result<()> {
         ensure!(
             track["path"].as_str().map(Path::new) == Some(self.path.as_path())
-                && fs::metadata(&self.path)
-                    .ok()
-                    .and_then(|info| signature_from_metadata(&info))
-                    == Some(self.signature)
+                && target_signature(&self.path) == Some(self.signature)
                 && (!check_grid || grid_key(track)? == self.grid),
             "The file or beatgrid changed. Review the current phrase map first."
         );
@@ -1194,7 +1191,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let file = temp.path().join("Sample.wav");
         fs::write(&file, b"fixture-audio-bytes-A")?;
-        let file = file.canonicalize()?;
+        let file = file.canonical()?;
         let lib = Library::open(&temp.path().join("library.sqlite"))?;
         lib.dispatch(
             "importLibraryData",

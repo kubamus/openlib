@@ -6,9 +6,8 @@ Items marked **(Mac)** need a Mac to finish or check. Items marked **(decide)** 
 
 ## 0. Windows
 
-With the Windows port, the app builds, plays, passes its tests and packages on Windows 11.
+The app builds, plays, passes its tests and packages on Windows 11.
 
-- [ ] Commit the Windows port. It is finished on one PC but not in this repository yet
 - [ ] Run the changed app once on a Mac: only its types were checked there **(Mac)**
 - [ ] Try on real hardware: unplug the sound device while playing, Bluetooth, a PC without sound, display scaling above 100 %, a file drop from Explorer, and the media keys
 - [ ] Listen to transitions with a changed key. The new pitch shifter was only tested with generated sounds
@@ -43,7 +42,7 @@ Measured on a copy of `ui/` on a Windows PC, so times on a Mac will differ:
 ## 2. Automatic checks
 
 - [ ] Add CI on Linux for the code outside `src/desktop`, which has more than half of the tests. Check first that they pass there, and which need the beatgrid models
-- [ ] Add a Windows job, once the port is committed
+- [ ] Add a Windows job
 - [ ] Add a macOS job, after the Slint upgrade. A GitHub Mac runner has about 7 GB of memory, close to what the UI crate needs
 - [ ] Add a shared `[workspace.lints]` table, and use it in every crate. Start with warnings, for example for `unwrap()` outside tests
 - [ ] Test that every control in `ui/*.slint` has a role and a label for VoiceOver, beside `tests/design.rs`

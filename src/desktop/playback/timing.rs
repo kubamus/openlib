@@ -1,10 +1,8 @@
 //! What time it is in the track: a steady clock, and how late the sound comes out.
 
-use std::{
-    ffi::c_void,
-    ptr,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
+#[cfg(target_os = "macos")]
+use std::{ffi::c_void, ptr};
 
 /// A larger error than this is a real jump, not jitter.
 const SNAP: f64 = 0.015;
@@ -38,6 +36,7 @@ impl SteadyClock {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[repr(C)]
 struct PropertyAddress {
     selector: u32,
@@ -45,6 +44,7 @@ struct PropertyAddress {
     element: u32,
 }
 
+#[cfg(target_os = "macos")]
 #[link(name = "CoreAudio", kind = "framework")]
 unsafe extern "C" {
     fn AudioObjectGetPropertyData(
@@ -57,11 +57,15 @@ unsafe extern "C" {
     ) -> i32;
 }
 
+#[cfg(target_os = "macos")]
 const SYSTEM_OBJECT: u32 = 1;
+#[cfg(target_os = "macos")]
 const GLOBAL: [u8; 4] = *b"glob";
+#[cfg(target_os = "macos")]
 const OUTPUT: [u8; 4] = *b"outp";
 
 /// Reads one number, or the first of a list of them.
+#[cfg(target_os = "macos")]
 fn property<T: Copy + Default>(object: u32, selector: [u8; 4], scope: [u8; 4]) -> Option<T> {
     let address = PropertyAddress {
         selector: u32::from_be_bytes(selector),
@@ -86,6 +90,7 @@ fn property<T: Copy + Default>(object: u32, selector: [u8; 4], scope: [u8; 4]) -
 }
 
 /// Seconds between the player's clock and the sound leaving the default output.
+#[cfg(target_os = "macos")]
 pub(in crate::desktop) fn output_latency() -> f64 {
     let read = || {
         let device: u32 = property(SYSTEM_OBJECT, *b"dOut", GLOBAL)?;
@@ -100,7 +105,14 @@ pub(in crate::desktop) fn output_latency() -> f64 {
     read().unwrap_or(0.0)
 }
 
+/// The device's own clock counts all of it on Windows.
+#[cfg(windows)]
+pub(in crate::desktop) fn output_latency() -> f64 {
+    0.0
+}
+
 /// No real output is a second late, so such an answer counts as none.
+#[cfg(target_os = "macos")]
 fn latency_seconds(device_frames: u32, stream_frames: u32, rate: f64) -> f64 {
     let seconds = (f64::from(device_frames) + f64::from(stream_frames)) / rate;
     if rate > 0.0 && (0.0..1.0).contains(&seconds) {
@@ -158,6 +170,7 @@ mod tests {
         assert_eq!(clock.read(at(start, 92.0 * FRAME), 1.999), 1.999);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn an_absurd_latency_counts_as_none() {
         assert!((latency_seconds(600, 16, 48_000.0) - 616.0 / 48_000.0).abs() < 1e-9);

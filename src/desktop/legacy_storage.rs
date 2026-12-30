@@ -17,6 +17,9 @@ static CACHED_STORES: OnceLock<Vec<PathBuf>> = OnceLock::new();
 
 pub(super) fn read(prefix: &str) -> Vec<(String, String)> {
     let stores = CACHED_STORES.get_or_init(|| {
+        if !cfg!(target_os = "macos") {
+            return Vec::new();
+        }
         let Some(home) = std::env::home_dir() else {
             return Vec::new();
         };

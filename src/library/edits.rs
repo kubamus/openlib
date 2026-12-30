@@ -678,10 +678,10 @@ impl Library {
                 );
                 ensure!(
                     old["path"] == entry["path"]
-                        && !source.is_file()
+                        && !local_file(source)
                         && destination.starts_with(root)
                         && destination
-                            .canonicalize()
+                            .canonical()
                             .as_deref()
                             .is_ok_and(|path| path == destination)
                         && crate::filetools::stamp(destination)

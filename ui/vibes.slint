@@ -1,5 +1,6 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { ActionButton, IconButton, TextButton, TextField, Theme, Sheet, VectorIcon } from "theme.slint";
+import { Platform } from "platform.slint";
 import { VibeCell, VibeGrid } from "vibe-grid.slint";
 import { Workspace } from "workspace-data.slint";
 import { Focus, FocusTrap } from "focus.slint";
@@ -390,7 +391,7 @@ component ModelSheet inherits Rectangle {
                     color: Theme.muted; font-size: Theme.text-body; wrap: word-wrap;
                 }
                 Text {
-                    text: "282 MB, once, from Hugging Face. After that everything stays on this Mac.";
+                    text: Platform.words("282 MB, once, from Hugging Face. After that everything stays on this Mac.");
                     color: Theme.fg; font-size: Theme.text-body; wrap: word-wrap;
                 }
                 if Vibes.purpose != "" : Text { text: Vibes.purpose; color: Theme.muted; font-size: Theme.text-body; wrap: word-wrap; }

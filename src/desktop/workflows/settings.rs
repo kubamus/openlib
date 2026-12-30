@@ -226,10 +226,15 @@ fn key_screen(backend: &Backend) -> Result<Screen> {
         let setup = text(&result["setupPath"]);
         let mut row = Row::info(
             "Set up KeyMyna",
-            "Performance mode uses a local runtime and model. Run the setup command in Terminal, then check availability.",
+            system::words("Performance mode uses a local runtime and model. Run the setup command in Terminal, then check availability."),
         );
         if !setup.is_empty() {
-            let command = format!("sh '{}'", setup.replace('\'', "'\\''"));
+            let command = if cfg!(windows) {
+                let setup = setup.replace('\'', "''");
+                format!("powershell -NoProfile -ExecutionPolicy Bypass -File '{setup}'")
+            } else {
+                format!("sh '{}'", setup.replace('\'', "'\\''"))
+            };
             row = row.action(Action::run("Copy setup command", false, move |_| {
                 copy(&command, "Setup command")
             }));
@@ -336,8 +341,14 @@ fn api_screen(state: &Value) -> Screen {
                     copy(&endpoint, "Base URL")
                 })),
             );
+        // In PowerShell `curl` alone is another program.
+        let (curl, token) = if cfg!(windows) {
+            ("curl.exe", "$env:OPENLIB_API_TOKEN")
+        } else {
+            ("curl", "$OPENLIB_API_TOKEN")
+        };
         let example = format!(
-            "curl --fail-with-body -H \"Authorization: Bearer $OPENLIB_API_TOKEN\" \"{}/library\"",
+            "{curl} --fail-with-body -H \"Authorization: Bearer {token}\" \"{}/library\"",
             url.trim_end_matches('/')
         );
         let command = example.clone();

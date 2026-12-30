@@ -9,7 +9,6 @@ publish = false
 [lib]
 path = "lib.rs"
 doctest = false
-test = false
 
 [dependencies]
 rustfft = "6"

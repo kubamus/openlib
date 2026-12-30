@@ -22,7 +22,7 @@ fn screen(state: &Value) -> Screen {
     screen.fields.push(switch);
     screen.rows.push(Row::info(
         "What it looks at",
-        "The sets that hold a track, the tracks you left in Maybe, and what you played. It moves a track up or down only a little, and everything stays on this Mac.",
+        system::words("The sets that hold a track, the tracks you left in Maybe, and what you played. It moves a track up or down only a little, and everything stays on this Mac."),
     ));
     screen.rows.push(Row::info("What it knows", known(state)));
     screen.actions.push(Action::run("Start over…", false, |_| {

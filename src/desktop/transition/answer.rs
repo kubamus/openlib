@@ -165,6 +165,7 @@ mod tests {
     use openlib::Region;
 
     use super::*;
+    use openlib::platform::Canonical;
 
     /// Silence, with a loud tone from 60 to 62 seconds.
     fn sound(path: &Path) {
@@ -190,7 +191,7 @@ mod tests {
     #[test]
     fn a_track_that_was_never_analyzed_is_drawn_from_its_audio() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let root = directory.path().canonicalize()?;
+        let root = directory.path().canonical()?;
         let backend = Backend::open(&root.join("catalog.sqlite"))?;
         let path = root.join("a.wav");
         sound(&path);

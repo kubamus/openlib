@@ -16,6 +16,8 @@ const PREROLL: f64 = 0.25;
 /// Packets read from the start of the file to learn where its time begins.
 const PROBED: usize = 4;
 const MAX_SECONDS: f64 = 300.0;
+/// The message for a part past the end.
+pub(super) const ENDED: &str = "The track ends before this part.";
 /// Later than any track lasts, and frames are still counted without overflow.
 const MAX_START: f64 = 1e7;
 
@@ -102,15 +104,15 @@ pub fn read_region(
     }
 }
 
-struct Source {
-    container: Box<dyn FormatReader>,
+pub(super) struct Source {
+    pub(super) container: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
     track: u32,
     base: Option<TimeBase>,
 }
 
 impl Source {
-    fn open(path: &Path) -> Result<Self> {
+    pub(super) fn open(path: &Path) -> Result<Self> {
         let container = open_audio_container(path)?;
         let track = container
             .default_track(TrackType::Audio)
@@ -129,6 +131,27 @@ impl Source {
             track,
             base,
         })
+    }
+
+    /// Seconds in all packets, `ticks` of which were counted before. Reads them without
+    /// decoding. `None` soon after `wanted` turns false; another call goes on from there.
+    #[cfg(windows)]
+    pub(super) fn counted_duration(
+        &mut self,
+        ticks: &mut u64,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Option<f64>> {
+        let base = self.base.context("The audio has no clock.")?;
+        while let Some(packet) = self.container.next_packet()? {
+            if packet.track_id == self.track {
+                *ticks += packet.dur.get();
+            }
+            if !wanted() {
+                return Ok(None);
+            }
+        }
+        let seconds = *ticks as f64 * f64::from(base.numer.get()) / f64::from(base.denom.get());
+        Ok(Some(seconds))
     }
 
     /// Calls `take` with every decoded packet, until it returns false: its frame number by
@@ -266,7 +289,7 @@ fn read_native(
             + i64::from(available == to),
     );
     let count = usize::try_from(last - first).unwrap_or(0);
-    ensure!(count > 0, "The track ends before this part.");
+    ensure!(count > 0, ENDED);
     let [left, right] = match &kernel {
         None => sides.map(|mut side| {
             side.truncate(count);
@@ -605,8 +628,9 @@ mod tests {
             ("vbr.mp3", &["-q:a", "2"], 1e-4),
             // Without the header that tells the encoder's delay.
             ("bare.mp3", &["-b:a", "128k", "-write_xing", "0"], 1e-4),
-            ("a.m4a", &["-c:a", "aac", "-b:a", "192k"], 1e-3),
-            ("a.aac", &["-c:a", "aac", "-b:a", "192k"], 1e-3),
+            // Some FFmpeg versions replace noise by a random one, which no two decodes share.
+            ("a.m4a", &["-c:a", "aac", "-aac_pns", "0", "-b:a", "192k"], 1e-3),
+            ("a.aac", &["-c:a", "aac", "-aac_pns", "0", "-b:a", "192k"], 1e-3),
             (
                 "a.ogg",
                 &["-c:a", "vorbis", "-strict", "-2", "-ac", "2"],

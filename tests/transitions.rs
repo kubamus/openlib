@@ -1,3 +1,4 @@
+use openlib::platform::Canonical;
 use openlib::{
     Backend, KeyRelation,
     transition::{Plan, plan},
@@ -371,7 +372,7 @@ struct App {
 impl App {
     fn new(cues: Value, grid: Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         let backend = Backend::open(&root.join("catalog.sqlite")).unwrap();
         backend
             .run(

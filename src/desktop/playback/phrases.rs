@@ -33,6 +33,15 @@ pub(super) enum PreviewEvent {
 }
 
 impl PhraseRuntime {
+    /// Leaves out what lies past the end of the track, once that is known.
+    #[cfg(windows)]
+    pub(super) fn keep_within(&mut self, length: f64) {
+        self.countdown.take_if(|countdown| countdown.anchor >= length);
+        if let Some(preview) = &mut self.preview {
+            preview.end = preview.end.min(length);
+        }
+    }
+
     pub(super) fn preview_event(
         &mut self,
         finished: Option<bool>,
@@ -94,7 +103,7 @@ fn countdown_readout(
 }
 
 fn bounded_segment(start: f64, end: f64, duration: f64) -> Option<(f64, f64)> {
-    if !end.is_finite() || !duration.is_finite() {
+    if !end.is_finite() || duration.is_nan() {
         return None;
     }
     let end = end.min(duration);
@@ -267,8 +276,7 @@ impl Playback {
             return;
         }
         if self.start_track(&json!({"id":track}), false, Source::Direct) {
-            let duration = self.duration();
-            if time >= duration {
+            if time >= self.limit() {
                 self.feedback("This phrase starts outside the playable audio.", true);
                 return;
             }
@@ -279,7 +287,7 @@ impl Playback {
     fn arm_phrase_countdown(&self, id: &str, anchor: f64) {
         let mut state = self.0.state.borrow_mut();
         let same_track = state.track_id() == id && !state.auditioning;
-        let duration = state.player.as_ref().map_or(0.0, |player| player.duration);
+        let duration = state.limit();
         if !same_track {
             drop(state);
             self.feedback(
@@ -337,7 +345,7 @@ impl Playback {
             }
             return;
         }
-        let duration = self.duration();
+        let duration = self.limit();
         let Some((start, end)) = bounded_segment(requested_start, requested_end, duration) else {
             self.stop_audition();
             self.feedback("This section falls outside the playable audio.", true);
@@ -449,6 +457,8 @@ mod tests {
         assert_eq!(bounded_segment(8.0, 14.0, 12.0), Some((8.0, 12.0)));
         assert_eq!(bounded_segment(13.0, 14.0, 12.0), None);
         assert_eq!(bounded_segment(11.99, 14.0, 12.0), None);
+        // While the length is not known.
+        assert_eq!(bounded_segment(13.0, 14.0, f64::INFINITY), Some((13.0, 14.0)));
     }
 
     #[test]
