@@ -55,13 +55,6 @@
       "skillPath": "skills/ui-research/SKILL.md",
       "source": "emilkowalski/skills",
       "sourceType": "github"
-    },
-    "write-swift": {
-      "commit": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
-      "computedHash": "749d1f94b66456cf3e985fe01a75afd70cceb238872a0eccc6ae25104ea9234a",
-      "skillPath": "skills/write-swift/SKILL.md",
-      "source": "emilkowalski/skills",
-      "sourceType": "github"
     }
   },
   "version": 2
