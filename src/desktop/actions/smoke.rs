@@ -483,6 +483,16 @@ pub(in crate::desktop) fn run_smoke(
                         (deck.get_volume() - prev_vol).abs() < 0.05,
                         "Deck did not restore previous volume after unmute."
                     );
+                    view.invoke_command("workflow:diagnostics".into());
+                    phase.set(14);
+                }
+                14 if workflows.get_open() && !workflows.get_busy() => {
+                    ensure!(
+                        workflows.get_title() == "Export diagnostics"
+                            && workflows.get_actions().row_count() == 1,
+                        "The diagnostics page did not open."
+                    );
+                    workflows.invoke_close();
                     // Verify a workflow alias opens the actual target screen (not Library tools fallback)
                     view.invoke_command("workflow:file-tags".into());
                     phase.set(15);

@@ -558,7 +558,7 @@ impl Controller {
         let until = Instant::now() + LAST_EDITS;
         while !self.sets().idle() {
             if Instant::now() > until {
-                eprintln!("Some set edits could not be saved before OpenLib closed.");
+                openlib::log::error(openlib::log::event::SET_EDITS);
                 return;
             }
             self.jobs().poll();

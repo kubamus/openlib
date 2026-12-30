@@ -89,6 +89,6 @@ fn save(path: &Path, prefs: &PaneSizes) {
         Ok(())
     })();
     if let Err(error) = result {
-        eprintln!("Could not save pane sizes. {error:#}");
+        openlib::log::failed(openlib::log::event::PANE_SIZES, &error);
     }
 }

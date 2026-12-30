@@ -37,7 +37,7 @@ use std::{
 
 use anyhow::Result;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use openlib::{Backend, DetailWave};
+use openlib::{Backend, DetailWave, log};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, DataTransfer, Image, Model, ModelRc, Timer, TimerMode, VecModel, Weak};
 
@@ -440,7 +440,7 @@ impl Playback {
                             match worker_backend.run("recordPlayback", json!({"id": id})) {
                                 Ok(_) => Update::Recorded(id),
                                 Err(error) => {
-                                    eprintln!("Could not record playback history. {error}");
+                                    log::failed(log::event::PLAY_HISTORY, &error);
                                     continue;
                                 }
                             }
@@ -480,7 +480,7 @@ impl Playback {
                     });
                 }
             })
-            .map_err(|error| eprintln!("Could not start playback support. {error}"))
+            .map_err(|error| log::failed(log::event::PLAYBACK_SUPPORT, &error.into()))
             .ok();
         let media_keys = MediaKeys::install(ui, enable_media_keys);
         let this = Self(Rc::new(Inner {

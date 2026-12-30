@@ -8,7 +8,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use openlib::DetailWave;
+use openlib::{DetailWave, log};
 
 /// Decodes the loaded track in the background for the zoomed-in waveform. Asking for
 /// another track stops the one being decoded.
@@ -35,11 +35,11 @@ impl WaveLoader {
                         Ok(Some(wave)) if wanted() => publish(generation, wave),
                         Ok(_) => {}
                         // The saved waveform stays in place.
-                        Err(error) => eprintln!("Could not read the detailed waveform. {error:#}"),
+                        Err(error) => log::failed(log::event::DETAIL_WAVEFORM, &error),
                     }
                 }
             })
-            .map_err(|error| eprintln!("Could not start the waveform decoder. {error}"))
+            .map_err(|error| log::failed(log::event::WAVEFORM_DECODER, &error.into()))
             .ok();
         Self {
             wanted,

@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use openlib::Backend;
+use openlib::{Backend, log};
 use serde_json::Value;
 
 type Task = Box<dyn FnOnce(&Backend) -> Result<Value> + Send>;
@@ -70,7 +70,7 @@ impl Jobs {
         self.sender.borrow_mut().take();
         if let Some(worker) = self.worker.borrow_mut().take() {
             if worker.join().is_err() {
-                eprintln!("The OpenLib library worker stopped unexpectedly.");
+                log::error(log::event::LIBRARY_WORKER);
             }
         }
         self.poll();

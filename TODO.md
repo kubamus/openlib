@@ -8,7 +8,7 @@ Items marked **(Mac)** need a Mac to finish or check. Items marked **(decide)** 
 
 The app builds, plays, passes its tests and packages on Windows 11.
 
-- [ ] Run the changed app once on a Mac: only its types were checked there **(Mac)**
+- [ ] Run the changed app once on a Mac: only its types were checked there. The log, the data folder of debug builds and the Serato export have not been compiled there at all **(Mac)**
 - [ ] Try on real hardware: unplug the sound device while playing, Bluetooth, a PC without sound, display scaling above 100 %, a file drop from Explorer, and the media keys
 - [ ] Listen to transitions with a changed key. The new pitch shifter was only tested with generated sounds
 - [ ] Sync with the Rekordbox database. It is hidden on Windows for now; XML import and export work
@@ -16,7 +16,7 @@ The app builds, plays, passes its tests and packages on Windows 11.
   - [ ] On macOS the analysis, the waveform and the transition preview stop at a guessed length. Windows has a fix, in `open_audio_container`
   - [ ] The track list shows the guessed length, on Windows too
   - [ ] A cue or loop saved before the real length is known can be stored past the end of the track
-- [ ] Serato export: leave out tracks with a path of another system and say so. One such track makes the whole export fail
+- [x] Serato export: leave out tracks with a path of another system and say so. One such track makes the whole export fail
 - [ ] Sign the app, so that Windows does not warn at the first start
 - [ ] Make `scripts/warm-worktree.sh` work on Windows
 
@@ -50,27 +50,27 @@ Measured on a copy of `ui/` on a Windows PC, so times on a Mac will differ:
 
 ## 3. Safety for users and their libraries
 
-- [ ] Write panics to a file in the data folder, with the time, version, thread and place. An app opened from Finder shows them nowhere now
-- [ ] Give debug builds a data folder of their own. A plain `cargo run` opens the real library now. `OPENLIB_DATA_DIR` still wins
-- [ ] Back up the library before a schema change, and number the changes. `Library::open` changes the database without a backup, and `user_version` is still 1. Do this before the next schema change
-- [ ] Write a log file with a size limit, in place of the 37 `eprintln!` calls. Never log tokens
-- [ ] Add "Export diagnostics" for bug reports, without private paths or tokens
+- [x] Write panics to a file in the data folder, with the time, version, thread and place. An app opened from Finder shows them nowhere now
+- [x] Give debug builds a data folder of their own. A plain `cargo run` opens the real library now. `OPENLIB_DATA_DIR` still wins
+- [x] Back up the library before a schema change, and number the changes. `user_version` stays 1 until the next change, which is one more function in `CHANGES` in `src/library/schema.rs`
+- [x] Write a log file with a size limit, in place of the `eprintln!` calls of the running app. Never log tokens
+- [x] Add "Export diagnostics" for bug reports, without private paths or tokens
 
 ## 4. Agent files and skills
 
-- [ ] Link `slint` in `.claude/skills`. It is the only one of the 9 skills without a link, so Claude Code does not find it
+- [x] Link `slint` in `.claude/skills`.
 - [ ] Update the `slint` skill with the upgrade to 1.19.1
-- [ ] Remove `write-swift`, also from `skills-lock.json`. There are no Swift files
+- [x] Remove `write-swift`, also from `skills-lock.json`. There are no Swift files
 - [ ] Keep `ui-research` and one design skill, with a note to translate web advice to Slint **(decide)**: `apple-design` or `emil-design-eng`, and whether any of the other animation and gesture skills are used
-- [ ] Extend `AGENTS.md`
-  - [ ] A short map of the code, with links to `DESIGN.md`, the guide and the skills
-  - [ ] The rules that always hold: never block the UI thread, preview and back up before writing files, use theme tokens, keep edits undoable
-  - [ ] What to run on Linux, where the app, the smoke test and packaging do not work
+- [x] Extend `AGENTS.md`
+  - [x] A short map of the code, with links to `DESIGN.md`, the guide and the skills
+  - [x] The rules that always hold: never block the UI thread, preview and back up before writing files, use theme tokens, keep edits undoable
+  - [x] What to run on Linux, where the app, the smoke test and packaging do not work
 - [ ] Write an `openlib-ui` skill: tokens, focus and VoiceOver names, `scripts/gui`, smoke steps, and the Slint traps we have hit ourselves
 - [ ] Write an `openlib-library-change` skill: backend action, undo, schema change, backup and tests
-- [ ] Test that the paths named in `AGENTS.md` and our own skills exist
+- [x] Test that the paths named in `AGENTS.md` and our own skills exist
 - [ ] Make the skill links work on Windows, where Git checks them out as text files with `core.symlinks=false`
-- [ ] Add `actions` to the parts of the smoke test in `docs/guide.md`
+- [x] Add `actions` to the parts of the smoke test in `docs/guide.md`
 - [ ] Package less often **(decide)**: `AGENTS.md` asks for a release build after every code change. It could skip changes to tests and scripts
 
 ## 5. Before a public release

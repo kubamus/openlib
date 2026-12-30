@@ -125,7 +125,11 @@ Open **Settings → Local API** to enable the optional loopback HTTP service. Th
 
 ## Desktop data
 
-OpenLib opens `library.sqlite` under `~/Library/Application Support/OpenLib` by default, including catalogs created by the earlier desktop app. On Windows the folder is `%LOCALAPPDATA%\OpenLib`. It also recognizes the legacy lowercase `openlib` folder. Set `OPENLIB_DATA_DIR` before launching to use another folder. Close any other OpenLib window using the same catalog. Catalog metadata, playlists, waveform details and undo history continue to use the existing SQLite schema.
+OpenLib opens `library.sqlite` under `~/Library/Application Support/OpenLib` by default, including catalogs created by the earlier desktop app. On Windows the folder is `%LOCALAPPDATA%\OpenLib`. It also recognizes the legacy lowercase `openlib` folder. Set `OPENLIB_DATA_DIR` before launching to use another folder. Debug builds, the `scale` profile among them, use a folder of their own beside it, `OpenLib Debug`, so that they leave your library alone. Settings of the earlier app are taken over only by a release build in its usual folder. Close any other OpenLib window using the same catalog. Catalog metadata, playlists, waveform details and undo history continue to use the existing SQLite schema.
+
+Before an update changes the format of your library, or puts back a part that is missing from it, OpenLib saves a copy in the `OpenLib Migration Backups` folder beside the catalog, named after the format it came from and the time. If the copy cannot be made, nothing is changed. OpenLib never deletes these copies. **Restore a backup** reads them like any other backup.
+
+OpenLib notes its own problems in `openlib.log` in the same folder, and the place of a crash in `panics.log`. An entry has a time, a fixed message and at most the kind of an error, so no path, title or token gets into it. A file holds up to 512 KB, and the one before it is kept as `openlib.old.log` or `panics.old.log`. **Settings → Export diagnostics** saves them as one text file, together with the version, the system and how many tracks, playlists and sets you have. Nothing is sent anywhere.
 
 The catalog, audio analysis and folder watcher run on separate threads. The deck opens local audio directly and keeps playback and waveform rendering separate from library scans.
 
@@ -136,9 +140,9 @@ cargo test --locked
 cargo run --locked -- --smoke-test
 ```
 
-The smoke test opens a real window and checks search, playback, seeking, metadata saves, playlist creation, and the export workflow against a disposable demo library.
+The smoke test opens a real window and checks search, playback, seeking, metadata saves, playlist creation, and the export workflow against a disposable demo library. A debug build started by hand, as with `cargo run`, has a data folder of its own (see Desktop data).
 
-After a change to one area, run only its part: `cargo run --locked -- --smoke-test=matches`, or several as in `--smoke-test=sets,curves`. The parts are `app`, `keys`, `energy`, `sets`, `curves`, `columns`, `plans`, `matches`, `transitions`, `vibes` and `filters`. `scripts/smoke` runs them all, three windows at a time, and `scripts/smoke 820` does so in a narrow window. The plain `--smoke-test` runs them one after another in one window, which also shows whether they get in each other's way.
+After a change to one area, run only its part: `cargo run --locked -- --smoke-test=matches`, or several as in `--smoke-test=sets,curves`. The parts are `app`, `keys`, `energy`, `sets`, `curves`, `columns`, `plans`, `matches`, `transitions`, `vibes`, `filters` and `actions`. `scripts/smoke` runs them all, three windows at a time, and `scripts/smoke 820` does so in a narrow window. The plain `--smoke-test` runs them one after another in one window, which also shows whether they get in each other's way.
 
 To use the app from a script, build it and run `scripts/gui start`. It opens on a throwaway library and stays open for commands such as `scripts/gui 'click Sets' 'click New set' 'type Friday' 'wait Create set'`. Each command says what it changed in the window. `scripts/gui` alone lists the commands, and `scripts/gui stop` closes the app. Only debug builds can be driven.
 

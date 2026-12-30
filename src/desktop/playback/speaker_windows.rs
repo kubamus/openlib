@@ -12,6 +12,7 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
+use openlib::log;
 
 use super::{
     output::{Output, host_seconds},
@@ -241,7 +242,7 @@ impl Keeper {
             self.open(TRIES)
         };
         if let Err(message) = opened {
-            eprintln!("The sound output failed. {message}");
+            log::failed(log::event::SOUND_OUTPUT, &anyhow::anyhow!(message));
             self.give_up("The sound output is gone. Connect one and play again.".into());
         }
     }

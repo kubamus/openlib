@@ -14,7 +14,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use openlib::{Playable, Region};
+use openlib::{Playable, Region, log};
 
 use super::{
     output::host_seconds,
@@ -375,7 +375,7 @@ fn load(mut track: impl Track, voice: &Voice, wake: &Receiver<()>, tell: &dyn Fn
                 match track.length(&idle) {
                     Ok(Some(length)) => tell(length),
                     Ok(None) => continue,
-                    Err(error) => eprintln!("The length of the track is not known. {error:#}"),
+                    Err(error) => log::failed(log::event::TRACK_LENGTH, &error),
                 }
                 settled = true;
                 continue;
@@ -402,7 +402,7 @@ fn load(mut track: impl Track, voice: &Voice, wake: &Receiver<()>, tell: &dyn Fn
             Ok(None) => broken = Some(missing),
             Err(_) if !wanted() => {}
             Err(error) => {
-                eprintln!("The deck could not read its track. {error:#}");
+                log::failed(log::event::DECK_READ, &error);
                 broken = Some(missing);
             }
         }

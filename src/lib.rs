@@ -6,6 +6,7 @@ mod formats;
 mod history;
 pub mod library;
 mod localapi;
+pub mod log;
 mod mix_phrase;
 pub mod platform;
 #[cfg(target_os = "macos")]
@@ -213,6 +214,22 @@ impl Backend {
         self.inner
             .library
             .set_setting("duplicateKeepBoth.v1", &serde_json::to_value(groups)?)
+    }
+
+    /// Writes the diagnostics to a file. Of the library they have numbers only.
+    pub fn export_diagnostics(&self, destination: &Path) -> Result<()> {
+        self.inner.library.ensure_output_path(destination)?;
+        let db = self.inner.library.connect()?;
+        let number = |sql: &str| db.query_row(sql, [], |row| row.get(0));
+        let facts = log::Facts {
+            schema: number("PRAGMA user_version")?,
+            tracks: number("SELECT COUNT(*) FROM tracks")?,
+            playlists: number(
+                "SELECT COUNT(*) FROM playlists WHERE json_extract(data, '$.isFolder') IS NOT 1",
+            )?,
+            sets: number("SELECT COUNT(*) FROM sets")?,
+        };
+        log::export(destination, &facts)
     }
 
     pub fn track_path(&self, id: &str) -> Result<PathBuf> {

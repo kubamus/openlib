@@ -170,6 +170,7 @@ impl Controller {
         add("Vibe settings…", "The model, how it fits your library, and vibes of your own", "Settings & help", "vibe model download scale fit custom", "workflow:vibes");
         add("Stars and energy…", "What each star and energy level means, in your words", "Settings & help", "rating popularity words meaning names tooltip", "workflow:scale-words");
         add("Match settings…", "Learn from your sets, or start over", "Settings & help", "matches suggestions suggestion learning learn reset", "workflow:suggestions");
+        add("Export diagnostics…", "A text file that helps to find a problem, without names or paths", "Settings & help", "log crash error bug report support", "workflow:diagnostics");
         add("Local API settings…", "Enable and inspect the local HTTP API and bearer token", "Settings & help", "http api token curl automation", "workflow:api");
         add("Keyboard shortcuts", "View all keyboard shortcuts", "Settings & help", "hotkeys keybindings help", "shortcuts");
 

@@ -5,7 +5,7 @@ use std::{
 
 use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer};
 
-use openlib::DetailWave;
+use openlib::{DetailWave, log};
 
 use super::super::{
     BeatSegment, GridLabel, RulerTick, WaveBin, WavePalette,
@@ -330,7 +330,7 @@ impl DetailRenderer {
                     }
                 }
             })
-            .map_err(|error| eprintln!("Could not start detail waveform renderer. {error}"))
+            .map_err(|error| log::failed(log::event::DETAIL_RENDERER, &error.into()))
             .ok();
         Self {
             latest,

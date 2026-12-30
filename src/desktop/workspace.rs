@@ -567,7 +567,12 @@ struct Inner {
 pub(super) struct Controller(Rc<Inner>);
 
 impl Controller {
-    pub fn install(ui: &MainWindow, backend: Backend, directory: &Path) -> Result<Self> {
+    pub fn install(
+        ui: &MainWindow,
+        backend: Backend,
+        directory: &Path,
+        import_legacy: bool,
+    ) -> Result<Self> {
         let draft_path = directory.join("slint-metadata-drafts.json");
         let mut drafts = match std::fs::read(&draft_path) {
             Ok(raw) => {
@@ -576,12 +581,8 @@ impl Controller {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
             Err(error) => return Err(error).context("Could not read the saved track edits."),
         };
-        let imported = !super::isolated_run() && import_legacy_drafts(directory, &mut drafts);
-        let import_legacy_layout = std::env::var_os("OPENLIB_DATA_DIR")
-            .filter(|path| !path.is_empty())
-            .is_none()
-            && !super::isolated_run();
-        let table = super::table::Table::new(&backend, import_legacy_layout)?;
+        let imported = import_legacy && import_legacy_drafts(directory, &mut drafts);
+        let table = super::table::Table::new(&backend, import_legacy)?;
         let controller = Self(Rc::new(Inner {
             ui: ui.as_weak(),
             #[cfg(debug_assertions)]

@@ -88,6 +88,23 @@ pub(super) fn open(page: Page, backend: &Backend, context: Context) -> Result<Sc
                 }))
             }));
         }
+        Page::Diagnostics => {
+            screen.actions.push(Action::run("Save diagnostics…", true, |_| {
+                let picker = Picker::Save("Text file", &["txt"]);
+                let Some(path) = picker.choose("Save diagnostics", "OpenLib Diagnostics.txt")
+                else {
+                    return Ok(CommandResult::Cancelled);
+                };
+                Ok(work(move |backend| {
+                    backend.export_diagnostics(Path::new(&path))?;
+                    Ok(saved(
+                        "Diagnostics saved",
+                        "You can read the file before you send it to anyone.",
+                        &path,
+                    ))
+                }))
+            }));
+        }
         Page::Restore => {
             screen.fields.extend([
                 Field::path(

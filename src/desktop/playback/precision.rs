@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use openlib::log;
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Timer, TimerMode};
 
@@ -55,7 +56,7 @@ impl Preferences {
         match fs::read(path) {
             Ok(raw) => serde_json::from_slice::<Self>(&raw).map_or_else(
                 |error| {
-                    eprintln!("Could not read playback settings. {error}");
+                    log::failed(log::event::PLAYBACK_SETTINGS_READ, &error.into());
                     Self::default()
                 },
                 |saved| {
@@ -102,7 +103,7 @@ impl Preferences {
                 preferences
             }
             Err(error) => {
-                eprintln!("Could not read playback settings. {error}");
+                log::failed(log::event::PLAYBACK_SETTINGS_READ, &error.into());
                 Self::default()
             }
         }
@@ -156,7 +157,7 @@ fn write_settings(path: &Path, preferences: Preferences) {
         Ok(())
     };
     if let Err(error) = save() {
-        eprintln!("Could not save playback settings. {error}");
+        log::failed(log::event::PLAYBACK_SETTINGS_SAVE, &error);
     }
 }
 

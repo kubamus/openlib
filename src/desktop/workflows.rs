@@ -55,6 +55,7 @@ enum Page {
     Rekordbox,
     Backup,
     Restore,
+    Diagnostics,
     Watch,
     Incoming,
     WriteTags,
@@ -85,6 +86,7 @@ impl Page {
             "rekordbox" => Self::Rekordbox,
             "backup" => Self::Backup,
             "restore" => Self::Restore,
+            "diagnostics" => Self::Diagnostics,
             "watch" => Self::Watch,
             "incoming" => Self::Incoming,
             "write-tags" | "file-tags" => Self::WriteTags,
@@ -140,6 +142,10 @@ impl Page {
             Self::Restore => (
                 "Restore catalog",
                 "Replace the current catalog from an OpenLib backup. OpenLib first saves a copy of the current catalog.",
+            ),
+            Self::Diagnostics => (
+                "Export diagnostics",
+                "Save one text file that helps to find a problem. It has the OpenLib version and kind of build, your system, the library format number, how many tracks, playlists and sets you have, and OpenLib’s record of its errors and crashes. It has no file or folder names, track titles, playlist or set names, settings or tokens.",
             ),
             Self::Watch => (
                 "Watch folder",
@@ -246,13 +252,15 @@ impl Page {
                 Self::Api,
                 Self::Backup,
                 Self::Restore,
+                Self::Diagnostics,
             ])),
             Self::Import
             | Self::Export
             | Self::Tags
             | Self::Rekordbox
             | Self::Backup
-            | Self::Restore => interchange::open(self, backend, context),
+            | Self::Restore
+            | Self::Diagnostics => interchange::open(self, backend, context),
             Self::Duplicates => Ok(duplicates::setup(skipped)),
             Self::WriteTags | Self::Organize | Self::Relink => files::open(self, backend, context),
             Self::Phrases => phrases::open(backend, context),

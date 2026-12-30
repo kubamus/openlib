@@ -24,7 +24,7 @@ pub(super) fn icon(command: &str) -> &'static str {
         "set-session" | "end-set-session" => "record",
         "reveal" | "import-folder" | "workflow:organize" => "folder",
         "copy-titles" | "copy-track-path" | "workflow:duplicates" | "compare" => "duplicates",
-        "workflow:write-tags" | "workflow:file-tags" => "file",
+        "workflow:write-tags" | "workflow:file-tags" | "workflow:diagnostics" => "file",
         "relink" | "workflow:relink" => "link",
         "missing" => "alert",
         "archive" | "archive-view" => "archive",

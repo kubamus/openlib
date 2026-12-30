@@ -24,19 +24,18 @@ mod wave_image;
 mod workflows;
 mod workspace;
 
-#[cfg(debug_assertions)]
-use std::ffi::OsString;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::{
     env,
+    ffi::OsString,
     fs::{self, File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use anyhow::{Context, Result};
-use openlib::{Backend, platform::Canonical};
+use openlib::{Backend, log, platform::Canonical};
 use openlib_ui::*;
 use rfd::{MessageDialog, MessageLevel};
 use slint::{CloseRequestResponse, ComponentHandle};
@@ -53,6 +52,7 @@ fn launched() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            log::record(log::event::STARTUP, &error);
             let details = format!("{error:#}");
             if test_flag() {
                 eprintln!("{details}");
@@ -150,9 +150,8 @@ fn run() -> Result<()> {
     #[cfg(debug_assertions)]
     let check = isolated.then(|| Check::parse(env::args_os().skip(1))).transpose()?;
     let temporary = isolated.then(tempfile::tempdir).transpose()?;
-    let directory = temporary
-        .as_ref()
-        .map_or_else(data_directory, |dir| Ok(dir.path().into()))?;
+    let DataFolder { path: directory, import_legacy } =
+        data_folder(temporary.as_ref().map(tempfile::TempDir::path))?;
     // On Windows only this user can open the folder of local data anyway.
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -163,6 +162,10 @@ fn run() -> Result<()> {
         .with_context(|| format!("Could not create {}", directory.display()))?;
     let directory = directory.canonical()?;
     let _instance_lock = lock_catalog(&directory)?;
+    // After the lock, so that a second window never writes into the log of the first.
+    log::init(&directory);
+    log::started();
+    log::record_panics(&directory);
     #[cfg(debug_assertions)]
     if let Some(Check::Drive { socket, seed }) = &check {
         drive::write_nowhere_else(&directory, socket, seed.as_deref())?;
@@ -183,23 +186,23 @@ fn run() -> Result<()> {
     let ui = MainWindow::new()?;
     system::bind(&ui);
 
-    let workspace = workspace::Controller::install(&ui, backend.clone(), &directory)?;
-    let migrate_legacy = env::var_os("OPENLIB_DATA_DIR").is_none() && !isolated;
-    panes::bind(&ui, &directory, migrate_legacy);
+    let workspace =
+        workspace::Controller::install(&ui, backend.clone(), &directory, import_legacy)?;
+    panes::bind(&ui, &directory, import_legacy);
     let playback = playback::Playback::install(
         &ui,
         backend.clone(),
         workspace.refresh_callback(),
         &directory,
-        migrate_legacy,
+        import_legacy,
         !isolated,
     );
     playback.on_track_recorded(workspace.playback_recorded());
     workspace.set_playback(playback);
-    if !isolated
+    if import_legacy
         && let Err(error) = workflows::migrate_legacy_duplicate_review(&backend, &directory)
     {
-        eprintln!("Could not migrate reviewed duplicate groups. {error:#}");
+        log::failed(log::event::DUPLICATE_REVIEW, &error);
     }
     let _workflows = workflows::install(
         &ui,
@@ -274,26 +277,78 @@ fn only_one_desktop_can_open_each_catalog() -> Result<()> {
     Ok(())
 }
 
-fn data_directory() -> Result<PathBuf> {
-    if let Some(path) = env::var_os("OPENLIB_DATA_DIR").filter(|value| !value.is_empty()) {
-        return Ok(std::path::absolute(path)?);
-    }
-    #[cfg(windows)]
-    return openlib::platform::data_folder()
-        .map(|folder| folder.join("OpenLib"))
-        .context("The folder for local data is unavailable");
-    #[cfg(not(windows))]
-    mac_data_directory()
+struct DataFolder {
+    path: PathBuf,
+    /// Whether settings of the earlier app may be taken over. Only a release build in its own
+    /// folder does that: any other library must not get the user's own.
+    import_legacy: bool,
 }
 
-#[cfg(not(windows))]
-fn mac_data_directory() -> Result<PathBuf> {
-    let home = env::var_os("HOME").context("The home directory is unavailable")?;
-    let support = PathBuf::from(home).join("Library/Application Support");
-    let directory = support.join("OpenLib");
-    let legacy = support.join("openlib");
-    if !directory.join("library.sqlite").exists() && legacy.join("library.sqlite").is_file() {
-        return Ok(legacy);
+fn data_folder(temporary: Option<&Path>) -> Result<DataFolder> {
+    #[cfg(windows)]
+    let support = openlib::platform::data_folder();
+    #[cfg(not(windows))]
+    let support = env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Library/Application Support"));
+    // macOS alone had the folder in lowercase once.
+    let lowercase_only = cfg!(target_os = "macos")
+        && support.as_ref().is_some_and(|support| {
+            !support.join("OpenLib/library.sqlite").exists()
+                && support.join("openlib/library.sqlite").is_file()
+        });
+    choose_folder(
+        temporary,
+        env::var_os("OPENLIB_DATA_DIR"),
+        cfg!(debug_assertions),
+        support,
+        lowercase_only,
+    )
+}
+
+fn choose_folder(
+    temporary: Option<&Path>,
+    chosen: Option<OsString>,
+    debug: bool,
+    support: Option<PathBuf>,
+    lowercase_only: bool,
+) -> Result<DataFolder> {
+    let other = |path| Ok(DataFolder { path, import_legacy: false });
+    if let Some(path) = temporary {
+        return other(path.into());
     }
-    Ok(directory)
+    if let Some(path) = chosen.filter(|value| !value.is_empty()) {
+        return other(std::path::absolute(path)?);
+    }
+    let support = support.context("The folder for local data is unavailable")?;
+    // A build that is being worked on must not change the library the user relies on.
+    if debug {
+        return other(support.join("OpenLib Debug"));
+    }
+    let name = if lowercase_only { "openlib" } else { "OpenLib" };
+    Ok(DataFolder { path: support.join(name), import_legacy: true })
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_release_in_its_own_folder_takes_over_old_settings() -> Result<()> {
+    let support = env::temp_dir().join("support");
+    let temporary = env::temp_dir().join("checks");
+    let chosen = env::temp_dir().join("chosen");
+    let choose = |temporary: Option<&Path>, chosen: Option<&Path>, debug, lowercase| {
+        let chosen = chosen.map(|path| path.as_os_str().to_owned());
+        choose_folder(temporary, chosen, debug, Some(support.clone()), lowercase)
+            .map(|folder| (folder.path, folder.import_legacy))
+    };
+    for debug in [false, true] {
+        assert_eq!(
+            choose(Some(&temporary), Some(&chosen), debug, true)?,
+            (temporary.clone(), false)
+        );
+        assert_eq!(choose(None, Some(&chosen), debug, true)?, (chosen.clone(), false));
+    }
+    assert_eq!(choose(None, None, true, true)?, (support.join("OpenLib Debug"), false));
+    assert_eq!(choose(None, Some(Path::new("")), false, false)?, (support.join("OpenLib"), true));
+    assert_eq!(choose(None, None, false, true)?, (support.join("openlib"), true));
+    assert!(choose_folder(None, None, false, None, false).is_err());
+    Ok(())
 }
