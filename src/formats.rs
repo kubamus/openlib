@@ -87,6 +87,15 @@ pub(super) fn windows(value: &str) -> bool {
         || matches!(value.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
 }
 
+/// Whether a path names a file on a Mac when this is Windows, or the other way around.
+fn of_another_system(value: &str) -> bool {
+    if cfg!(windows) {
+        is_posix_path(value)
+    } else {
+        windows(value)
+    }
+}
+
 fn windows_path(value: &str) -> String {
     let unc = value.starts_with("//") || value.starts_with("\\\\");
     let mut parts = value
@@ -504,7 +513,7 @@ fn write_serato(path: &Path, tracks: &[Value]) -> Result<Vec<u8>> {
         let source = text(&track["path"]);
         let message = "Save the Serato crate on the same drive as its audio files.";
         ensure!(
-            (cfg!(windows) || !windows(source)) && crate_root(Path::new(source)) == root,
+            crate_root(Path::new(source)) == root,
             "{message}"
         );
         let reference = Path::new(source).strip_prefix(root).context(message)?;
@@ -662,6 +671,22 @@ impl<'a> ExportPlan<'a> {
         if tracks.len() != count {
             warnings
                 .push("Streaming or virtual tracks without local paths will be skipped.".into());
+        }
+        if format == "serato" {
+            // A crate names files on its own drive, and no drive here has these.
+            let count = tracks.len();
+            tracks.retain(|track| !of_another_system(text(&track["path"])));
+            let left_out = count - tracks.len();
+            ensure!(
+                left_out == 0 || !tracks.is_empty(),
+                "There is nothing to put in the Serato crate. All of these tracks have paths from another system."
+            );
+            if left_out != 0 {
+                let tracks = if left_out == 1 { "track" } else { "tracks" };
+                warnings.push(format!(
+                    "{left_out} {tracks} will be left out of the Serato crate: the path is from another system."
+                ));
+            }
         }
         let missing = tracks
             .iter()
@@ -1690,6 +1715,64 @@ mod tests {
                 _ => {}
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_serato_crate_leaves_out_tracks_of_another_system() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().canonical()?;
+        let lib = Library::open(&root.join("catalog.sqlite"))?;
+        let (foreign, second, other_drive) = if cfg!(windows) {
+            // A drive that the temporary folder is not on.
+            let drive = if root.starts_with(r"Q:\") { "R" } else { "Q" };
+            ("/Users/dj/a.mp3", "/Volumes/USB/b.mp3", format!(r"{drive}:\c.mp3"))
+        } else {
+            (r"C:\Music\a.mp3", r"\\nas\Music\b.mp3", "/Volumes/Elsewhere/c.mp3".into())
+        };
+        let local = root.join("Local.wav");
+        fs::write(&local, [])?;
+        lib.dispatch(
+            "importLibraryData",
+            &json!({"tracks": [{"path": foreign, "tags": ["Lost"]}, {"path": local}, {"path": second}, {"path": other_drive}]}),
+        )?;
+        let state = lib.dispatch("state", &json!({}))?;
+        let request = |paths: &[&str]| {
+            let ids: Vec<_> = paths
+                .iter()
+                .map(|path| {
+                    let mut tracks = arr(&state["tracks"]).iter();
+                    &tracks.find(|track| track["path"] == *path).unwrap()["id"]
+                })
+                .collect();
+            json!({"path": root.join("Set.crate"), "format": "serato", "trackIds": ids})
+        };
+        let local = local.to_str().unwrap();
+
+        for (paths, warning) in [
+            (&[foreign, local][..], "1 track will be left out"),
+            (&[foreign, local, second], "2 tracks will be left out"),
+        ] {
+            let mut request = request(paths);
+            let preview = dispatch(&lib, "previewLibraryExport", &request)?;
+            assert_eq!((&preview["tracks"], &preview["missing"]), (&json!(1), &json!(0)));
+            let warnings = arr(&preview["warnings"]);
+            assert!(warnings.iter().any(|item| text(item).starts_with(warning)), "{preview}");
+            assert!(!warnings.iter().any(|item| text(item).contains("custom tags")));
+            request["review"] = preview;
+            assert_eq!(dispatch(&lib, "exportLibrary", &request)?["tracks"], 1);
+            let read = read_library(&root.join("Set.crate"), None)?;
+            assert_eq!(arr(&read["tracks"]).len(), 1);
+            assert_eq!(read["tracks"][0]["path"], local);
+        }
+
+        let before = fs::read(root.join("Set.crate"))?;
+        let error = |paths: &[&str]| {
+            dispatch(&lib, "exportLibrary", &request(paths)).unwrap_err().to_string()
+        };
+        assert!(error(&[foreign, second]).contains("nothing to put in the Serato crate"));
+        assert!(error(&[local, &other_drive]).contains("same drive"));
+        assert_eq!(fs::read(root.join("Set.crate"))?, before);
         Ok(())
     }
 

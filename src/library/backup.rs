@@ -9,7 +9,7 @@ impl Library {
         Ok(json!({"path": destination}))
     }
 
-    fn write_snapshot(&self, destination: &Path, replace: bool) -> Result<()> {
+    pub(super) fn write_snapshot(&self, destination: &Path, replace: bool) -> Result<()> {
         let parent = destination.parent().context("Choose a backup file path.")?;
         fs::create_dir_all(parent)?;
         let temporary = tempfile::NamedTempFile::new_in(parent)?;
@@ -65,13 +65,26 @@ impl Library {
         );
         let mut snapshot = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let snapshot = snapshot.transaction()?;
-        let version: u32 = snapshot.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let version = schema::version(&snapshot)?;
         let integrity: String =
             snapshot.pragma_query_value(None, "quick_check", |row| row.get(0))?;
         ensure!(
-            version == 1 && integrity == "ok",
+            (1..=self.current_version()).contains(&version) && integrity == "ok",
             "This file is not a supported OpenLib backup."
         );
+        // Asked before an update adds these: it would make an empty library of any other file.
+        ensure!(
+            has_table(&snapshot, "tracks")? && has_table(&snapshot, "playlists")?,
+            "This file is not a supported OpenLib backup."
+        );
+        // The rest reads only the current format.
+        let mut updated;
+        let snapshot = if version < self.current_version() {
+            updated = self.updated_copy(&snapshot, version)?;
+            updated.transaction()?
+        } else {
+            snapshot
+        };
 
         let mut tracks = rows(&snapshot, Tracks)?;
         let mut playlists = rows(&snapshot, Playlists)?;

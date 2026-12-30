@@ -4,6 +4,7 @@ mod edits;
 mod energy;
 mod imports;
 mod phrases;
+mod schema;
 mod sets;
 mod suggest;
 mod values;
@@ -42,6 +43,8 @@ const FILTER_ROW: &str = "filterRow";
 const SCALE_WORDS: &str = "scaleWords";
 const ENERGY_REMOVED: &str = "energyRemoved";
 const WAVEFORM_VERSION: i64 = 1;
+const BUSY_TIMEOUT: Duration = Duration::from_secs(15);
+/// A part of the first change in `schema.rs`. Later changes are added there, not here.
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS tracks (
     id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, data TEXT NOT NULL
@@ -84,12 +87,12 @@ CREATE TABLE IF NOT EXISTS watch_ingested (path TEXT PRIMARY KEY, signature TEXT
 CREATE TABLE IF NOT EXISTS play_events (
     id INTEGER PRIMARY KEY, track_id TEXT NOT NULL, started_at INTEGER NOT NULL
 );
-PRAGMA user_version = 1;
 ";
 
 #[derive(Clone)]
 pub struct Library {
     pub db_path: PathBuf,
+    changes: &'static [schema::Change],
     analysis_generation: Arc<AtomicU64>,
     energy_cancelled: Arc<AtomicU64>,
     vibes_cancelled: Arc<AtomicU64>,
@@ -127,30 +130,23 @@ use Table::{CustomVibes, Playlists, Tracks};
 
 impl Library {
     pub fn open(db_path: &Path) -> Result<Self> {
+        Self::open_with(db_path, schema::CHANGES)
+    }
+
+    fn open_with(db_path: &Path, changes: &'static [schema::Change]) -> Result<Self> {
         let db_path = path(&json!(path_string(db_path)?))?;
         fs::create_dir_all(db_path.parent().context("Invalid catalog path.")?)?;
         let mut library = Self {
             db_path,
+            changes,
             analysis_generation: Arc::default(),
             energy_cancelled: Arc::default(),
             vibes_cancelled: Arc::default(),
             vibes: Arc::default(),
         };
+        library.migrate()?;
         let db = library.connect()?;
-        let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        ensure!(
-            version <= 1,
-            "This library requires a newer version of OpenLib."
-        );
-        db.pragma_update(None, "journal_mode", "WAL")?;
-        library.transaction(true, |db| {
-            db.execute_batch(SCHEMA)?;
-            db.execute_batch(sets::SCHEMA)?;
-            db.execute_batch(energy::SCHEMA)?;
-            db.execute_batch(vibe::SCHEMA)?;
-            migrate_energy(db)?;
-            Ok(())
-        })?;
+        library.use_wal(&db)?;
         library.vibes = vibe::Memory::of(&db);
         Ok(library)
     }
@@ -161,7 +157,7 @@ impl Library {
 
     pub(crate) fn connect(&self) -> Result<Connection> {
         let db = Connection::open(&self.db_path)?;
-        db.busy_timeout(Duration::from_secs(15))?;
+        db.busy_timeout(BUSY_TIMEOUT)?;
         Ok(db)
     }
 
